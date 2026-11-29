@@ -21701,3 +21701,35 @@ html[data-sidebar-density='compact'] .space-group-header {
 	gap: var(--space-2);
 }
 /* F1-F4 新快捷键无独立 UI（键盘路由），无样式 */
+
+/* ── §62（b33b 分支）：空间快速操作与工作区信息（#520） ─────────── */
+/* 空间组操作区新增按钮与既有 task-op-btn 同款样式（无新类）。 */
+/* F3 sub-row 最近活动时间已并入既有文本。 */
+
+/* 空间快速操作 hover 容器（常驻隐藏，hover 浮出——防组名被挤） */
+.space-hover-ops {
+	position: absolute;
+	right: var(--space-2);
+	top: 50%;
+	transform: translateY(-50%);
+	display: inline-flex;
+	gap: 2px;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--dur-fast) var(--ease-standard);
+	background: var(--bg-elevated);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	padding: 2px;
+	z-index: 2;
+}
+.space-group-header:hover .space-hover-ops,
+.space-group-header:focus-within .space-hover-ops {
+	opacity: 1;
+	pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+	.space-hover-ops {
+		transition: none;
+	}
+}

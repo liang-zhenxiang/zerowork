@@ -343,6 +343,8 @@ const INVOKE = {
    * 而不是 main，是因为「已知工作空间」的知识只在 daemon（会话文件集合）。
    */
   workspaceReveal: "workspace:reveal",
+  /** #520 第三十三轮 B F7：工作区磁盘占用统计（异步 du）。 */
+  workspaceDiskUsage: "workspace:disk-usage",
   /** 应答 daemon 发来的 UI 请求（确认框/选择框/输入框）。 */
   uiResponse: "ui:response",
   /** 应答权限审批。 */

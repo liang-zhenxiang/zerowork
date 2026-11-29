@@ -6978,6 +6978,48 @@ const handlers = {
       throw new Error("不是已知的工作空间");
     }
   },
+  /* #520 第三十三轮 B F7：工作区磁盘占用（递归统计，限深 6 层、上限 20000
+     个文件防 node_modules 炸弹）。返回人读的大小文本。 */
+  [INVOKE.workspaceDiskUsage]: async ([cwd]) => {
+    const known = [
+      ...(await listWorkspaceGroups()).map((g) => g.cwd),
+      ...(await listSessions()).map((s) => s.cwd)
+    ];
+    if (!isRevealableCwd(cwd, known)) {
+      throw new Error("不是已知的工作空间");
+    }
+    let totalBytes = 0;
+    let fileCount = 0;
+    const walk = (dir, depth) => {
+      if (depth > 6 || fileCount > 20000) return;
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (entry.name === "node_modules" || entry.name === ".git") continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else {
+          try {
+            totalBytes += statSync(full).size;
+            fileCount += 1;
+          } catch {
+          }
+        }
+      }
+    };
+    walk(cwd, 0);
+    const sizeText = totalBytes >= 1073741824
+      ? `${(totalBytes / 1073741824).toFixed(1)} GB`
+      : totalBytes >= 1048576
+        ? `${(totalBytes / 1048576).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(totalBytes / 1024))} KB`;
+    return { bytes: totalBytes, fileCount, sizeText };
+  },
   /* ── 产物 ─────────────────────────────────────────────────────── */
   // 预览面板的文本读取。HTML 预览不走这里（走静态服务），这里管文本类。
   [INVOKE.readArtifact]: async ([path]) => readSessionArtifact(currentBucket.cwd, path),
