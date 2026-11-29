@@ -14544,7 +14544,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
                     group.cwd === currentCwd && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "space-group-badge", children: "当前" })
                   ] }),
                   /* round16 F7：组统计（会话数 · 运行中），第二行。 */
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "space-group-sub-row", children: `${group.sessions.length} 会话${group.sessions.filter((s) => s.running).length > 0 ? ` · ${group.sessions.filter((s) => s.running).length} 运行中` : ""}` })
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "space-group-sub-row", children: `${group.sessions.length} 会话${group.sessions.filter((s) => s.running).length > 0 ? ` · ${group.sessions.filter((s) => s.running).length} 运行中` : ""}${group.sessions.length > 0 ? ` · 最近 ${formatRelativeTime(Math.max(...group.sessions.map((s) => s.modifiedAt)), Date.now())}` : ""}` })
                 ]
               }
             ),
@@ -14573,6 +14573,60 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
                     : /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "space-color-dot space-color-empty" })
                 }
               ),
+              /*               /* #520 第三十三轮 B F1/F3/F4/F7：空间快速操作组（Finder/置顶/占用）。
+                 包在 hover 容器里——常驻会把组名挤成 1~3 字（gui-ui-audit P1-④）。 */
+              jsxRuntimeExports.jsxs("span", { className: "space-hover-ops", children: [
+              jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  className: "task-op-btn",
+                  "aria-label": "在 Finder 显示",
+                  title: "在 Finder 显示工作区目录",
+                  onClick: () => {
+                    void window.kami.revealWorkspace(group.cwd).catch((e) => {
+                      window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "error", text: e instanceof Error ? e.message : String(e) }] }));
+                    });
+                  },
+                  children: " Finder"
+                }
+              ),
+              jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  className: "task-op-btn",
+                  "aria-label": "置顶空间",
+                  title: "把该空间置顶",
+                  onClick: () => {
+                    setSpaceOrder((prev) => {
+                      const rest = prev.filter((c) => c !== group.cwd);
+                      return [group.cwd, ...rest];
+                    });
+                    window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: "空间已置顶" }] }));
+                  },
+                  children: " 置顶"
+                }
+              ),
+              jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  className: "task-op-btn",
+                  "aria-label": "查看磁盘占用",
+                  title: "统计工作区目录占用（异步）",
+                  onClick: () => {
+                    window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "info", text: "正在统计工作区占用…" }] }));
+                    void window.kami.workspaceDiskUsage(group.cwd).then((r) => {
+                      window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: `占用 ${r.sizeText}（${r.fileCount} 个文件）` }] }));
+                    }).catch((e) => {
+                      window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "error", text: e instanceof Error ? e.message : String(e) }] }));
+                    });
+                  },
+                  children: " 占用"
+                }
+              )
+              ] }),
               /* round16 F6：组内搜索入口。 */
               /* @__PURE__ */ jsxRuntimeExports.jsx(
                 "button",
