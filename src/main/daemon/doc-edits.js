@@ -47,6 +47,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { getConfigDir } from "./config-paths.js";
 import { patchDocx } from "./docx-patch.js";
+import { setXlsxCell } from "./xlsx-set-cell.js";
 import { recordBinaryVersion, recordVersion } from "./version-store.js";
 import { DIFF_CELL_BUDGET, DIFF_CONTEXT, applyEdits } from "./session-view.js";
 import { DOC_EDIT_BLOCK_PREFIX } from "../../shared/doc-edit.js";
@@ -73,6 +74,7 @@ const DOC_EDIT_ID_RE = /^[a-z0-9]+-[a-f0-9]{6}$/;
  */
 const DOC_EDIT_KIND_TEXT = "text";
 const DOC_EDIT_KIND_DOCX = "docx";
+const DOC_EDIT_KIND_XLSX = "xlsx";
 
 /** docx 建议默认只作用于正文部件（v1 不路由页眉页脚）。 */
 const DOCX_PART_DEFAULT = "word/document.xml";
@@ -83,6 +85,12 @@ const DOCX_PART_DEFAULT = "word/document.xml";
  * 会在写回中途失败，工具接受了一个注定改不了的文件。
  */
 const DOCX_MAX_BYTES = 20 * 1024 * 1024;
+
+/** xlsx 建议/直改的单文件上限：20 MiB（与 docx 和版本存储同一口径）。 */
+const XLSX_MAX_BYTES = 20 * 1024 * 1024;
+
+/** 单元格地址：与引擎同一形状（如 B2；不支持整列 / 区域）。 */
+const XLSX_CELL_RE = /^[A-Z]{1,3}[1-9][0-9]{0,6}$/;
 
 /** 一次建议里最多几条替换。改太多说明模型在猜，逐条更可控。 */
 const DOCX_MAX_EDITS = 50;
@@ -446,6 +454,58 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 }
 
 /**
+ * 生成一条 **xlsx 单元格修改**建议（纯计算，不碰磁盘，#515）。
+ *
+ * 与 docx 的区别：定位单位是「工作表 + 单元格」，不是一段文字；旧值来自引擎的
+ * 只读读取，**可能不可读**（运行时未就绪 / 单元格是公式或空）。`oldReadable`
+ * 如实记录这一点，UI 据此显示「旧值不可读」而不是编一个空字符串冒充。
+ */
+function buildXlsxProposal({
+	absPath,
+	baseSha256,
+	sheet,
+	cell,
+	value,
+	type,
+	old,
+	oldReadable,
+	sessionId,
+	toolName,
+	at,
+} = {}) {
+	if (typeof absPath !== "string" || absPath === "") throw new Error("缺少目标文件的绝对路径，无法生成待审建议");
+	if (typeof baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(baseSha256)) {
+		throw new Error("缺少目标文件的基准哈希（sha256），无法生成待审建议");
+	}
+	if (typeof sheet !== "string" || sheet === "") throw new Error("缺少工作表名称（sheet），无法生成待审建议");
+	const normalizedCell = typeof cell === "string" ? cell.trim().toUpperCase() : "";
+	if (!XLSX_CELL_RE.test(normalizedCell)) {
+		throw new Error(`单元格地址不合法：${String(cell)}（形如 B2；不支持整列 / 区域写入）`);
+	}
+	if (typeof value !== "string") throw new Error("缺少要写入的值（value），无法生成待审建议");
+	const normalizedType = type === void 0 ? "string" : type;
+	if (normalizedType !== "string" && normalizedType !== "number") {
+		throw new Error(`值类型只能是 string 或 number（收到 ${String(type)}）`);
+	}
+	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
+	return {
+		id: makeId(createdAt),
+		kind: DOC_EDIT_KIND_XLSX,
+		path: absPath,
+		baseSha256,
+		sheet,
+		cell: normalizedCell,
+		value,
+		type: normalizedType,
+		old: typeof old === "string" ? old : "",
+		oldReadable: oldReadable === true,
+		sessionId: typeof sessionId === "string" ? sessionId : "",
+		createdAt,
+		toolName: typeof toolName === "string" ? toolName : "",
+	};
+}
+
+/**
  * 列表用的元数据：不带前后全文（列表可能一次列 100 条），也**不带 find / replace
  * 的原文**（那是一段文档正文，列表页不需要它）。
  *
@@ -462,6 +522,16 @@ function summarize(proposal) {
 		createdAt: proposal.createdAt,
 		toolName: proposal.toolName,
 	};
+	if (proposal.kind === DOC_EDIT_KIND_XLSX) {
+		return {
+			...common,
+			hunkCount: 1,
+			added: 1,
+			removed: 1,
+			sheet: proposal.sheet,
+			cell: proposal.cell,
+		};
+	}
 	if (proposal.kind === DOC_EDIT_KIND_DOCX) {
 		const edits = normalizeDocxEdits(proposal) ?? [];
 		const count = edits.length;
@@ -500,6 +570,29 @@ function parseProposal(raw) {
 			find: edits[0].find,
 			replace: edits[0].replace,
 			context: normalizeDocxContext(raw.context),
+			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
+			createdAt: raw.createdAt,
+			toolName: typeof raw.toolName === "string" ? raw.toolName : "",
+		};
+	}
+	if (raw.kind === DOC_EDIT_KIND_XLSX) {
+		if (typeof raw.sheet !== "string" || raw.sheet === "") return undefined;
+		if (typeof raw.cell !== "string" || !XLSX_CELL_RE.test(raw.cell)) return undefined;
+		if (typeof raw.value !== "string") return undefined;
+		if (raw.type !== "string" && raw.type !== "number") return undefined;
+		if (typeof raw.old !== "string") return undefined;
+		if (typeof raw.oldReadable !== "boolean") return undefined;
+		return {
+			id: raw.id,
+			kind: DOC_EDIT_KIND_XLSX,
+			path: raw.path,
+			baseSha256: raw.baseSha256,
+			sheet: raw.sheet,
+			cell: raw.cell,
+			value: raw.value,
+			type: raw.type,
+			old: raw.old,
+			oldReadable: raw.oldReadable,
 			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
 			createdAt: raw.createdAt,
 			toolName: typeof raw.toolName === "string" ? raw.toolName : "",
@@ -1062,6 +1155,121 @@ function applyProposal(id, hunkIds, options = {}) {
  * @returns {Promise<{path:string, part:string, replaced:1, bytesBefore:number, bytesAfter:number, proposalDeleted:boolean}>}
  */
 /**
+ * 接受一条 **xlsx 单元格修改**建议（#515）。
+ *
+ * 与 docx 共用同一套三道闸：当前文件哈希仍等于 `baseSha256`（否则拒绝并让用户
+ * 重新生成）、写盘前把当前字节交给 version-store（留不下就不写）、再由引擎写回。
+ * 拒绝只丢建议、不碰目标文件；接受 / 拒绝 / 过期都留一条文件审计，detail 只记
+ * 文件名与「工作表!单元格」，**不记单元格内容**。
+ */
+async function applyXlsxProposal(id, options = {}) {
+	if (!isDocEditId(id)) throw new Error(`修订建议 id 格式不正确：${String(id)}`);
+	const proposal = readProposal(id, { dir: options.dir });
+	if (proposal === undefined) {
+		throw new Error(`找不到修订建议（或它的记录已损坏）：${id}；目标文件没有被修改。`);
+	}
+	if (proposal.kind !== DOC_EDIT_KIND_XLSX) {
+		throw new Error("这条建议不是 xlsx 单元格修改建议，请走对应建议的接受通道；目标文件没有被修改。");
+	}
+	if (typeof options.python !== "string" || options.python === "") {
+		throw new Error("缺少 Python 运行时路径：请先确认表格运行时已就绪（设置 → 内置运行时）再接受这条建议；目标文件没有被修改。");
+	}
+	if (typeof options.engineDir !== "string" || options.engineDir === "") {
+		throw new Error("缺少 xlsx 引擎目录，无法应用这条建议；目标文件没有被修改。");
+	}
+
+	const name = basename(proposal.path);
+	let state;
+	try {
+		state = readCurrentBytes(proposal.path);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		writeFileAudit("failed", `接受 xlsx 修订建议 ${id} 中止：读取目标文件失败（${name}）：${message}`, options.auditDir);
+		throw new Error(`读取目标文件失败（${message}），原文没有被修改。确认文件可读后重试。`);
+	}
+
+	const currentSha256 = state.exists ? sha256Bytes(state.bytes) : null;
+	if (currentSha256 !== proposal.baseSha256) {
+		const why = state.exists ? "原文已变化" : "原文已变化（目标文件已不在）";
+		writeFileAudit("failed", `拒绝接受 xlsx 修订建议 ${id}：${why}（${name}），未写入`, options.auditDir);
+		throw new Error(
+			"原文已变化，请重新生成：这条建议是依据更早的版本生成的，直接写回会覆盖掉之后的改动。目标文件没有被修改。",
+		);
+	}
+
+	const record = options.recordBinaryVersion ?? recordBinaryVersion;
+	const recorded = record(
+		{
+			path: proposal.path,
+			bytes: state.bytes,
+			at: resolveNow(options.now),
+			sessionId: proposal.sessionId,
+			tool: "xlsx_set_cell",
+		},
+		{ dir: options.versionsDir },
+	);
+	if (recorded?.recorded !== true) {
+		const reason = versionFailureText(recorded, true);
+		writeFileAudit(
+			"failed",
+			`接受 xlsx 修订建议 ${id} 中止：写回前无法保存旧版本（${name}）：${reason}`,
+			options.auditDir,
+		);
+		throw new Error(
+			`无法在写回前保存旧版本（${reason}），为避免改坏之后退不回去，本次没有修改文件。清理磁盘空间或检查目标位置的写权限后重试。`,
+		);
+	}
+
+	const setCell = options.setCell ?? setXlsxCell;
+	try {
+		await setCell(
+			{
+				python: options.python,
+				engineDir: options.engineDir,
+				inputPath: proposal.path,
+				outputPath: proposal.path,
+				sheet: proposal.sheet,
+				cell: proposal.cell,
+				value: proposal.value,
+				type: proposal.type,
+			},
+			options.run,
+		);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
+		writeFileAudit(
+			"failed",
+			`接受 xlsx 修订建议 ${id} 中止：引擎写入失败（${name}，${code}）：${detail}`,
+			options.auditDir,
+		);
+		throw new Error(`${detail}；目标文件没有被修改。`, { cause: error });
+	}
+
+	writeFileAudit(
+		"allowed",
+		`接受 xlsx 修订建议 ${id}：修改 ${name} 的 ${proposal.sheet}!${proposal.cell}`,
+		options.auditDir,
+	);
+
+	let proposalDeleted = false;
+	try {
+		proposalDeleted = deleteProposal(id, { dir: options.dir }).deleted;
+	} catch (error) {
+		console.error(
+			`[doc-edits] xlsx 建议文件删除失败（${id}）：${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	return {
+		path: proposal.path,
+		sheet: proposal.sheet,
+		cell: proposal.cell,
+		proposalDeleted,
+	};
+}
+
+/**
  * 把「选中的条目下标」归一化：缺省 = 全部；空数组 = 明确什么都没选（拒绝）。
  * 越界 / 非整数一律拒绝 —— 静默丢弃会让用户以为全改了。
  */
@@ -1379,14 +1587,18 @@ export {
 	DOC_EDIT_ID_RE,
 	DOC_EDIT_KIND_DOCX,
 	DOC_EDIT_KIND_TEXT,
+	DOC_EDIT_KIND_XLSX,
 	DOC_EDIT_MAX_BYTES,
 	DOC_EDIT_MAX_ENTRIES,
+	XLSX_MAX_BYTES,
 	applyDocxEditsToFile,
 	applyDocxProposal,
+	applyXlsxProposal,
 	applyProposal,
 	applyToolInput,
 	buildDocxProposal,
 	buildProposal,
+	buildXlsxProposal,
 	checkFreshness,
 	createDocEditExtension,
 	deleteProposal,

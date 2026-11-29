@@ -91,6 +91,7 @@ import {
 	createDocxExtractTool,
 } from "./doc-extract.js";
 import { createDocxReplaceTool } from "./docx-replace.js";
+import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import {
 	CONFIG_EXECUTABLE_SUBDIRS,
 	canonicalizePath,
@@ -137,7 +138,7 @@ function declareReadOnlyTools(toolNames) {
  * 它的 `path` 就是目标本身，extractFacts 直接取到。它必须在只读档被拒：
  * 只读档在下面先于 MUTATING 分支拦下一切非 shell 工具（见 decideUnderMode）。
  */
-const MUTATING = /* @__PURE__ */ new Set(["write", "edit", "docx_convert", "docx_extract", "docx_replace"]);
+const MUTATING = /* @__PURE__ */ new Set(["write", "edit", "docx_convert", "docx_extract", "docx_replace", "xlsx_set_cell"]);
 
 const SHELL = /* @__PURE__ */ new Set(["bash", "powershell"]);
 
@@ -2333,6 +2334,18 @@ function buildSubagentExtensions(deps, agent, cwd, getHost2, hooksRoot) {
     createDocxReplaceTool({
       cwd,
       engineDir: join(getResourcesDir(), "docx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /*
+     * xlsx 单元格修改（#515）：与 docx_replace 同档 —— 子代理没有审阅台，
+     * 修订模式恒 false，直接走哈希守卫 + 二进制版本 + 引擎写入。
+     */
+    createXlsxSetCellTool({
+      cwd,
+      engineDir: join(getResourcesDir(), "xlsx-engine"),
       homeDir: homedir(),
       getDocEditMode: () => false,
       getSessionId: () => getHost2()?.state.sessionId ?? "",

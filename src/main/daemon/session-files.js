@@ -279,9 +279,11 @@ import {
 	createDocxExtractTool,
 } from "./doc-extract.js";
 import { createDocxReplaceTool } from "./docx-replace.js";
+import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import {
 	applyDocxProposal,
 	applyProposal,
+	applyXlsxProposal,
 	checkFreshness,
 	createDocEditExtension,
 	deleteProposal,
@@ -1567,6 +1569,15 @@ function buildRunExtensions(deps, cwd, getHost2, watch) {
     createDocxReplaceTool({
       cwd,
       engineDir: join(getResourcesDir(), "docx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /* xlsx 单元格修改（#515）：run 会话没有审阅台，直接写回。 */
+    createXlsxSetCellTool({
+      cwd,
+      engineDir: join(getResourcesDir(), "xlsx-engine"),
       homeDir: homedir(),
       getDocEditMode: () => false,
       getSessionId: () => getHost2()?.state.sessionId ?? "",
@@ -3733,6 +3744,16 @@ async function createHost(bucket, sessionManager) {
          * 建议的上下文（#500）：只有运行时**已就绪**时才尝试定位；
          * 未就绪直接跳过 —— 不 ensure、不阻塞建议生成。
          */
+        getPythonStatus: () => pythonRuntimeStatusCache,
+        onAudit: writeAuditRecord
+      }),
+      /* xlsx 单元格修改（#515）：同一套修订模式与旧值读取。 */
+      createXlsxSetCellTool({
+        cwd,
+        engineDir: join(getResourcesDir(), "xlsx-engine"),
+        homeDir: homedir(),
+        getDocEditMode: () => bucket.conversation.state.docEditMode === true,
+        getSessionId: () => adoptedSessionId(bucket),
         getPythonStatus: () => pythonRuntimeStatusCache,
         onAudit: writeAuditRecord
       }),
@@ -6152,6 +6173,39 @@ const handlers = {
     if (proposal?.kind !== "docx") {
       // 找不到 / 记录损坏时交给 applyProposal 报它那句可读错误（不在这里另说一遍）。
       return applyProposal(id, hunkIds);
+    }
+    if (proposal?.kind === "xlsx") {
+      const xlsxEngineDir = join(getResourcesDir(), "xlsx-engine");
+      let env;
+      try {
+        env = await ensurePythonRuntime(
+          defaultPythonRuntimeOptions({ engineDir: xlsxEngineDir, homeDir: homedir() }),
+          defaultSpawn,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        writeAuditRecord({
+          category: "runtime",
+          outcome: "failed",
+          detail: clipAuditDetail(`接受 xlsx 修订建议 ${id} 前运行时检查异常：${message}`),
+        });
+        throw new Error(
+          `xlsx 写入环境检查失败（${message}）。请到「设置 → 内置运行时」检查或重新安装后再试。目标文件没有被修改。`,
+        );
+      }
+      if (env?.status !== "ready") {
+        writeAuditRecord({
+          category: "runtime",
+          outcome: "failed",
+          detail: clipAuditDetail(
+            `接受 xlsx 修订建议 ${id} 前运行时未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}`,
+          ),
+        });
+        throw new Error(
+          `xlsx 写入环境未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}\n请到「设置 → 内置运行时」安装后再试。目标文件没有被修改。`,
+        );
+      }
+      return applyXlsxProposal(id, { python: env.python, engineDir: xlsxEngineDir });
     }
     const engineDir = join(getResourcesDir(), "docx-engine");
     let env;
