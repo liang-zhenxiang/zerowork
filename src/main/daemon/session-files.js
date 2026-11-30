@@ -6170,10 +6170,6 @@ const handlers = {
       throw new Error("要应用的选择必须是数组 —— 文本建议传 hunk id（形如 h1），docx 建议传替换条目下标。");
     }
     const proposal = readProposal(id);
-    if (proposal?.kind !== "docx") {
-      // 找不到 / 记录损坏时交给 applyProposal 报它那句可读错误（不在这里另说一遍）。
-      return applyProposal(id, hunkIds);
-    }
     if (proposal?.kind === "xlsx") {
       const xlsxEngineDir = join(getResourcesDir(), "xlsx-engine");
       let env;
@@ -6206,6 +6202,10 @@ const handlers = {
         );
       }
       return applyXlsxProposal(id, { python: env.python, engineDir: xlsxEngineDir });
+    }
+    if (proposal?.kind !== "docx") {
+      // 找不到 / 记录损坏时交给 applyProposal 报它那句可读错误（不在这里另说一遍）。
+      return applyProposal(id, hunkIds);
     }
     const engineDir = join(getResourcesDir(), "docx-engine");
     let env;
