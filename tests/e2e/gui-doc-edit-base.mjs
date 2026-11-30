@@ -16,6 +16,7 @@ import {
 	DOCX_PART_DEFAULT,
 	buildDocxProposal,
 	buildProposal,
+	buildXlsxProposal,
 	saveProposal,
 	sha256Bytes,
 } from "../../src/main/daemon/doc-edits.js";
@@ -508,6 +509,11 @@ function readDocView() {
 			docxSummary: (card?.querySelector("[data-docx-summary]")?.textContent ?? "").trim(),
 			docxWhere: (card?.querySelector("[data-docx-where]")?.textContent ?? "").trim(),
 			docxContextMissing: card?.querySelector("[data-docx-context-missing]") !== null,
+			xlsx: card?.getAttribute("data-xlsx") === "true",
+			xlsxCell: (card?.querySelector("[data-xlsx-cell]")?.textContent ?? "").trim(),
+			xlsxBefore: (card?.querySelector('[data-xlsx-block="before"] .rv-hunk-line')?.textContent ?? "").trim(),
+			xlsxAfter: (card?.querySelector('[data-xlsx-block="after"] .rv-hunk-line')?.textContent ?? "").trim(),
+			xlsxOldMissing: card?.querySelector("[data-xlsx-old-missing]") !== null,
 			docxDiscard: (card?.querySelector("[data-docx-discard]")?.textContent ?? "").trim(),
 			hasCheckbox: card === null ? false : card.querySelector(".rv-hunk-head input[type=checkbox]") !== null,
 			hunkToolButtons: card === null ? 0 : card.querySelectorAll(".rv-hunk-tools button").length,
@@ -1139,6 +1145,60 @@ await h.check("docx v2：批量中第 2 条失败 → 整次不写盘", async ()
 	assert.match(error, /第 2 条/, `错误没有指明第几条：${error}`);
 	assert.deepEqual(readFileSync(absPath), bytes, "整次不该写盘");
 	await win.evaluate((id) => globalThis.kami.rejectDocEdit(id), proposal.id);
+});
+
+const XLSX_FIXTURE = join(ROOT, "tests/fixtures/xlsx/inline-strings.xlsx");
+const XLSX_NAME = "季度表格.xlsx";
+
+function seedXlsxEdit(at, { oldReadable = true } = {}) {
+	const absPath = join(h.WORKSPACE_DIR, XLSX_NAME);
+	copyFileSync(XLSX_FIXTURE, absPath);
+	const bytes = readFileSync(absPath);
+	const proposal = buildXlsxProposal({
+		absPath,
+		baseSha256: sha256Bytes(bytes),
+		sheet: "数据",
+		cell: "B2",
+		value: "改后的表格值",
+		type: "string",
+		old: oldReadable ? "本季度营收" : "",
+		oldReadable,
+		sessionId: "sess-doc-workbench-e2e",
+		toolName: "xlsx_set_cell",
+		at
+	});
+	saveProposal(proposal, { dir: DOC_EDITS_DIR });
+	return { proposal, absPath, oldReadable };
+}
+
+await h.check("xlsx 建议：显示工作表!单元格与旧值→新值，没有逐段勾选", async () => {
+	const seeded = seedXlsxEdit(Date.now() + 7_000);
+	await clickReviewRefresh();
+	const view = await waitDocView((state) => state.xlsx === true, "xlsx 建议卡渲染");
+	await h.waitForSettled();
+	assert.match(view.xlsxCell, /位置：数据!B2/, `位置徽标不对：${JSON.stringify(view.xlsxCell)}`);
+	assert.ok(view.xlsxBefore.includes("本季度营收"), `旧值没显示：${JSON.stringify(view.xlsxBefore)}`);
+	assert.ok(view.xlsxAfter.includes("改后的表格值"), `新值没显示：${JSON.stringify(view.xlsxAfter)}`);
+	assert.equal(view.xlsxOldMissing, false);
+	assert.ok(view.rowStats.includes("1 处修改"), `左列应报「1 处修改」：${JSON.stringify(view.rowStats)}`);
+	assert.equal(view.hasCheckbox, false, "xlsx 建议不该出现逐段勾选框");
+	const accept = view.actions.find((action) => action.text.startsWith("接受修改"));
+	assert.equal(accept?.text, "接受修改（1 处）");
+	assert.equal(accept?.disabled, false);
+	await h.shoot("xlsx-workbench-light");
+
+	/* 旧值不可读：如实说明，不显示空块冒充旧值。 */
+	await win.evaluate((id) => globalThis.kami.rejectDocEdit(id), seeded.proposal.id);
+	const blind = seedXlsxEdit(Date.now() + 8_000, { oldReadable: false });
+	await clickReviewRefresh();
+	const noOld = await waitDocView(
+		(state) => state.xlsx === true && state.xlsxOldMissing === true,
+		"旧值不可读的 xlsx 建议"
+	);
+	assert.equal(noOld.xlsxBefore, "", "旧值不可读时不该显示旧值块");
+	assert.ok(noOld.xlsxAfter.includes("改后的表格值"));
+	await h.shoot("xlsx-workbench-no-old");
+	await win.evaluate((id) => globalThis.kami.rejectDocEdit(id), blind.proposal.id);
 });
 
 await h.check("docx 工具：模型调用在修订模式下生成建议、文件不变", async () => {

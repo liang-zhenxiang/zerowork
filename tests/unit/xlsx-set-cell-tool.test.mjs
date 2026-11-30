@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	applyXlsxProposal,
 	buildXlsxProposal,
+	checkFreshness,
 	listProposals,
 	readProposal,
 	saveProposal,
@@ -331,6 +332,16 @@ describe("接受建议（applyXlsxProposal）", () => {
 		const history = readVersionFile(key, { dir: ctx.versions });
 		expect(readVersionBytes(key, history.versions[0].id, { dir: ctx.versions }).bytes).toEqual(bytes);
 		expect(readAudit(ctx.audit)[0]).toMatchObject({ category: "file", outcome: "allowed" });
+	});
+
+	it("checkFreshness：xlsx 也按字节判定新鲜 / 过期", () => {
+		const ctx = setup();
+		const { absPath, proposal } = seedProposal(ctx);
+		expect(checkFreshness(proposal)).toMatchObject({ stale: false, missing: false });
+		writeFileSync(absPath, Buffer.concat([bytesOf(absPath), Buffer.from([0])]));
+		expect(checkFreshness(proposal)).toMatchObject({ stale: true, reason: "changed" });
+		rmSync(absPath);
+		expect(checkFreshness(proposal)).toMatchObject({ stale: true, missing: true, reason: "missing" });
 	});
 
 	it("原文已变化 → 拒绝，不记版本、不调引擎、建议仍在", async () => {

@@ -15,6 +15,9 @@ import {
 	DOC_EDIT_EMPTY_DESC,
 	DOC_EDIT_STALE_TEXT,
 	acceptDocxSuccessText,
+	acceptXlsxSuccessText,
+	isXlsxProposal,
+	xlsxCellLabel,
 	splitDocxContext,
 	acceptSuccessText,
 	formatHunkStats,
@@ -207,6 +210,16 @@ describe("文案（同一件事同一句话）", () => {
 		expect(rejectSuccessText("周报.md")).toContain("目标文件没有被改动");
 		expect(rejectConfirmText("周报.md")).toContain("拒绝");
 		expect(rejectConfirmText("周报.md")).toContain("周报.md");
+	});
+
+	it("xlsx 建议：统计「1 处修改」、接受文案带工作表!单元格", () => {
+		expect(isXlsxProposal({ kind: "xlsx" })).toBe(true);
+		expect(isXlsxProposal({ kind: "docx" })).toBe(false);
+		expect(formatProposalStats({ kind: "xlsx" })).toBe("1 处修改");
+		expect(xlsxCellLabel("数据", "B2")).toBe("数据!B2");
+		expect(xlsxCellLabel("", "B2")).toBe("");
+		expect(acceptXlsxSuccessText("表格.xlsx", "数据", "B2")).toBe("已修改「表格.xlsx」的 数据!B2");
+		expect(acceptXlsxSuccessText("", "", "")).toBe("已修改「这份表格」");
 	});
 
 	it("docx 上下文切成前文 / 命中 / 后文；非法字段返回 undefined", () => {

@@ -515,7 +515,12 @@ function buildXlsxProposal({
 function summarize(proposal) {
 	const common = {
 		id: proposal.id,
-		kind: proposal.kind === DOC_EDIT_KIND_DOCX ? DOC_EDIT_KIND_DOCX : DOC_EDIT_KIND_TEXT,
+		kind:
+			proposal.kind === DOC_EDIT_KIND_DOCX
+				? DOC_EDIT_KIND_DOCX
+				: proposal.kind === DOC_EDIT_KIND_XLSX
+					? DOC_EDIT_KIND_XLSX
+					: DOC_EDIT_KIND_TEXT,
 		path: proposal.path,
 		name: basename(proposal.path),
 		sessionId: proposal.sessionId,
@@ -901,7 +906,7 @@ function checkFreshness(proposal, options = {}) {
 	) {
 		return { stale: true, currentSha256: null, missing: false, reason: "invalid" };
 	}
-	if (proposal.kind === DOC_EDIT_KIND_DOCX) {
+	if (proposal.kind === DOC_EDIT_KIND_DOCX || proposal.kind === DOC_EDIT_KIND_XLSX) {
 		let bytes;
 		let missing = false;
 		try {

@@ -203,8 +203,21 @@ export function splitDocxContext(context) {
 	};
 }
 
+/** 这条建议是不是 xlsx 单元格修改（#515 生成的 `kind:"xlsx"`）。 */
+export function isXlsxProposal(proposal) {
+	return proposal?.kind === "xlsx";
+}
+
+/** `工作表!单元格`；缺字段时返回空串（UI 据此决定是否显示位置徽标）。 */
+export function xlsxCellLabel(sheet, cell) {
+	if (typeof sheet !== "string" || sheet === "" || typeof cell !== "string" || cell === "") return "";
+	return `${sheet}!${cell}`;
+}
+
 /** 列表项的 `+N −M`；没有记录时如实说，不摆一个不存在的 +0 −0。 */
 export function formatProposalStats(entry) {
+	// xlsx 建议固定一处单元格修改。
+	if (isXlsxProposal(entry)) return "1 处修改";
 	// docx 报真实的替换条数，而不是伪造的 +N −M 行。
 	if (isDocxProposal(entry)) {
 		const count = Array.isArray(entry?.edits) && entry.edits.length > 0 ? entry.edits.length : 1;
@@ -270,6 +283,13 @@ export function acceptSuccessText(name, applied, total, added, removed) {
  * 而 docx 没有段也不存在丢弃 —— 硬套会说出「1 / 1 段（+1 −1 行）」这种
  * 在文档里并不存在的东西。
  */
+/** 接受 xlsx 建议的结果：说清「改的是哪一格」，不套段 / 行口径。 */
+export function acceptXlsxSuccessText(name, sheet, cell) {
+	const file = typeof name === "string" && name !== "" ? name : "这份表格";
+	const at = xlsxCellLabel(sheet, cell);
+	return at === "" ? `已修改「${file}」` : `已修改「${file}」的 ${at}`;
+}
+
 export function acceptDocxSuccessText(name, count = 1) {
 	const file = typeof name === "string" && name !== "" ? name : "这份文档";
 	const total = Number.isInteger(count) && count > 0 ? count : 1;
