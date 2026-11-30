@@ -58,7 +58,13 @@ function startWriteServer() {
 			messages.forEach((message, index) => {
 				if (message.role !== "user") return;
 				const text = JSON.stringify(message.content ?? "");
-				if (text.includes("docx 替换") || text.includes("docx 跨 run") || text.includes("正常写入")) {
+				if (
+					text.includes("docx 替换") ||
+					text.includes("docx 跨 run") ||
+					text.includes("xlsx 修改") ||
+					text.includes("xlsx 公式") ||
+					text.includes("正常写入")
+				) {
 					intentIndex = index;
 					intentText = text;
 				}
@@ -74,10 +80,34 @@ function startWriteServer() {
 			 *   · 「docx 替换」→ 能成功的唯一命中，用来验证建议生成与接受后的保真；
 			 *   · 「docx 跨 run」→ 夹具里被 Word 拆开的那段文字，应当被引擎拒绝。
 			 */
+			const wantsXlsxSet = userText.includes("xlsx 修改");
+			const wantsXlsxFormula = userText.includes("xlsx 公式");
 			const wantsDocxReplace = userText.includes("docx 替换");
 			const wantsDocxCrossRunMerged = userText.includes("docx 跨 run 成功");
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
 			if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				(wantsXlsxSet || wantsXlsxFormula)
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_xlsx_${requests.length}`,
+							type: "function",
+							function: {
+								name: "xlsx_set_cell",
+								arguments: JSON.stringify(
+									wantsXlsxFormula
+										? { path: "表格公式.xlsx", sheet: "数据", cell: "D2", value: "x" }
+										: { path: "季度表格工具链.xlsx", sheet: "数据", cell: "B2", value: "工具链改后的值" },
+								),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
 				!afterLastUser.some((message) => message.role === "tool") &&
 				(wantsDocxReplace || wantsDocxCrossRun || wantsDocxCrossRunMerged)
 			) {
@@ -974,6 +1004,14 @@ async function inspectDocx(py, path) {
 	return JSON.parse(stdout);
 }
 
+const XLSX_INSPECT_SCRIPT = join(ROOT, "tests/fixtures/xlsx/inspect_xlsx.py");
+
+/** 读一份 xlsx 的保真清单（条目 sha / 单元格值与样式 / 合并区域）。 */
+async function inspectXlsx(py, path) {
+	const { stdout } = await runFile(py.exe, [XLSX_INSPECT_SCRIPT, path], { encoding: "utf8", timeout: 60_000 });
+	return JSON.parse(stdout);
+}
+
 /** 当前会话的工作目录（工作区根下按会话分的子目录），工具的相对路径以它为锚。 */
 async function sessionCwd() {
 	const cwd = await win.evaluate(async () => (await globalThis.kami.snapshot())?.state?.cwd ?? "");
@@ -1392,6 +1430,129 @@ await h.check("docx 工具：跨 run 目标被拒绝、原文件不变", async (
 	assert.doesNotMatch(toolText, /not-found|找不到目标文字/, "跨 run 被误判成了「找不到」");
 	assert.match(toolText, /Word 里手动修改|Word 中手动修改/, "工具结果没有给出「在 Word 里手改」的逃生指引");
 	assert.deepEqual(readFileSync(target), beforeBytes, "跨 run 被拒绝时不该改动文件字节");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+let xlsxToolProposal;
+let xlsxToolTarget;
+let xlsxToolBefore;
+
+await h.check("xlsx v1：模型调用 xlsx_set_cell 生成建议（文件不变）", async () => {
+	const cwd = await sessionCwd();
+	const target = join(cwd, "季度表格工具链.xlsx");
+	copyFileSync(XLSX_FIXTURE, target);
+	const before = readFileSync(target);
+	writeFileSync(`${target}.orig`, before);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "xlsx 修改 B2 的值");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "xlsx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "xlsx 建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), before, "建议阶段不该写盘");
+
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.sheet, "数据");
+	assert.equal(detail.cell, "B2");
+	assert.equal(detail.value, "工具链改后的值");
+	if (detail.oldReadable === true) {
+		assert.equal(detail.old, "本季度营收", "旧值应读到 B2 的原文");
+	}
+
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === "季度表格工具链.xlsx"),
+		"左栏列出工具生成的 xlsx 建议"
+	);
+	const clicked = await win.evaluate((name) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${name}，`)
+		);
+		if (row === undefined) return false;
+		row.click();
+		return true;
+	}, "季度表格工具链.xlsx");
+	assert.equal(clicked, true, "左栏找不到工具生成的 xlsx 建议");
+	const view = await waitDocView(
+		(state) => state.xlsx === true && state.cardName === "季度表格工具链.xlsx",
+		"工作台显示 xlsx 建议"
+	);
+	assert.match(view.xlsxCell, /数据!B2/, `位置徽标不对：${JSON.stringify(view.xlsxCell)}`);
+	assert.ok(view.xlsxAfter.includes("工具链改后的值"), "新值没显示");
+	await h.shoot("xlsx-tool-proposal");
+
+	xlsxToolProposal = proposal;
+	xlsxToolTarget = target;
+	xlsxToolBefore = before;
+});
+
+await h.check("xlsx v1：接受后单元格已改、其它格子与样式不变、版本可还原", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(
+			"xlsx v1：接受后单元格已改、其它格子与样式不变、版本可还原",
+			"Python 运行时未就绪：接受与保真断言需要内置运行时"
+		);
+	}
+	const accepted = await win.evaluate(
+		({ id }) => globalThis.kami.applyDocEdit(id, []),
+		{ id: xlsxToolProposal.id }
+	);
+	assert.equal(accepted?.proposalDeleted, true, `接受结果不对：${JSON.stringify(accepted)}`);
+
+	const after = await inspectXlsx(py, xlsxToolTarget);
+	const before = await inspectXlsx(py, `${xlsxToolTarget}.orig`);
+	const cellOf = (report, ref) => report.sheets["数据"].cells.find((cell) => cell.ref === ref);
+	assert.equal(cellOf(after, "B2").value, "工具链改后的值", "B2 没被改");
+	assert.equal(cellOf(after, "A2").value, "本季度营收", "A2 不该被动");
+	assert.equal(cellOf(after, "C2").style, "2", "C2 的数字样式丢了");
+	assert.equal(cellOf(after, "C2").value, "123.45", "C2 的值不该被动");
+	assert.equal(cellOf(after, "D2").kind, "formula", "公式单元格不该被动");
+	const changed = after.entries
+		.filter((entry, index) => entry.sha256 !== before.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changed, ["xl/worksheets/sheet1.xml"], `不该改动的条目：${changed.join(", ")}`);
+
+	const history = await win.evaluate(() => globalThis.kami.listFileHistory());
+	const file = history.files.find((entry) => entry.path === xlsxToolTarget);
+	assert.ok(file, "文件历史里没有接受 xlsx 之前留下的版本");
+	const versionDetail = await win.evaluate(({ key }) => globalThis.kami.readFileHistory({ key }), { key: file.key });
+	const oldest = (versionDetail.versions ?? [])[0];
+	assert.ok(oldest !== undefined, "接受前没有留下版本记录");
+	const restored = await win.evaluate(
+		({ key, id }) => globalThis.kami.restoreFileHistory({ key, id }),
+		{ key: file.key, id: oldest.id }
+	);
+	assert.equal(restored?.ok, true, `还原失败：${JSON.stringify(restored)}`);
+	assert.deepEqual(readFileSync(xlsxToolTarget), xlsxToolBefore, "还原后字节不等于接受前");
+});
+
+await h.check("xlsx v1：直接写回遇到公式单元格 → 拒绝、原文件不变", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("xlsx v1：直接写回遇到公式单元格 → 拒绝、原文件不变", "Python 运行时未就绪：引擎拒绝需要内置运行时");
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const cwd = await sessionCwd();
+	const target = join(cwd, "表格公式.xlsx");
+	copyFileSync(XLSX_FIXTURE, target);
+	const before = readFileSync(target);
+	const base = mock.requests.length;
+
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "xlsx 公式：把 D2 改成值");
+	const second = await waitUntil(
+		() => (mock.requests.length >= base + 2 ? mock.requests[base + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带 xlsx 工具结果的第 2 轮" }
+	);
+	const toolMessages = (second.body?.messages ?? []).filter((message) => message.role === "tool");
+	const toolText = JSON.stringify(toolMessages.at(-1));
+	assert.match(toolText, /formula-cell|公式单元格/, `工具结果里没有公式拒绝：${toolText.slice(0, 400)}`);
+	assert.match(toolText, /先在 Excel 里处理/, "拒绝没有给出「先在 Excel 里处理」的指引");
+	assert.deepEqual(readFileSync(target), before, "公式拒绝时不该改动文件");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 

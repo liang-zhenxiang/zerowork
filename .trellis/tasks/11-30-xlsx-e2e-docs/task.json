@@ -1,8 +1,8 @@
 {
-  "id": "xlsx-workbench",
-  "name": "xlsx-workbench",
-  "title": "工作台展示与接受 xlsx 修订",
-  "description": "工作台 xlsx 分支：工作表!单元格、旧值→新值（旧值不可读如实说明）、接受/拒绝/过期（#516）",
+  "id": "xlsx-e2e-docs",
+  "name": "xlsx-e2e-docs",
+  "title": "xlsx 端到端与文档",
+  "description": "真实工具调用→建议→接受→保真清单与版本还原；公式拒绝；USAGE 增加表格子段（#517）",
   "status": "in_progress",
   "dev_type": null,
   "scope": null,
