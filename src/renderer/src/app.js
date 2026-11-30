@@ -13504,6 +13504,7 @@ function Sidebar({
   onCopyTask,
   /* #390 F10：任务行悬浮补「最后交付」文件名用。 */
   sessionDigests,
+  notifyUnread,
   onPinTask,
   onExportTask,
   onExportMarkdownTask,
@@ -15350,16 +15351,19 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
           children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconHelp, { size: 15 })
         }
       ),
-      /* #439 第二十六轮 F9：通知中心入口（最近 20 条后台任务通知，内存态）。 */
-      /* @__PURE__ */ jsxRuntimeExports.jsx(
+      /* #439 第二十六轮 F9：通知中心入口。#528 第三十六轮：未读徽标。 */
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(
         "button",
         {
           type: "button",
-          className: "footer-btn",
-          "aria-label": "通知中心",
-          title: "通知中心",
+          className: "footer-btn notify-bell",
+          "aria-label": notifyUnread > 0 ? `通知中心（${notifyUnread} 条未读）` : "通知中心",
+          title: notifyUnread > 0 ? `通知中心（${notifyUnread} 条未读）` : "通知中心",
           onClick: onOpenNotifyHistory,
-          children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconBell, { size: 15 })
+          children: [
+            jsxRuntimeExports.jsx(IconBell, { size: 15 }),
+            notifyUnread > 0 && jsxRuntimeExports.jsx("span", { className: "notify-unread-badge", children: notifyUnread > 9 ? "9+" : notifyUnread })
+          ]
         }
       ),
       /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -78853,10 +78857,28 @@ const SHORTCUT_SHEET = [
 	] },
 ];
 
-/* #439 第二十六轮 F9：通知中心面板。最近 20 条后台任务通知（内存态——
-   刷新即清，历史回溯交给审计中心；这里只做「刚才错过了什么」）。 */
-function NotifyHistorySheet({ items, onClose }) {
-  const cardRef = useModalFocus();
+/* #439 第二十六轮 F9：通知中心面板。#528 第三十六轮升级：
+   持久化条目（50 条）+ 完成/失败分组 + 点击跳转 + 相对时间 + 清空按钮。 */
+function NotifyHistorySheet({ items, onOpenSession, onClear, onClose }) {
+  const completed = items.filter((item) => item.kind === "completed");
+  const failed = items.filter((item) => item.kind === "failed");
+  const renderRow = (item) => /* @__PURE__ */ jsxRuntimeExports.jsx("li", { className: "notify-history-item", children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+    "button",
+    {
+      type: "button",
+      className: item.kind === "failed" ? "notify-history-jump notify-history-failed" : "notify-history-jump",
+      title: "跳到该会话",
+      onClick: () => {
+        onOpenSession(item.id);
+        onClose();
+      },
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `notify-history-kind notify-history-kind-${item.kind}`, children: item.kind === "completed" ? "完成" : "失败" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "notify-history-title", children: item.title }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "notify-history-at", children: formatRelativeTime(item.at, Date.now()) })
+      ]
+    }
+  ) }, `${item.id}-${item.at}`);
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
     className: "shortcut-sheet-backdrop",
     onClick: onClose,
@@ -78865,22 +78887,30 @@ function NotifyHistorySheet({ items, onClose }) {
       role: "dialog",
       "aria-modal": "true",
       "aria-label": "通知中心",
-      ref: cardRef,
       children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "shortcut-sheet-head", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "通知中心" }),
           /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "shortcut-sheet-close", onClick: onClose, "aria-label": "关闭", children: "✕" })
         ] }),
-        items.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "shortcut-sheet-body", children: /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "settings-foot", children: "还没有通知。后台任务完成时会出现在这里。" }) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "shortcut-sheet-body", children: /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "notify-history-list", children: items.map((item) => /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { className: "notify-history-item", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `notify-history-kind notify-history-kind-${item.kind}`, children: item.kind === "completed" ? "完成" : "失败" }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "notify-history-title", children: item.title }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "notify-history-at", children: new Date(item.at).toLocaleTimeString("zh-CN") })
-        ] }, `${item.id}-${item.at}`)) }) }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "shortcut-sheet-foot", children: "只保留最近 20 条（内存态，重启即清）；完整历史看审计中心。" })
+        items.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "shortcut-sheet-body", children: /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "settings-foot", children: "还没有通知。后台任务完成时会出现在这里。" }) }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "shortcut-sheet-body", children: [
+          failed.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "notify-history-group", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "help-group-title", children: ["失败（", failed.length, "）"] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "notify-history-list", children: failed.map(renderRow) })
+          ] }),
+          completed.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "notify-history-group", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "help-group-title", children: ["完成（", completed.length, "）"] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "notify-history-list", children: completed.map(renderRow) })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "shortcut-sheet-foot", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "保留最近 50 条（本地持久化）；点击条目跳到该会话。" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: onClear, children: "清空" })
+        ] })
       ]
     })
   });
 }
+
 
 function ShortcutSheet({ onClose }) {
 	reactExports.useEffect(() => {
@@ -79820,10 +79850,12 @@ function App() {
           const titleText = title2 === void 0 ? "后台任务" : `任务「${title2}」`;
           /* #439 第二十六轮 F9/F10：通知历史（内存态最近 20 条）+ 聚合
              （5 分钟窗口内第 3 条起聚合成一条，避免通知轰炸）。 */
-          notifyHistoryRef.current = [
+          /* #528 第三十六轮：持久化（50 条）+ 面板未开时未读累计。 */
+          setNotifyHistory((current) => [
             { id: sessionId, title: titleText, kind: "completed", at: Date.now() },
-            ...notifyHistoryRef.current
-          ].slice(0, 20);
+            ...current
+          ].slice(0, 50));
+          if (!notifyHistoryOpenRef.current) setNotifyUnread((count) => count + 1);
           recentCompletionsRef.current = recentCompletionsRef.current.filter((r) => Date.now() - r.at < 300000);
           recentCompletionsRef.current.push({ id: sessionId, at: Date.now() });
           if (recentCompletionsRef.current.length >= 3) {
@@ -79837,10 +79869,11 @@ function App() {
           playSfx("error");
           const title2 = taskListRef.current?.find((t) => t.id === sessionId)?.title;
           const titleText = title2 === void 0 ? "后台任务" : `任务「${title2}」`;
-          notifyHistoryRef.current = [
+          setNotifyHistory((current) => [
             { id: sessionId, title: titleText, kind: "failed", at: Date.now() },
-            ...notifyHistoryRef.current
-          ].slice(0, 20);
+            ...current
+          ].slice(0, 50));
+          if (!notifyHistoryOpenRef.current) setNotifyUnread((count) => count + 1);
           showToast(`${titleText}运行失败`, "error");
           markSessionError(sessionId);
         }
@@ -80809,9 +80842,32 @@ function App() {
    * 新 path 显示骨架，不会整区闪白。
    */
   const [sessionDigests, setSessionDigests] = reactExports.useState(void 0);
-  /* #439 第二十六轮 F9/F10：通知历史（内存态，最近 20 条）+ 聚合窗口的完成记录。 */
-  const notifyHistoryRef = reactExports.useRef([]);
+  /* #439 第二十六轮 F9/F10：通知历史 + 聚合窗口的完成记录。
+     #528 第三十六轮升级：localStorage 持久化（重启保留 50 条）+ 未读计数。 */
+  const [notifyHistory, setNotifyHistory] = reactExports.useState(() => {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem("zw:notify-history") ?? "[]");
+      return Array.isArray(parsed) ? parsed.slice(0, 50) : [];
+    } catch {
+      return [];
+    }
+  });
+  const notifyHistoryRef = reactExports.useRef(notifyHistory);
+  reactExports.useEffect(() => {
+    notifyHistoryRef.current = notifyHistory;
+    try {
+      window.localStorage.setItem("zw:notify-history", JSON.stringify(notifyHistory));
+    } catch {
+    }
+  }, [notifyHistory]);
   const [notifyHistoryOpen, setNotifyHistoryOpen] = reactExports.useState(false);
+  const [notifyUnread, setNotifyUnread] = reactExports.useState(0);
+  const notifyHistoryOpenRef = reactExports.useRef(false);
+  reactExports.useEffect(() => {
+    notifyHistoryOpenRef.current = notifyHistoryOpen;
+    /* #528 第三十六轮 F2：打开面板即清零未读。 */
+    if (notifyHistoryOpen) setNotifyUnread(0);
+  }, [notifyHistoryOpen]);
   /* #439 第二十七轮 F2：可用模型数（0 → 首页显示「去配置模型」引导条）。 */
   const [modelsCount, setModelsCount] = reactExports.useState(void 0);
   reactExports.useEffect(() => {
@@ -81700,6 +81756,7 @@ function App() {
         onCopyTask: copyTask,
         onPinTask: pinTask,
         sessionDigests,
+        notifyUnread,
         onOpenNotifyHistory: () => setNotifyHistoryOpen(true),
         onExportTask: exportTask,
         onExportMarkdownTask: exportMarkdownTask,
@@ -82063,7 +82120,10 @@ function App() {
     /* 快捷键速查表：只展示，不重复绑定（见 SHORTCUT_SHEET 注释）。 */
     shortcutSheetOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(ShortcutSheet, { onClose: () => setShortcutSheetOpen(false) }),
     /* #439 第二十六轮 F9：通知中心面板。 */
-    notifyHistoryOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(NotifyHistorySheet, { items: notifyHistoryRef.current, onClose: () => setNotifyHistoryOpen(false) }),
+    notifyHistoryOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(NotifyHistorySheet, { items: notifyHistory, onOpenSession: (id) => {
+      const current = taskListRef.current?.find((t) => t.id === id);
+      if (current !== void 0) resumeTask(current.path);
+    }, onClear: () => setNotifyHistory([]), onClose: () => setNotifyHistoryOpen(false) }),
     /* #439 第二十七轮 F4/F8：新功能速览浮层（版本更新后一次性）。
        ⌘K 面板打开时不弹（useModalFocus 会抢焦点），面板关了再弹。 */
     whatsNewVersion !== void 0 && !shortcutSheetOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(WhatsNewSheet, { version: whatsNewVersion, onClose: () => setWhatsNewVersion(void 0) }),

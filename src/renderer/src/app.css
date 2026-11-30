@@ -21733,3 +21733,53 @@ html[data-sidebar-density='compact'] .space-group-header {
 		transition: none;
 	}
 }
+
+/* ── §63 第三十六轮十连（#528 通知中心增强） ─────────────────────── */
+/* F1 未读徽标（铃铛右上角圆点） */
+.notify-bell {
+	position: relative;
+}
+.notify-unread-badge {
+	position: absolute;
+	top: -4px;
+	right: -6px;
+	min-width: 14px;
+	height: 14px;
+	border-radius: 999px;
+	background: var(--error);
+	color: var(--accent-contrast);
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 14px;
+	text-align: center;
+	padding: 0 3px;
+}
+/* F3 分组 */
+.notify-history-group {
+	margin-bottom: var(--space-3);
+}
+/* F4/F8 跳转按钮与失败醒目样式 */
+.notify-history-jump {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	width: 100%;
+	border: none;
+	background: transparent;
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	cursor: pointer;
+	font: inherit;
+	color: var(--text);
+	text-align: left;
+}
+.notify-history-jump:hover {
+	background: var(--bg);
+}
+.notify-history-failed {
+	border-left: 2px solid var(--error);
+}
+/* F7 免打扰标记（条目左缘虚线） */
+.notify-history-item[data-muted="true"] {
+	border-left: 2px dashed var(--text-faint);
+}
