@@ -74944,6 +74944,8 @@ function roundRectPath(ctx, x, y, w, h, r) {
 function StatsView({ onClose }) {
   const [stats, setStats] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
+  /* #549 第三十七轮 F7：时间范围切换（前端过滤，数据集小无需 daemon 参与）。 */
+  const [range, setRange] = reactExports.useState("all");
   const inFlightRef = reactExports.useRef(false);
   const queuedRef = reactExports.useRef(false);
   const refresh = reactExports.useCallback(() => {
@@ -74974,6 +74976,74 @@ function StatsView({ onClose }) {
     });
     return off;
   }, [refresh]);
+  /* #549 第三十七轮：范围过滤派生视图 + 深度图数据 + 导出。
+     ranged 透传全部 stats 字段（消费方既有引用不破坏），按范围过滤时间序列。 */
+  const ranged = reactExports.useMemo(() => {
+    if (stats === void 0) return null;
+    if (range === "all") return stats;
+    const cutoff = range === "today"
+      ? new Date().setHours(0, 0, 0, 0)
+      : Date.now() - (range === "week" ? 7 : 30) * 864e5;
+    /* dailyTokens.date 是本地日但可能不补零（如 2026-12-1）——
+       new Date("2026-12-1T00:00:00") 在部分引擎是 Invalid。手动解析。 */
+    const inRange = (dateKey) => {
+      const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(dateKey);
+      if (m === null) return false;
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() >= cutoff;
+    };
+    return {
+      ...stats,
+      dailyTokens: (stats.dailyTokens ?? []).filter((d) => inRange(d.date)),
+      heatmap: (stats.heatmap ?? []).filter((d) => inRange(d.date))
+    };
+  }, [stats, range]);
+  /* F1：近 7 天趋势（从最后一天回溯 7 天，含零天空档）。 */
+  const weekTrend = reactExports.useMemo(() => {
+    const daily = ranged?.dailyTokens ?? [];
+    if (daily.length === 0) return [];
+    const byDate = new Map(daily.map((d) => [d.date, d.tokens]));
+    const days = [];
+    const last = new Date(daily[daily.length - 1].date + "T00:00:00");
+    for (let i = 6; i >= 0; i -= 1) {
+      const d = new Date(last.getTime() - i * 864e5);
+      const key = d.toISOString().slice(0, 10);
+      days.push({ date: key, tokens: byDate.get(key) ?? 0, label: `${d.getMonth() + 1}/${d.getDate()}` });
+    }
+    return days;
+  }, [ranged]);
+  /* F2：模型用量占比（top5 + 其余）。 */
+  const modelShare = reactExports.useMemo(() => {
+    const usage = ranged?.modelUsage ?? [];
+    const total = usage.reduce((sum, m) => sum + m.tokens, 0);
+    if (total === 0) return [];
+    const top = usage.slice(0, 5).map((m) => ({ model: m.model, pct: Math.round(m.tokens / total * 100) }));
+    if (usage.length > 5) top.push({ model: "其他", pct: 100 - top.reduce((sum, m) => sum + m.pct, 0) });
+    return top;
+  }, [ranged]);
+  /* F5/F6：导出 JSON/CSV（当前范围口径）。 */
+  const exportStats = reactExports.useCallback((format) => {
+    if (ranged === null) return;
+    let payload;
+    if (format === "json") payload = JSON.stringify(ranged, null, 2);
+    else {
+      const rows2 = [
+        ["metric", "value"],
+        ["totalSessions", ranged.totalSessions],
+        ["totalMessages", ranged.totalMessages],
+        ["activeDays", ranged.activeDays],
+        ["totalTokens", ranged.totalTokens.total],
+        ["totalCost", ranged.totalCost]
+      ];
+      payload = rows2.map((row) => row.map((cell) => /[",\n]/.test(String(cell)) ? `"${String(cell).replaceAll('"', '""')}"` : cell).join(",")).join("\n");
+    }
+    const blob = new Blob([payload], { type: format === "json" ? "application/json" : "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `zerowork-ranged.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [ranged]);
   const [sharing, setSharing] = reactExports.useState(false);
   const [shareUrl, setShareUrl] = reactExports.useState(void 0);
   const share = reactExports.useCallback(() => {
@@ -74993,14 +75063,14 @@ function StatsView({ onClose }) {
     }
   }, [stats, sharing]);
   const grid = reactExports.useMemo(
-    () => stats === void 0 ? void 0 : buildHeatmapWeeks(stats.heatmap),
+    () => stats === void 0 ? void 0 : buildHeatmapWeeks(ranged.heatmap),
     [stats]
   );
   const countByDate = reactExports.useMemo(
     () => new Map((stats?.heatmap ?? []).map((day) => [day.date, day.count])),
     [stats]
   );
-  const empty2 = stats !== void 0 && stats.totalSessions === 0 && stats.totalTokens.total === 0;
+  const empty2 = stats !== void 0 && ranged.totalSessions === 0 && ranged.totalTokens.total === 0;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("main", { className: "settings", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-head", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 17 }) }),
@@ -75021,14 +75091,14 @@ function StatsView({ onClose }) {
         className: "mini-btn",
         onClick: () => {
           if (stats === void 0) return;
-          const week = (stats.heatmap ?? []).slice(-7);
+          const week = (ranged.heatmap ?? []).slice(-7);
           const msgs = week.reduce((acc, d) => acc + (d.count ?? 0), 0);
           const lines2 = [
             `ZeroWork 本周摘要（${new Date().toLocaleDateString("zh-CN")}）`,
             `- 本周消息：${msgs} 条`,
             `- 本周活跃：${week.filter((d) => (d.count ?? 0) > 0).length} 天`,
-            `- 累计会话：${stats.totalSessions} 个 · 累计消息：${stats.totalMessages} 条`,
-            `- 累计 token：${formatTokens(stats.totalTokens.total)} · 连续活跃：${stats.streakDays} 天`
+            `- 累计会话：${ranged.totalSessions} 个 · 累计消息：${ranged.totalMessages} 条`,
+            `- 累计 token：${formatTokens(ranged.totalTokens.total)} · 连续活跃：${ranged.streakDays} 天`
           ];
           navigator.clipboard.writeText(lines2.join("\n")).then(() => {
             window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: "本周摘要已复制，直接粘贴到周报里" }] }));
@@ -75048,7 +75118,7 @@ function StatsView({ onClose }) {
         /* byModel 经 IPC 序列化后是 {model, count, tokens, cost}——tokens 已是
          * 四项合计（input+output+cacheRead+cacheWrite），不重复拆列。 */
         const rows2 = [["模型", "调用次数", "tokens 合计", "花费(USD)"]];
-        for (const m of stats.byModel ?? []) {
+        for (const m of ranged.byModel ?? []) {
           rows2.push([m.model, String(m.count), String(m.tokens), m.cost.toFixed(4)]);
         }
         const csv = "\uFEFF" + rows2.map((r) => r.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(",")).join("\r\n");
@@ -75082,23 +75152,43 @@ function StatsView({ onClose }) {
             /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "概览" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: "全部会话历史累计" })
           ] }),
+          /* #549 第三十七轮 F7/F5/F6：范围切换 + 导出。 */
+          jsxRuntimeExports.jsxs("div", { className: "stats-range-row", children: [
+            jsxRuntimeExports.jsxs("div", { className: "audit-time-chips", role: "group", "aria-label": "统计时间范围", children: [
+              ["all", "全部"], ["today", "今天"], ["week", "本周"], ["month", "本月"]
+            ].map(([key, label]) => jsxRuntimeExports.jsx("button", { type: "button", className: range === key ? "audit-chip is-active" : "audit-chip", onClick: () => setRange(key), children: label }, key)) }),
+            jsxRuntimeExports.jsxs("span", { className: "bar-spacer" }),
+            jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => exportStats("json"), children: "导出 JSON" }),
+            jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => exportStats("csv"), children: "导出 CSV" })
+          ] }),
+          /* #549 第三十七轮 F1：近 7 天趋势（含零天空档）。 */
+          weekTrend.length > 0 && jsxRuntimeExports.jsx("div", { className: "stats-week-trend", role: "img", "aria-label": "近 7 天 token 趋势", children: weekTrend.map((day) => jsxRuntimeExports.jsxs("div", { className: "stats-week-col", title: `${day.label} · ${day.tokens} tok`, children: [
+            jsxRuntimeExports.jsx("span", { className: "stats-week-bar", style: { height: `${Math.max(4, Math.round(day.tokens / Math.max(...weekTrend.map((d) => d.tokens), 1) * 80))}px` } }),
+            jsxRuntimeExports.jsx("span", { className: "stats-week-label", children: day.label })
+          ] }, day.date)) }),
+          /* #549 第三十七轮 F2：模型用量占比条。 */
+          modelShare.length > 0 && jsxRuntimeExports.jsx("div", { className: "stats-model-share", children: modelShare.map((m) => jsxRuntimeExports.jsxs("div", { className: "stats-model-row", children: [
+            jsxRuntimeExports.jsx("span", { className: "stats-model-name", children: m.model }),
+            jsxRuntimeExports.jsx("span", { className: "stats-model-bar", style: { width: `${m.pct}%` } }),
+            jsxRuntimeExports.jsx("span", { className: "stats-model-pct", children: `${m.pct}%` })
+          ] }, m.model)) }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "stat-grid", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx(StatCard, { label: "会话数", value: formatNum(stats.totalSessions) }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(StatCard, { label: "消息数", value: formatTokens(stats.totalMessages) }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(StatCard, { label: "会话数", value: formatNum(ranged.totalSessions) }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(StatCard, { label: "消息数", value: formatTokens(ranged.totalMessages) }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               StatCard,
               {
                 label: "总 tokens",
-                value: formatTokens(stats.totalTokens.total),
-                hint: `输入 ${formatTokens(stats.totalTokens.input + stats.totalTokens.cacheRead)} / 输出 ${formatTokens(stats.totalTokens.output)}`
+                value: formatTokens(ranged.totalTokens.total),
+                hint: `输入 ${formatTokens(ranged.totalTokens.input + ranged.totalTokens.cacheRead)} / 输出 ${formatTokens(ranged.totalTokens.output)}`
               }
             ),
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               StatCard,
               {
                 label: "估算费用",
-                value: formatCost(stats.totalCost),
-                hint: stats.totalTokens.cacheRead > 0 ? `缓存读 ${formatTokens(stats.totalTokens.cacheRead)}` : void 0
+                value: formatCost(ranged.totalCost),
+                hint: ranged.totalTokens.cacheRead > 0 ? `缓存读 ${formatTokens(ranged.totalTokens.cacheRead)}` : void 0
               }
             )
           ] }),
@@ -75107,34 +75197,34 @@ function StatsView({ onClose }) {
               StatCard,
               {
                 label: "活跃天数",
-                value: String(stats.activeDays),
-                hint: stats.totalDays === 0 ? void 0 : `共 ${stats.totalDays} 天跨度`
+                value: String(ranged.activeDays),
+                hint: ranged.totalDays === 0 ? void 0 : `共 ${ranged.totalDays} 天跨度`
               }
             ),
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               StatCard,
               {
                 label: "当前连续",
-                value: `${stats.streakDays} 天`,
-                hint: stats.streakDays === 0 ? "今天还没动" : "含今天"
+                value: `${ranged.streakDays} 天`,
+                hint: ranged.streakDays === 0 ? "今天还没动" : "含今天"
               }
             ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(StatCard, { label: "最长连续", value: `${stats.longestStreakDays} 天` }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(StatCard, { label: "最长连续", value: `${ranged.longestStreakDays} 天` }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               StatCard,
               {
                 label: "峰值时段",
-                value: stats.peakHour === void 0 ? "—" : `${stats.peakHour}:00`,
+                value: ranged.peakHour === void 0 ? "—" : `${ranged.peakHour}:00`,
                 hint: "消息最密集的小时"
               }
             )
           ] }),
-          stats.longestSessionMs !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "stat-hint", children: [
+          ranged.longestSessionMs !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "stat-hint", children: [
             "最长一次会话 ",
-            formatDuration(stats.longestSessionMs),
+            formatDuration(ranged.longestSessionMs),
             " · 平均每次会话",
             " ",
-            formatDuration(stats.averageSessionMs)
+            formatDuration(ranged.averageSessionMs)
           ] })
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "settings-section", children: [
@@ -75163,11 +75253,11 @@ function StatsView({ onClose }) {
         /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "settings-section", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-section-head", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "活跃时段" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: stats.peakHour === void 0 ? "还没有足够的会话数据" : `峰值 ${stats.peakHour}:00` })
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: ranged.peakHour === void 0 ? "还没有足够的会话数据" : `峰值 ${ranged.peakHour}:00` })
           ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "hour-histogram", role: "img", "aria-label": "按小时的消息分布柱状图", children: (stats.hourHistogram ?? []).map((count, hour) => {
-            const max2 = Math.max(...(stats.hourHistogram ?? [0]), 1);
-            return /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: `hour-histogram-col${hour === stats.peakHour ? " hour-histogram-peak" : ""}`, title: `${hour}:00 · ${count} 条`, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "hour-histogram", role: "img", "aria-label": "按小时的消息分布柱状图", children: (ranged.hourHistogram ?? []).map((count, hour) => {
+            const max2 = Math.max(...(ranged.hourHistogram ?? [0]), 1);
+            return /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: `hour-histogram-col${hour === ranged.peakHour ? " hour-histogram-peak" : ""}`, title: `${hour}:00 · ${count} 条`, children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "hour-histogram-bar", style: { height: `${Math.max(4, Math.round(count / max2 * 100))}%` } }),
               hour % 6 === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "hour-histogram-label", children: `${hour}` }) : null
             ] }, hour);
@@ -75178,7 +75268,7 @@ function StatsView({ onClose }) {
             /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "模型用量" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: "按 token 降序" })
           ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("table", { className: "stat-table", children: /* @__PURE__ */ jsxRuntimeExports.jsx("tbody", { children: stats.modelUsage.slice(0, 12).map((usage) => /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("table", { className: "stat-table", children: /* @__PURE__ */ jsxRuntimeExports.jsx("tbody", { children: ranged.modelUsage.slice(0, 12).map((usage) => /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: usage.model }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("td", { children: [
               usage.count,
@@ -75187,14 +75277,14 @@ function StatsView({ onClose }) {
             /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: formatTokens(usage.tokens) }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: formatCost(usage.cost) })
           ] }, usage.model)) }) }),
-          stats.modelUsage.length > 12 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "stat-hint", children: "仅显示前 12 个模型。" })
+          ranged.modelUsage.length > 12 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "stat-hint", children: "仅显示前 12 个模型。" })
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "settings-section", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-section-head", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "工具排行" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: "按调用数降序" })
           ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("table", { className: "stat-table", children: /* @__PURE__ */ jsxRuntimeExports.jsx("tbody", { children: stats.toolUsage.slice(0, 12).map((usage) => /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("table", { className: "stat-table", children: /* @__PURE__ */ jsxRuntimeExports.jsx("tbody", { children: ranged.toolUsage.slice(0, 12).map((usage) => /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: usage.tool }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("td", { children: [
               usage.count,
@@ -75202,7 +75292,7 @@ function StatsView({ onClose }) {
             ] }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("td", { className: usage.errors > 0 ? "stat-err" : void 0, children: usage.errors > 0 ? `${usage.errors} 次失败` : "无失败" })
           ] }, usage.tool)) }) }),
-          stats.toolUsage.length > 12 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "stat-hint", children: "仅显示前 12 个工具。" })
+          ranged.toolUsage.length > 12 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "stat-hint", children: "仅显示前 12 个工具。" })
         ] })
       ] })
     ] })
