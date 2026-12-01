@@ -280,6 +280,7 @@ import {
 } from "./doc-extract.js";
 import { createDocxReplaceTool } from "./docx-replace.js";
 import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
+import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import {
 	applyDocxProposal,
 	applyProposal,
@@ -1576,6 +1577,15 @@ function buildRunExtensions(deps, cwd, getHost2, watch) {
     }),
     /* xlsx 单元格修改（#515）：run 会话没有审阅台，直接写回。 */
     createXlsxSetCellTool({
+      cwd,
+      engineDir: join(getResourcesDir(), "xlsx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /* xlsx 插入/删除行（#541）：同样没有审阅台，直接写回（受控 v1，结构复杂即拒绝）。 */
+    createXlsxEditRowsTool({
       cwd,
       engineDir: join(getResourcesDir(), "xlsx-engine"),
       homeDir: homedir(),
@@ -3755,6 +3765,15 @@ async function createHost(bucket, sessionManager) {
         getDocEditMode: () => bucket.conversation.state.docEditMode === true,
         getSessionId: () => adoptedSessionId(bucket),
         getPythonStatus: () => pythonRuntimeStatusCache,
+        onAudit: writeAuditRecord
+      }),
+      /* xlsx 插入/删除行（#541）：修订模式下生成操作型建议，否则直接写回。 */
+      createXlsxEditRowsTool({
+        cwd,
+        engineDir: join(getResourcesDir(), "xlsx-engine"),
+        homeDir: homedir(),
+        getDocEditMode: () => bucket.conversation.state.docEditMode === true,
+        getSessionId: () => adoptedSessionId(bucket),
         onAudit: writeAuditRecord
       }),
       // 内联可视化（read_me + show_widget）：无副作用、无用户交互，

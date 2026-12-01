@@ -48,6 +48,7 @@ import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { getConfigDir } from "./config-paths.js";
 import { patchDocx } from "./docx-patch.js";
 import { setXlsxCell, setXlsxCells } from "./xlsx-set-cell.js";
+import { editXlsxRows } from "./xlsx-edit-rows.js";
 import { recordBinaryVersion, recordVersion } from "./version-store.js";
 import { DIFF_CELL_BUDGET, DIFF_CONTEXT, applyEdits } from "./session-view.js";
 import { DOC_EDIT_BLOCK_PREFIX } from "../../shared/doc-edit.js";
@@ -94,6 +95,10 @@ const XLSX_CELL_RE = /^[A-Z]{1,3}[1-9][0-9]{0,6}$/;
 
 /** 一次建议里最多几个单元格（与引擎上限一致）。 */
 const XLSX_MAX_CELLS = 100;
+
+/** xlsx 结构操作（#541）：只支持整行插入/删除。 */
+const XLSX_OP_INSERT = "insert-row";
+const XLSX_OP_DELETE = "delete-row";
 
 /** 一次建议里最多几条替换。改太多说明模型在猜，逐条更可控。 */
 const DOCX_MAX_EDITS = 50;
@@ -491,6 +496,58 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 	};
 }
 
+/** 归一化 xlsx 的「整行插入/删除」建议；不是操作型时返回 undefined。 */
+function normalizeXlsxOp(raw) {
+	if (!isPlainObject(raw)) return undefined;
+	if (raw.op !== XLSX_OP_INSERT && raw.op !== XLSX_OP_DELETE) return undefined;
+	if (typeof raw.sheet !== "string" || raw.sheet === "") return undefined;
+	if (!Number.isInteger(raw.row) || raw.row < 1) return undefined;
+	return {
+		op: raw.op,
+		sheet: raw.sheet,
+		row: raw.row,
+		rowsBefore: Number.isInteger(raw.rowsBefore) ? raw.rowsBefore : undefined,
+		rowsAfter: Number.isInteger(raw.rowsAfter) ? raw.rowsAfter : undefined,
+	};
+}
+
+/**
+ * 生成一条 **xlsx 整行插入/删除**建议（#541，纯计算）。
+ * 与单元格建议共用 kind:"xlsx"；`op` 字段区分形态。
+ */
+function buildXlsxRowProposal({
+	absPath,
+	baseSha256,
+	op,
+	sheet,
+	row,
+	rowsBefore,
+	rowsAfter,
+	sessionId,
+	toolName,
+	at,
+} = {}) {
+	if (typeof absPath !== "string" || absPath === "") throw new Error("缺少目标文件的绝对路径，无法生成待审建议");
+	if (typeof baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(baseSha256)) {
+		throw new Error("缺少目标文件的基准哈希（sha256），无法生成待审建议");
+	}
+	const normalized = normalizeXlsxOp({ op, sheet, row, rowsBefore, rowsAfter });
+	if (normalized === undefined) {
+		throw new Error("缺少有效的行列操作（op 必须是 insert-row / delete-row，sheet 非空，row 为正整数）");
+	}
+	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
+	return {
+		id: makeId(createdAt),
+		kind: DOC_EDIT_KIND_XLSX,
+		path: absPath,
+		baseSha256,
+		...normalized,
+		sessionId: typeof sessionId === "string" ? sessionId : "",
+		createdAt,
+		toolName: typeof toolName === "string" ? toolName : "",
+	};
+}
+
 /**
  * 生成一条 **xlsx 单元格修改**建议（纯计算，不碰磁盘，#515）。
  *
@@ -564,6 +621,17 @@ function summarize(proposal) {
 		toolName: proposal.toolName,
 	};
 	if (proposal.kind === DOC_EDIT_KIND_XLSX) {
+		if (proposal.op !== void 0) {
+			return {
+				...common,
+				hunkCount: 1,
+				added: 1,
+				removed: 1,
+				op: proposal.op,
+				sheet: proposal.sheet,
+				row: proposal.row,
+			};
+		}
 		const cells = normalizeXlsxCells(proposal) ?? [];
 		const count = cells.length;
 		return {
@@ -619,6 +687,20 @@ function parseProposal(raw) {
 		};
 	}
 	if (raw.kind === DOC_EDIT_KIND_XLSX) {
+		if (raw.op !== void 0) {
+			const normalizedOp = normalizeXlsxOp(raw);
+			if (normalizedOp === undefined) return undefined;
+			return {
+				id: raw.id,
+				kind: DOC_EDIT_KIND_XLSX,
+				path: raw.path,
+				baseSha256: raw.baseSha256,
+				...normalizedOp,
+				sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
+				createdAt: raw.createdAt,
+				toolName: typeof raw.toolName === "string" ? raw.toolName : "",
+			};
+		}
 		const cells = normalizeXlsxCells(raw);
 		if (cells === undefined) return undefined;
 		const first = cells[0];
@@ -1238,6 +1320,7 @@ async function applyXlsxProposal(id, options = {}) {
 		);
 	}
 
+	const op = normalizeXlsxOp(proposal);
 	const record = options.recordBinaryVersion ?? recordBinaryVersion;
 	const recorded = record(
 		{
@@ -1245,7 +1328,7 @@ async function applyXlsxProposal(id, options = {}) {
 			bytes: state.bytes,
 			at: resolveNow(options.now),
 			sessionId: proposal.sessionId,
-			tool: "xlsx_set_cell",
+			tool: op === undefined ? "xlsx_set_cell" : "xlsx_edit_rows",
 		},
 		{ dir: options.versionsDir },
 	);
@@ -1261,43 +1344,92 @@ async function applyXlsxProposal(id, options = {}) {
 		);
 	}
 
-	const cells = normalizeXlsxCells(proposal) ?? [];
-	const selected = normalizeSelectedEdits(options.selectedIndices ?? options.selectedEdits, cells.length);
-	const chosen = selected.map((index) => cells[index]);
-	const label =
-		chosen
-			.slice(0, 5)
-			.map((cell) => `${cell.sheet}!${cell.cell}`)
-			.join("、") + (chosen.length > 5 ? ` 等 ${chosen.length} 处` : "");
-
-	const writeCells = options.setCells ?? setXlsxCells;
-	try {
-		await writeCells(
-			{
-				python: options.python,
-				engineDir: options.engineDir,
-				inputPath: proposal.path,
-				outputPath: proposal.path,
-				cells: chosen.map(({ sheet, cell, value, type }) => ({ sheet, cell, value, type })),
-			},
-			options.run,
-		);
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
+	/*
+	 * 两种形态共用「哈希守卫 → 版本 → 引擎 → 审计」三道闸，只在写回那一步分叉：
+	 * 操作型（op）走整行插入/删除，单元格型走批量写入。结构操作**没有逐条勾选**，
+	 * 传选择参数会被忽略 —— 一条建议就是一次操作。
+	 */
+	let resultSummary;
+	if (op !== undefined) {
+		const action = op.op === XLSX_OP_INSERT ? "insert" : "delete";
+		const editRows = options.editRows ?? editXlsxRows;
+		let result;
+		try {
+			result = await editRows(
+				{
+					python: options.python,
+					engineDir: options.engineDir,
+					inputPath: proposal.path,
+					outputPath: proposal.path,
+					sheet: op.sheet,
+					action,
+					row: op.row,
+				},
+				options.run,
+			);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
+			writeFileAudit(
+				"failed",
+				`接受 xlsx 修订建议 ${id} 中止：引擎结构修改失败（${name}，${code}）：${detail}`,
+				options.auditDir,
+			);
+			throw new Error(`${detail}；目标文件没有被修改。`, { cause: error });
+		}
 		writeFileAudit(
-			"failed",
-			`接受 xlsx 修订建议 ${id} 中止：引擎写入失败（${name}，${code}）：${detail}`,
+			"allowed",
+			`接受 xlsx 修订建议 ${id}：${action === "insert" ? `在第 ${op.row} 行前插入一行` : `删除第 ${op.row} 行`}（${name} / ${op.sheet}，行数 ${result.rowsBefore} → ${result.rowsAfter}）`,
 			options.auditDir,
 		);
-		throw new Error(`${detail}；目标文件没有被修改。`, { cause: error });
-	}
+		resultSummary = {
+			path: proposal.path,
+			op: op.op,
+			sheet: op.sheet,
+			row: op.row,
+			rowsBefore: result.rowsBefore,
+			rowsAfter: result.rowsAfter,
+		};
+	} else {
+		const cells = normalizeXlsxCells(proposal) ?? [];
+		const selected = normalizeSelectedEdits(options.selectedIndices ?? options.selectedEdits, cells.length);
+		const chosen = selected.map((index) => cells[index]);
+		const label =
+			chosen
+				.slice(0, 5)
+				.map((cell) => `${cell.sheet}!${cell.cell}`)
+				.join("、") + (chosen.length > 5 ? ` 等 ${chosen.length} 处` : "");
 
-	writeFileAudit(
-		"allowed",
-		`接受 xlsx 修订建议 ${id}：修改 ${name} 的 ${label}（共 ${chosen.length} 处）`,
-		options.auditDir,
-	);
+		const writeCells = options.setCells ?? setXlsxCells;
+		try {
+			await writeCells(
+				{
+					python: options.python,
+					engineDir: options.engineDir,
+					inputPath: proposal.path,
+					outputPath: proposal.path,
+					cells: chosen.map(({ sheet, cell, value, type }) => ({ sheet, cell, value, type })),
+				},
+				options.run,
+			);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
+			writeFileAudit(
+				"failed",
+				`接受 xlsx 修订建议 ${id} 中止：引擎写入失败（${name}，${code}）：${detail}`,
+				options.auditDir,
+			);
+			throw new Error(`${detail}；目标文件没有被修改。`, { cause: error });
+		}
+
+		writeFileAudit(
+			"allowed",
+			`接受 xlsx 修订建议 ${id}：修改 ${name} 的 ${label}（共 ${chosen.length} 处）`,
+			options.auditDir,
+		);
+		resultSummary = { path: proposal.path, cells: chosen };
+	}
 
 	let proposalDeleted = false;
 	try {
@@ -1308,11 +1440,7 @@ async function applyXlsxProposal(id, options = {}) {
 		);
 	}
 
-	return {
-		path: proposal.path,
-		cells: chosen,
-		proposalDeleted,
-	};
+	return { ...resultSummary, proposalDeleted };
 }
 
 /**
@@ -1638,6 +1766,8 @@ export {
 	DOC_EDIT_MAX_ENTRIES,
 	XLSX_MAX_BYTES,
 	XLSX_MAX_CELLS,
+	XLSX_OP_DELETE,
+	XLSX_OP_INSERT,
 	applyDocxEditsToFile,
 	applyDocxProposal,
 	applyXlsxProposal,
@@ -1646,6 +1776,7 @@ export {
 	buildDocxProposal,
 	buildProposal,
 	buildXlsxProposal,
+	buildXlsxRowProposal,
 	checkFreshness,
 	createDocEditExtension,
 	deleteProposal,
@@ -1659,6 +1790,7 @@ export {
 	normalizeDocxContext,
 	normalizeDocxEdits,
 	normalizeXlsxCells,
+	normalizeXlsxOp,
 	normalizeSelectedEdits,
 	parseProposal,
 	readProposal,
