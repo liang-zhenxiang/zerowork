@@ -396,12 +396,226 @@ def _fail(exc: CellError) -> int:
     return EXIT_FAILED
 
 
+def _write_patched_multi(source: Path, target: Path, patched_parts: dict[str, bytes],
+                          expectations: list[tuple[str, str, str, str]]) -> int:
+    """批量写入：patched_parts 是要替换的条目（路径 → 字节），其余条目原样复制。"""
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CellError("io-error", f"无法创建输出目录 {target.parent}：{exc}") from None
+
+    handle, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    os.close(handle)
+    temp_path = Path(temp_name)
+
+    try:
+        try:
+            os.chmod(temp_path, source.stat().st_mode & 0o777)
+        except OSError:
+            pass
+
+        with zipfile.ZipFile(source, "r") as archive:
+            infos = archive.infolist()
+            for info in infos:
+                if info.external_attr == 0:
+                    info.external_attr = 0o600 << 16
+            metadata = [
+                (info.filename, info.date_time, info.compress_type, info.external_attr,
+                 info.create_system, info.comment)
+                for info in infos
+            ]
+            comment = archive.comment
+            original_sha: dict[str, str] = {}
+            with zipfile.ZipFile(temp_path, "w") as output:
+                output.comment = comment
+                for info in infos:
+                    if info.filename in patched_parts:
+                        data = patched_parts[info.filename]
+                    else:
+                        data = archive.read(info)
+                        original_sha[info.filename] = hashlib.sha256(data).hexdigest()
+                    output.writestr(info, data)
+
+        _verify_temp_multi(temp_path, patched_parts, metadata, original_sha, comment, expectations)
+        os.replace(temp_path, target)
+        return len(infos)
+    except CellError:
+        _cleanup(temp_path)
+        raise
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error) as exc:
+        _cleanup(temp_path)
+        raise CellError("io-error", f"重新打包失败：{exc}（原文件未改动）") from None
+    except OSError as exc:
+        _cleanup(temp_path)
+        hint = "；文件可能正被其它程序打开，关闭 Excel / WPS 后重试" if isinstance(exc, PermissionError) else ""
+        raise CellError("io-error", f"写入 {target} 失败：{exc}{hint}（原文件未改动）") from None
+
+
+def _verify_temp_multi(path: Path, patched_parts: dict[str, bytes],
+                       metadata: list[tuple[object, ...]], original_sha: dict[str, str],
+                       comment: bytes, expectations: list[tuple[str, str, str, str]]) -> None:
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            infos = archive.infolist()
+            actual = [
+                (info.filename, info.date_time, info.compress_type, info.external_attr,
+                 info.create_system, info.comment)
+                for info in infos
+            ]
+            if actual != metadata:
+                raise CellError("self-check-failed", "写后自检失败：zip 条目元数据未保留")
+            if archive.comment != comment:
+                raise CellError("self-check-failed", "写后自检失败：zip 注释未保留")
+            for info in infos:
+                data = archive.read(info)
+                if info.filename in patched_parts:
+                    if data != patched_parts[info.filename]:
+                        raise CellError("self-check-failed", f"写后自检失败：{info.filename} 与预期内容不一致")
+                    _parse_xml(data, info.filename)
+                else:
+                    if original_sha.get(info.filename) != hashlib.sha256(data).hexdigest():
+                        raise CellError("self-check-failed", f"写后自检失败：条目 {info.filename} 与原文件不一致")
+            for sheet_path, ref, expected_kind, expected_value in expectations:
+                text = patched_parts[sheet_path].decode("utf-8")
+                found = _find_cell(text, ref)
+                if found is None:
+                    raise CellError("self-check-failed", f"写后自检失败：找不到单元格 {ref}")
+                attrs = _attrs_of(found[2][len("<c"):-1].rstrip("/"))
+                kind, value = _cell_kind(attrs, found[3], [])
+                if kind != expected_kind or value != expected_value:
+                    raise CellError(
+                        "self-check-failed",
+                        f"写后自检失败：单元格 {ref} 的值与预期不一致"
+                        f"（{kind}:{value!r} ≠ {expected_kind}:{expected_value!r}）",
+                    )
+    except zipfile.BadZipFile as exc:
+        raise CellError("self-check-failed", f"写后自检失败：输出无法重新打开：{exc}") from None
+
+
+def _load_cells_file(path: str) -> list[dict[str, object]]:
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CellError("bad-input", f"读取 --cells-file 失败：{exc}") from None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CellError("bad-input", f"--cells-file 不是合法 JSON：{exc}") from None
+    if not isinstance(data, list) or not data:
+        raise CellError("bad-input", "--cells-file 必须是非空数组")
+    if len(data) > 100:
+        raise CellError("bad-input", f"一次最多 100 个单元格（收到 {len(data)} 个）")
+    normalized: list[dict[str, object]] = []
+    seen: set[tuple[str, str]] = set()
+    for index, item in enumerate(data):
+        where = f"第 {index + 1} 条"
+        if not isinstance(item, dict):
+            raise CellError("bad-input", f"{where}不是对象（需要 sheet / cell / value）")
+        sheet = item.get("sheet")
+        cell = item.get("cell")
+        value = item.get("value")
+        cell_type = item.get("type", "string")
+        if not isinstance(sheet, str) or sheet == "":
+            raise CellError("bad-input", f"{where}缺少工作表名称（sheet）")
+        if not isinstance(cell, str):
+            raise CellError("bad-input", f"{where}缺少单元格地址（cell）")
+        ref = cell.strip().upper()
+        if not _CELL_REF_RE.match(ref):
+            raise CellError("bad-input", f"{where}的单元格地址不合法：{cell!r}（形如 B2）")
+        if cell_type not in ("string", "number"):
+            raise CellError("bad-input", f"{where}的类型只能是 string 或 number")
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise CellError("bad-input", f"{where}缺少可写入的值（value 必须是字符串或数字）")
+        if (sheet, ref) in seen:
+            raise CellError("bad-input", f"{where}与前面的 {sheet}!{ref} 重复；同一单元格一次只能给一个值")
+        seen.add((sheet, ref))
+        text = str(value)
+        if cell_type == "number":
+            text = _number_value(text)
+        normalized.append({"sheet": sheet, "cell": ref, "value": text, "type": cell_type, "index": index})
+    return normalized
+
+
+def _run_batch(args: argparse.Namespace, source: Path) -> int:
+    cells = _load_cells_file(args.cells_file)
+    target = Path(args.target)
+    with zipfile.ZipFile(source, "r") as archive:
+        if CONTENT_TYPES not in archive.namelist():
+            raise CellError("not-xlsx", f"{source} 缺少 {CONTENT_TYPES}，不是有效的 .xlsx 包")
+        paths = _sheet_paths(archive)
+        shared = _shared_strings(archive)
+        texts: dict[str, str] = {}
+        for item in cells:
+            sheet = str(item["sheet"])
+            where = f"第 {int(item['index']) + 1} 条"
+            if sheet not in paths:
+                raise CellError("missing-sheet", f"{where}找不到工作表「{sheet}」")
+            sheet_path = paths[sheet]
+            if sheet_path not in archive.namelist():
+                raise CellError("not-xlsx", f"工作簿索引指向 {sheet_path}，但包里没有这个部件")
+            text = texts.get(sheet_path)
+            if text is None:
+                try:
+                    text = archive.read(sheet_path).decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise CellError("bad-xml", f"{sheet_path} 不是 UTF-8 编码的 XML（偏移 {exc.start}）") from None
+                texts[sheet_path] = text
+            ref = str(item["cell"])
+            found = _find_cell(text, ref)
+            merged = _merged_range(text, ref)
+            if found is None:
+                if merged is not None:
+                    raise CellError("merged-cell", f"{where} {ref} 在合并区域 {merged} 内且不是锚点；请改左上角单元格或先取消合并")
+                raise CellError("missing-cell", f"{where}工作表「{sheet}」里没有单元格 {ref}；本工具不自动插入行列")
+            attrs = _attrs_of(found[2][len("<c"):-1].rstrip("/"))
+            kind, old = _cell_kind(attrs, found[3], shared)
+            if kind == "formula":
+                raise CellError("formula-cell", f"{where} {ref} 是公式单元格；写值会覆盖公式，请先在 Excel 里处理")
+            if merged is not None and merged.split(":")[0] != ref:
+                raise CellError("merged-cell", f"{where} {ref} 在合并区域 {merged} 内且不是锚点；请改左上角单元格或先取消合并")
+            item.update({"path": sheet_path, "start": found[0], "end": found[1], "open": found[2],
+                         "kind": kind, "old": old})
+
+    # 全部校验通过 → 按工作表分组、从后往前替换（避免偏移漂移）。
+    patched_parts: dict[str, bytes] = {}
+    grouped: dict[str, list[dict[str, object]]] = {}
+    for item in cells:
+        grouped.setdefault(str(item["path"]), []).append(item)
+    for sheet_path, items in grouped.items():
+        text = texts[sheet_path]
+        for item in sorted(items, key=lambda entry: int(entry["start"]), reverse=True):
+            new_cell = _build_cell(str(item["open"]), str(item["cell"]), str(item["type"]), str(item["value"]))
+            text = text[:int(item["start"])] + new_cell + text[int(item["end"]):]
+        patched_parts[sheet_path] = text.encode("utf-8")
+
+    expectations = [
+        (str(item["path"]), str(item["cell"]), str(item["type"]), str(item["value"]))
+        for item in cells
+    ]
+    entries = _write_patched_multi(source, target, patched_parts, expectations)
+    _write_json_line(sys.stdout, {
+        "ok": True,
+        "count": len(cells),
+        "entries": entries,
+        "cells": [
+            {"sheet": item["sheet"], "cell": item["cell"], "kind": item["kind"],
+             "old": item["old"], "value": item["value"]}
+            for item in cells
+        ],
+    })
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(description="xlsx 单元格写入（保留样式与其余工作表）")
     parser.add_argument("--in", dest="source", required=True, help="输入 .xlsx 路径")
     parser.add_argument("--out", dest="target", help="输出 .xlsx 路径（可覆盖；--inspect 时不需要）")
-    parser.add_argument("--sheet", required=True, help="工作表名称（与 Excel 里显示的一致）")
-    parser.add_argument("--cell", required=True, help="单元格地址，如 B2")
+    parser.add_argument("--sheet", help="工作表名称（与 Excel 里显示的一致；批量时改用 --cells-file）")
+    parser.add_argument("--cell", help="单元格地址，如 B2（批量时改用 --cells-file）")
+    parser.add_argument(
+        "--cells-file",
+        help="批量模式：一个 JSON 文件，内容是 [{sheet, cell, value, type?}]（1–100 条，全有或全无）",
+    )
     parser.add_argument("--value", help="写入的值（--inspect 时不需要）")
     parser.add_argument("--type", choices=("string", "number"), default="string", help="值的类型")
     parser.add_argument("--inspect", action="store_true", help="只读旧值，不写任何文件")
@@ -425,6 +639,21 @@ def _sheet_xml(archive: zipfile.ZipFile, sheet: str) -> tuple[str, str]:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
+        if args.cells_file is not None:
+            if args.sheet is not None or args.cell is not None or args.value is not None or args.inspect:
+                raise CellError("bad-input", "--cells-file 与单条参数（--sheet/--cell/--value/--inspect）不能同时给出")
+            if not isinstance(args.target, str) or args.target.strip() == "":
+                raise CellError("bad-input", "批量模式同样需要 --out")
+            batch_source = Path(args.source)
+            if not batch_source.is_file():
+                raise CellError("io-error", f"输入文件不存在或不是普通文件：{batch_source}")
+            try:
+                zipfile.ZipFile(batch_source, "r").close()
+            except zipfile.BadZipFile as exc:
+                raise CellError("not-xlsx", f"{batch_source} 不是有效的 zip / .xlsx 包：{exc}") from None
+            return _run_batch(args, batch_source)
+        if args.sheet is None or args.cell is None:
+            raise CellError("bad-input", "缺少 --sheet / --cell（或改用 --cells-file 批量模式）")
         cell = args.cell.strip().upper()
         if not _CELL_REF_RE.match(cell):
             raise CellError("bad-input", f"单元格地址不合法：{args.cell!r}（形如 B2；不支持整列 / 区域写入）")

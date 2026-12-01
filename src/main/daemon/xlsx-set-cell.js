@@ -11,6 +11,9 @@
  * `missing-cell` 是**产品语义上的拒绝**（让用户先在 Excel 里处理），
  * 不是「重试一下就好」的故障。
  */
+import { randomUUID } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultRun } from "./doc-extract.js";
 
@@ -206,6 +209,107 @@ async function runEngine(command, options, run) {
  * 只读一个单元格的旧值（不写文件）。
  * @returns {Promise<{sheet:string, cell:string, kind:string, old:string, merged:string|null}>}
  */
+/** 批量请求：只需要 python / engineDir / inputPath / outputPath / cells。 */
+function normalizeCellsRequest(req) {
+	if (typeof req !== "object" || req === null) {
+		throw new XlsxCellError("bad-request", "xlsx 批量写入的请求必须是对象");
+	}
+	const python = requireNonEmptyString(req.python, "python");
+	const engineDir = requireNonEmptyString(req.engineDir, "engineDir");
+	const inputPath = requireNonEmptyString(req.inputPath, "inputPath");
+	const outputPath = requireNonEmptyString(req.outputPath, "outputPath");
+	if (!Array.isArray(req.cells) || req.cells.length === 0) {
+		throw new XlsxCellError("bad-request", "xlsx 批量写入的 cells 必须是非空数组");
+	}
+	if (req.cells.length > 100) {
+		throw new XlsxCellError("bad-request", `xlsx 批量写入一次最多 100 个单元格（收到 ${req.cells.length} 个）`);
+	}
+	const cells = req.cells.map((item, index) => {
+		if (typeof item !== "object" || item === null || Array.isArray(item)) {
+			throw new XlsxCellError("bad-request", `xlsx 批量写入的第 ${index + 1} 条不是对象`);
+		}
+		const sheet = requireNonEmptyString(item.sheet, `cells[${index}].sheet`);
+		const cell = requireNonEmptyString(item.cell, `cells[${index}].cell`);
+		if (typeof item.value !== "string" && typeof item.value !== "number") {
+			throw new XlsxCellError("bad-request", `xlsx 批量写入的第 ${index + 1} 条缺少 value（字符串或数字）`);
+		}
+		const type = item.type === void 0 ? (typeof item.value === "number" ? "number" : "string") : item.type;
+		if (type !== "string" && type !== "number") {
+			throw new XlsxCellError("bad-request", `xlsx 批量写入的第 ${index + 1} 条 type 只能是 string 或 number`);
+		}
+		return { sheet, cell, value: item.value, type };
+	});
+	return {
+		python,
+		engineDir,
+		scriptPath: join(engineDir, DEFAULT_SET_CELL_SCRIPT),
+		inputPath,
+		outputPath,
+		cells,
+		timeoutMs: optionalPositiveNumber(req.timeoutMs, "timeoutMs", DEFAULT_TIMEOUT_MS),
+		maxOutputBytes: optionalPositiveNumber(req.maxOutputBytes, "maxOutputBytes", DEFAULT_MAX_OUTPUT_BYTES),
+	};
+}
+
+function parseCellsSuccess(stdout) {
+	let parsed;
+	try {
+		parsed = JSON.parse(stdout.trim());
+	} catch {
+		throw contractError(`stdout 不是 JSON：${excerpt(stdout)}`);
+	}
+	if (typeof parsed !== "object" || parsed === null || parsed.ok !== true) {
+		throw contractError(`stdout 缺少 ok:true：${excerpt(stdout)}`);
+	}
+	const { count, cells, entries } = parsed;
+	if (!Number.isInteger(count) || count < 1) throw contractError(`count 不是正整数（收到 ${String(count)}）`);
+	if (!Array.isArray(cells) || cells.length !== count) throw contractError("cells 数组与 count 不一致");
+	if (!Number.isInteger(entries) || entries < 1) throw contractError(`entries 不是正整数（收到 ${String(entries)}）`);
+	const normalized = cells.map((item) => {
+		if (typeof item !== "object" || item === null) throw contractError("cells 里有非对象条目");
+		const { sheet, cell, kind, old, value } = item;
+		if (typeof sheet !== "string" || sheet === "" || typeof cell !== "string" || cell === "") {
+			throw contractError("cells 条目缺少 sheet / cell");
+		}
+		if (kind !== "string" && kind !== "number") throw contractError(`cells 条目的 kind 不合约（收到 ${String(kind)}）`);
+		if (typeof old !== "string" || typeof value !== "string") throw contractError("cells 条目的 old / value 不是字符串");
+		return { sheet, cell, kind, old, value };
+	});
+	return { count, entries, cells: normalized };
+}
+
+/**
+ * 一次写入多个单元格（#530）：全部先校验、全部通过才写（全有或全无）。
+ *
+ * 条目通过临时 JSON 文件交给引擎 —— 100 条的 JSON 直接放命令行参数在 Windows
+ * 上有长度限制，文件更稳；无论成败都清理临时文件。
+ */
+async function setXlsxCells(req, run = defaultRun) {
+	const options = normalizeCellsRequest(req);
+	const file = join(tmpdir(), `zerowork-xlsx-cells-${randomUUID()}.json`);
+	try {
+		writeFileSync(file, JSON.stringify(options.cells, null, 2), "utf8");
+		const stdout = await runEngine(
+			options.python,
+			{
+				engineDir: options.engineDir,
+				timeoutMs: options.timeoutMs,
+				maxOutputBytes: options.maxOutputBytes,
+				args: [
+					options.scriptPath,
+					`--in=${options.inputPath}`,
+					`--out=${options.outputPath}`,
+					`--cells-file=${file}`,
+				],
+			},
+			run,
+		);
+		return parseCellsSuccess(stdout);
+	} finally {
+		rmSync(file, { force: true });
+	}
+}
+
 async function inspectXlsxCell(req, run = defaultRun) {
 	const options = normalizeCommon(req);
 	const stdout = await runEngine(
@@ -256,7 +360,9 @@ export {
 	XlsxCellError,
 	inspectXlsxCell,
 	normalizeWriteRequest,
+	parseCellsSuccess,
 	parseInspectSuccess,
 	parseWriteSuccess,
 	setXlsxCell,
+	setXlsxCells,
 };
