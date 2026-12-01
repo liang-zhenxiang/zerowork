@@ -76742,6 +76742,8 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
   const [selected, setSelected] = reactExports.useState([]);
   /* docx 的选择是「第几条替换」（下标），与文本建议的 hunk id 是两套类型，分开存。 */
   const [selectedDocx, setSelectedDocx] = reactExports.useState([]);
+  /* xlsx 的选择同样是「第几个单元格」（下标）。 */
+  const [selectedXlsx, setSelectedXlsx] = reactExports.useState([]);
   const [applying, setApplying] = reactExports.useState(false);
   const [applyError, setApplyError] = reactExports.useState(void 0);
   /*
@@ -76762,6 +76764,7 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
       setDetailError(void 0);
       setSelected([]);
       setSelectedDocx([]);
+      setSelectedXlsx([]);
       setApplyError(void 0);
       setForceStale(false);
       setConfirmingReject(false);
@@ -76786,6 +76789,12 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
           (Array.isArray(res?.edits) && res.edits.length > 0
             ? res.edits
             : typeof res?.find === "string" ? [{ find: res.find, replace: res.replace }] : []
+          ).map((_, index) => index)
+        );
+        setSelectedXlsx(
+          (Array.isArray(res?.cells) && res.cells.length > 0
+            ? res.cells
+            : res?.sheet !== void 0 ? [res] : []
           ).map((_, index) => index)
         );
       } catch (e) {
@@ -76828,7 +76837,19 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         : typeof detail?.find === "string" ? [{ find: detail.find, replace: detail.replace }] : [])
     : [];
   const multiDocx = docxEdits.length > 1;
-  const canAccept = isDocx ? !stale && selectedDocx.length > 0 : isXlsx ? !stale : summary.canAccept;
+  const xlsxCells = isXlsx
+    ? (Array.isArray(detail?.cells) && detail.cells.length > 0
+        ? detail.cells
+        : detail?.sheet !== void 0
+          ? [{ sheet: detail.sheet, cell: detail.cell, value: detail.value, old: detail.old, oldReadable: detail.oldReadable }]
+          : [])
+    : [];
+  const multiXlsx = xlsxCells.length > 1;
+  const canAccept = isDocx
+    ? !stale && selectedDocx.length > 0
+    : isXlsx
+      ? !stale && selectedXlsx.length > 0
+      : summary.canAccept;
   const name = typeof proposalHint?.name === "string" && proposalHint.name !== ""
     ? proposalHint.name
     : proposalNameOf(detail?.path);
@@ -76852,14 +76873,8 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
     void (async () => {
       try {
         if (isXlsx) {
-          /* v1 没有逐条勾选：全部应用（#532 再加选择）。 */
-          const cells = Array.isArray(detail.cells) && detail.cells.length > 0
-            ? detail.cells
-            : detail.sheet !== void 0
-              ? [{ sheet: detail.sheet, cell: detail.cell, value: detail.value, old: detail.old, oldReadable: detail.oldReadable }]
-              : [];
-          await window.kami.applyDocEdit(detail.id, cells.map((_, index) => index));
-          onToast(acceptXlsxSuccessText(name, cells[0]?.sheet, cells[0]?.cell, cells.length), "ok");
+          await window.kami.applyDocEdit(detail.id, selectedXlsx);
+          onToast(acceptXlsxSuccessText(name, xlsxCells[0]?.sheet, xlsxCells[0]?.cell, selectedXlsx.length), "ok");
         } else if (isDocx) {
           /* 第二个参数是「要应用哪几条替换」的下标；单条时就是 [0]。 */
           await window.kami.applyDocEdit(detail.id, selectedDocx);
@@ -76989,32 +77004,34 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: recheck, children: "重新检查" })
       ] }),
       isXlsx
-        ? (() => {
-            const xlsxCells = Array.isArray(detail.cells) && detail.cells.length > 0
-              ? detail.cells
-              : detail.sheet !== void 0
-                ? [{ sheet: detail.sheet, cell: detail.cell, value: detail.value, old: detail.old, oldReadable: detail.oldReadable }]
-                : [];
-            const single = xlsxCells.length === 1;
-            return /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
-              xlsxCells.map((cell, index) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
-                className: "rv-xlsx-edit",
-                "data-xlsx-edit": index,
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "rv-docx-part", "data-xlsx-cell": true, children: [
-                    "位置：",
-                    `${cell.sheet}!${cell.cell}`
-                  ] }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "rv-hunks", role: "group", "aria-label": `${cell.sheet}!${cell.cell} 的旧值与新值`, children: [
-                    cell.oldReadable === true && xlsxBlock("旧值", single ? "before" : `${index}-before`, "−", cell.old, "diff-del"),
-                    xlsxBlock("新值", single ? "after" : `${index}-after`, "+", cell.value, "diff-add")
-                  ] }),
-                  cell.oldReadable !== true && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note", "data-xlsx-old-missing": true, children: "旧值不可读（运行时未就绪，或这个单元格原本是空的 / 公式）；接受后同样会先存一版旧文件。" })
-                ]
-              }, `xlsx-${index}`)),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note", "data-xlsx-note": true, children: "只修改这些单元格；样式、公式与其它工作表保持不变。接受前会先把当前文件存成版本。" })
-            ] });
-          })()
+        ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            xlsxCells.map((cell, index) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+              className: multiXlsx ? `rv-xlsx-edit rv-hunk ${selectedXlsx.includes(index) ? "is-on" : "is-off"}` : "rv-xlsx-edit",
+              "data-xlsx-edit": index,
+              children: [
+                multiXlsx && /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "rv-hunk-head", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                    type: "checkbox",
+                    checked: selectedXlsx.includes(index),
+                    onChange: (event) => setSelectedXlsx((prev) => event.target.checked ? [...new Set([...prev, index])].sort((a, b) => a - b) : prev.filter((value) => value !== index)),
+                    "aria-label": `第 ${index + 1} 处：${cell.sheet}!${cell.cell}`
+                  }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: `第 ${index + 1} 处` }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "rv-hunk-state", children: selectedXlsx.includes(index) ? "应用" : "不应用" })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "rv-docx-part", "data-xlsx-cell": true, children: [
+                  "位置：",
+                  `${cell.sheet}!${cell.cell}`
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "rv-hunks", role: "group", "aria-label": `${cell.sheet}!${cell.cell} 的旧值与新值`, children: [
+                  cell.oldReadable === true && xlsxBlock("旧值", multiXlsx ? `${index}-before` : "before", "−", cell.old, "diff-del"),
+                  xlsxBlock("新值", multiXlsx ? `${index}-after` : "after", "+", cell.value, "diff-add")
+                ] }),
+                cell.oldReadable !== true && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note", "data-xlsx-old-missing": true, children: "旧值不可读（运行时未就绪，或这个单元格原本是空的 / 公式）；接受后同样会先存一版旧文件。" })
+              ]
+            }, `xlsx-${index}`)),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note", "data-xlsx-note": true, children: "只修改这些单元格；样式、公式与其它工作表保持不变。接受前会先把当前文件存成版本。" })
+          ] })
         : isDocx
         ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
             /* 目标部件只作说明：v1 只处理正文，不给「选部件」这种并不存在的能力。 */
@@ -77108,14 +77125,19 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         docxEdits.length - selectedDocx.length,
         " 处会在接受时一并丢弃，不会保留。"
       ] }),
+      isXlsx && multiXlsx && selectedXlsx.length < xlsxCells.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "rv-hunk-discard", role: "status", "data-xlsx-discard": true, children: [
+        "未勾选的 ",
+        xlsxCells.length - selectedXlsx.length,
+        " 处会在接受时一并丢弃，不会保留。"
+      ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "rv-actions", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
           type: "button",
           className: "mini-btn",
           disabled: applying || !canAccept,
-          title: stale ? DOC_EDIT_STALE_TEXT : isXlsx ? "把这一个单元格写回目标文件；接受前会先把当前文件存成版本" : isDocx ? selectedDocx.length === 0 ? "至少勾一处才能接受" : "把勾选的替换写回目标文件；接受前会先把当前文件存成版本" : summary.count === 0 ? "至少选一段才能接受" : "只把这几个改动段写回目标文件",
+          title: stale ? DOC_EDIT_STALE_TEXT : isXlsx ? selectedXlsx.length === 0 ? "至少勾一处才能接受" : "把勾选的单元格写回目标文件；接受前会先把当前文件存成版本" : isDocx ? selectedDocx.length === 0 ? "至少勾一处才能接受" : "把勾选的替换写回目标文件；接受前会先把当前文件存成版本" : summary.count === 0 ? "至少选一段才能接受" : "只把这几个改动段写回目标文件",
           onClick: apply,
-          children: applying ? (isXlsx ? "写入中…" : isDocx ? "替换中…" : "应用中…") : isXlsx ? `接受修改（${Array.isArray(detail.cells) && detail.cells.length > 0 ? detail.cells.length : 1} 处）` : isDocx ? `接受替换（${selectedDocx.length} 处）` : `接受选中（${summary.count} 段）`
+          children: applying ? (isXlsx ? "写入中…" : isDocx ? "替换中…" : "应用中…") : isXlsx ? `接受修改（${selectedXlsx.length} 处）` : isDocx ? `接受替换（${selectedDocx.length} 处）` : `接受选中（${summary.count} 段）`
         }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
           type: "button",
