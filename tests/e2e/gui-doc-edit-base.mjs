@@ -64,6 +64,9 @@ function startWriteServer() {
 					text.includes("xlsx 修改") ||
 					text.includes("xlsx 公式") ||
 					text.includes("xlsx 批量") ||
+					text.includes("xlsx 行插入") ||
+					text.includes("xlsx 行删除") ||
+					text.includes("xlsx 行复杂") ||
 					text.includes("正常写入")
 				) {
 					intentIndex = index;
@@ -81,6 +84,9 @@ function startWriteServer() {
 			 *   · 「docx 替换」→ 能成功的唯一命中，用来验证建议生成与接受后的保真；
 			 *   · 「docx 跨 run」→ 夹具里被 Word 拆开的那段文字，应当被引擎拒绝。
 			 */
+			const wantsXlsxRowComplex = userText.includes("xlsx 行复杂");
+			const wantsXlsxRowInsert = userText.includes("xlsx 行插入");
+			const wantsXlsxRowDelete = userText.includes("xlsx 行删除");
 			const wantsXlsxBatchFormula = userText.includes("xlsx 批量公式");
 			const wantsXlsxBatch = !wantsXlsxBatchFormula && userText.includes("xlsx 批量修改");
 			const wantsXlsxSet = userText.includes("xlsx 修改");
@@ -89,6 +95,29 @@ function startWriteServer() {
 			const wantsDocxCrossRunMerged = userText.includes("docx 跨 run 成功");
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
 			if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				(wantsXlsxRowInsert || wantsXlsxRowDelete || wantsXlsxRowComplex)
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_xlsx_rows_${requests.length}`,
+							type: "function",
+							function: {
+								name: "xlsx_edit_rows",
+								arguments: JSON.stringify({
+									path: wantsXlsxRowComplex ? "行复杂.xlsx" : "行编辑工具链.xlsx",
+									sheet: "数据",
+									action: wantsXlsxRowInsert ? "insert" : "delete",
+									row: 2,
+								}),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
 				!afterLastUser.some((message) => message.role === "tool") &&
 				(wantsXlsxSet || wantsXlsxFormula || wantsXlsxBatch || wantsXlsxBatchFormula)
 			) {
@@ -571,6 +600,11 @@ function readDocView() {
 						label: node.querySelector("input[type=checkbox]")?.getAttribute("aria-label") ?? "",
 					})),
 			xlsxDiscard: (card?.querySelector("[data-xlsx-discard]")?.textContent ?? "").trim(),
+			/* 行列操作（#541/#542）：op 属性、位置行、操作自述与平移说明。 */
+			xlsxRowOp: card?.querySelector("[data-xlsx-row-op]")?.getAttribute("data-xlsx-row-op") ?? "",
+			xlsxRowWhere: (card?.querySelector("[data-xlsx-row-where]")?.textContent ?? "").trim(),
+			xlsxRowText: (card?.querySelector("[data-xlsx-row-op] .rv-hunk-line")?.textContent ?? "").trim(),
+			xlsxRowNote: (card?.querySelector("[data-xlsx-row-note]")?.textContent ?? "").trim(),
 			docxDiscard: (card?.querySelector("[data-docx-discard]")?.textContent ?? "").trim(),
 			hasCheckbox: card === null ? false : card.querySelector(".rv-hunk-head input[type=checkbox]") !== null,
 			hunkToolButtons: card === null ? 0 : card.querySelectorAll(".rv-hunk-tools button").length,
@@ -1763,6 +1797,143 @@ await h.check("xlsx 批量：第 2 条公式 → 整次不写、错误指明第 
 	assert.match(toolText, /formula-cell|公式单元格/, `工具结果里没有公式拒绝：${toolText.slice(0, 400)}`);
 	assert.match(toolText, /第 2 条/, "拒绝没有指明第几条");
 	assert.deepEqual(readFileSync(target), before, "整次不该写盘");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+/* ══════════════════════════════════════════════════════════════════════
+ * xlsx 行列编辑（#540 / #541 / #542）：真实工具调用 → 操作型建议 → 工作台接受
+ * → 行号与单元格引用平移 → 版本还原；结构复杂的表直接拒绝且文件字节不变。
+ *
+ * 夹具用 data-table.xlsx（纯数据表，5 行），复杂表用 inline-strings.xlsx
+ * （公式 + 合并）—— 后者是引擎明确拒绝的形态，不需要另造。
+ * ══════════════════════════════════════════════════════════════════════ */
+const DATA_TABLE_FIXTURE = join(ROOT, "tests/fixtures/xlsx/data-table.xlsx");
+const ADD_ROW_NAME = "行编辑工具链.xlsx";
+let rowEditTarget;
+let rowEditBefore;
+
+await h.check("xlsx 行编辑：模型调用生成操作型建议（文件不变）", async () => {
+	const cwd = await sessionCwd();
+	const target = join(cwd, ADD_ROW_NAME);
+	copyFileSync(DATA_TABLE_FIXTURE, target);
+	const before = readFileSync(target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "xlsx 行插入：在第 2 行前插一行");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "xlsx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "行列操作建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), before, "建议阶段不该写盘");
+
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.op, "insert-row", `建议形态不对：${JSON.stringify(detail)}`);
+	assert.equal(detail.sheet, "数据");
+	assert.equal(detail.row, 2);
+
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === ADD_ROW_NAME),
+		"左栏列出操作型建议"
+	);
+	const clicked = await win.evaluate((name) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${name}，`)
+		);
+		if (row === undefined) return false;
+		row.click();
+		return true;
+	}, ADD_ROW_NAME);
+	assert.equal(clicked, true, "左栏找不到操作型建议");
+	const view = await waitDocView(
+		(state) => state.xlsx === true && state.cardName === ADD_ROW_NAME && state.xlsxRowOp !== "",
+		"右区显示操作与行号"
+	);
+	await h.waitForSettled();
+	assert.equal(view.xlsxRowOp, "insert-row");
+	assert.match(view.xlsxRowWhere, /数据/, `位置没显示工作表：${JSON.stringify(view.xlsxRowWhere)}`);
+	assert.match(view.xlsxRowWhere, /第 2 行/, `位置没显示行号：${JSON.stringify(view.xlsxRowWhere)}`);
+	assert.match(view.xlsxRowText, /在第 2 行前插入一行/, `操作自述不对：${JSON.stringify(view.xlsxRowText)}`);
+	assert.match(view.xlsxRowNote, /一起平移/, "缺少平移说明");
+	assert.equal(view.hasCheckbox, false, "行列操作不该出现逐条勾选");
+	const accept = view.actions.find((action) => action.text === "接受操作");
+	assert.ok(accept !== undefined, `接受按钮文案不对：${JSON.stringify(view.actions)}`);
+	assert.equal(accept.disabled, false, "未过期时接受操作应可用");
+	/* 左列报结构修改，而不是编一个单元格条数。 */
+	assert.ok(view.rowStats.includes("1 处结构修改"), `左列统计不对：${JSON.stringify(view.rowStats)}`);
+	await h.shoot("xlsx-row-proposal");
+
+	rowEditTarget = target;
+	rowEditBefore = before;
+});
+
+await h.check("xlsx 行编辑：接受后行与引用平移、其余条目不变、版本可还原", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(
+			"xlsx 行编辑：接受后行与引用平移、其余条目不变、版本可还原",
+			"Python 运行时未就绪：接受与保真断言需要内置运行时"
+		);
+	}
+	await clickInDocCard("接受操作");
+	await waitDocView(
+		(state) => state.toasts.some((text) => text.includes("第 2 行前插入一行") && text.includes("5 → 6")),
+		"接受后 toast 报操作与行数变化"
+	);
+
+	const after = await inspectXlsx(py, rowEditTarget);
+	const base = await inspectXlsx(py, DATA_TABLE_FIXTURE);
+	const cellOf = (report, ref) => report.sheets["数据"].cells.find((cell) => cell.ref === ref);
+	/* 第 2 行前插入空行：原 A2「本季度」→ A3，A5「备注」→ A6，新 A2 为空。 */
+	assert.equal(cellOf(after, "A2"), undefined, "插入行后 A2 应为空");
+	assert.equal(cellOf(after, "A3").value, "本季度", "原第 2 行没有平移到第 3 行");
+	assert.equal(cellOf(after, "A4").value, "上季度", "原第 3 行没有平移到第 4 行");
+	assert.equal(cellOf(after, "A6").value, "备注", "末行没有平移");
+	assert.equal(cellOf(after, "B5").value, "200", "数字单元格没有一起平移");
+	const changed = after.entries
+		.filter((entry, index) => entry.sha256 !== base.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changed, ["xl/worksheets/sheet1.xml"], `不该改动的条目：${changed.join(", ")}`);
+
+	const history = await win.evaluate(() => globalThis.kami.listFileHistory());
+	const file = history.files.find((entry) => entry.path === rowEditTarget);
+	assert.ok(file, "文件历史里没有接受行编辑之前留下的版本");
+	const versionDetail = await win.evaluate(({ key }) => globalThis.kami.readFileHistory({ key }), { key: file.key });
+	const oldest = (versionDetail.versions ?? [])[0];
+	assert.ok(oldest !== undefined, "接受前没有留下版本记录");
+	const restored = await win.evaluate(
+		({ key, id }) => globalThis.kami.restoreFileHistory({ key, id }),
+		{ key: file.key, id: oldest.id }
+	);
+	assert.equal(restored?.ok, true, `还原失败：${JSON.stringify(restored)}`);
+	assert.deepEqual(readFileSync(rowEditTarget), rowEditBefore, "还原后字节不等于接受前");
+});
+
+await h.check("xlsx 行编辑：复杂结构直接拒绝、文件字节不变", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("xlsx 行编辑：复杂结构直接拒绝、文件字节不变", "Python 运行时未就绪：引擎拒绝需要内置运行时");
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const cwd = await sessionCwd();
+	const target = join(cwd, "行复杂.xlsx");
+	copyFileSync(XLSX_FIXTURE, target);
+	const before = readFileSync(target);
+	const base = mock.requests.length;
+
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "xlsx 行复杂：删除第 2 行");
+	const second = await waitUntil(
+		() => (mock.requests.length >= base + 2 ? mock.requests[base + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带行编辑工具结果的第 2 轮" }
+	);
+	const toolMessages = (second.body?.messages ?? []).filter((message) => message.role === "tool");
+	const toolText = JSON.stringify(toolMessages.at(-1));
+	assert.match(toolText, /unsupported-structure|结构不受支持/, `工具结果里没有结构拒绝：${toolText.slice(0, 400)}`);
+	assert.match(toolText, /先在 Excel 里处理/, "拒绝没有给出「先在 Excel 里处理」的指引");
+	assert.deepEqual(readFileSync(target), before, "结构拒绝时不该改动文件");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 
