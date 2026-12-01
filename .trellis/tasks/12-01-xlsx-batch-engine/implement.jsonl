@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/resources/index.md", "reason": "resources/** 不参与本项目工具链"}
+{"file": ".trellis/spec/daemon/index.md", "reason": "引擎契约与写后自检纪律"}

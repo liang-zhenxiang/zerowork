@@ -23,6 +23,7 @@ import {
 	XlsxCellError,
 	inspectXlsxCell,
 	setXlsxCell,
+	setXlsxCells,
 } from "../../src/main/daemon/xlsx-set-cell.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -194,6 +195,71 @@ describe("契约：输出解析与错误映射", () => {
 	});
 });
 
+describe("契约：批量写入", () => {
+	const CELLS = [
+		{ sheet: "数据", cell: "B2", value: "新值" },
+		{ sheet: "汇总", cell: "A1", value: "合计新值" },
+	];
+	const OK = {
+		ok: true,
+		count: 2,
+		entries: 7,
+		cells: [
+			{ sheet: "数据", cell: "B2", kind: "string", old: "旧", value: "新值" },
+			{ sheet: "汇总", cell: "A1", kind: "string", old: "旧2", value: "合计新值" },
+		],
+	};
+
+	it("cells 写成临时 JSON、用 --cells-file 调用，并在结束后清理", async () => {
+		let seen = "";
+		const run = async (req) => {
+			const arg = req.args.find((item) => item.startsWith("--cells-file="));
+			seen = arg.slice("--cells-file=".length);
+			expect(existsSync(seen)).toBe(true);
+			expect(JSON.parse(readFileSync(seen, "utf8"))).toHaveLength(2);
+			return { code: 0, stdout: `${JSON.stringify(OK)}\n`, stderr: "" };
+		};
+		const result = await setXlsxCells(
+			{ python: "python3", engineDir: join(ROOT, "resources", "xlsx-engine"), inputPath: "/tmp/a.xlsx", outputPath: "/tmp/b.xlsx", cells: CELLS },
+			run,
+		);
+		expect(result).toMatchObject({ count: 2, entries: 7 });
+		expect(result.cells).toHaveLength(2);
+		expect(existsSync(seen)).toBe(false);
+	});
+
+	it("空数组 / 超过 100 条 / 条目不合法 → bad-request，且不启动进程", async () => {
+		for (const cells of [
+			[],
+			Array.from({ length: 101 }, (_, index) => ({ sheet: "数据", cell: "A1", value: index })),
+			[{ sheet: "", cell: "B2", value: "x" }],
+			[{ sheet: "数据", cell: "B2" }],
+			[{ sheet: "数据", cell: "B2", value: "x", type: "date" }],
+		]) {
+			let called = 0;
+			const run = async () => {
+				called += 1;
+				return { code: 0, stdout: `${JSON.stringify(OK)}\n`, stderr: "" };
+			};
+			const error = await capture(
+				setXlsxCells({ python: "python3", engineDir: join(ROOT, "resources", "xlsx-engine"), inputPath: "/tmp/a.xlsx", outputPath: "/tmp/b.xlsx", cells }, run),
+			);
+			expect(error.code).toBe("bad-request");
+			expect(called).toBe(0);
+		}
+	});
+
+	it("响应 count / cells 不一致或字段不合约 → engine-output-invalid", async () => {
+		for (const patch of [{ count: 1 }, { cells: [] }, { cells: [{ sheet: "数据", cell: "B2", kind: "date", old: "x", value: "y" }] }]) {
+			const run = async () => ({ code: 0, stdout: `${JSON.stringify({ ...OK, ...patch })}\n`, stderr: "" });
+			const error = await capture(
+				setXlsxCells({ python: "python3", engineDir: join(ROOT, "resources", "xlsx-engine"), inputPath: "/tmp/a.xlsx", outputPath: "/tmp/b.xlsx", cells: CELLS }, run),
+			);
+			expect(error.code).toBe("engine-output-invalid");
+		}
+	});
+});
+
 function detectPython() {
 	const candidates = [];
 	if (process.env.ZW_PYTHON) candidates.push([process.env.ZW_PYTHON, []]);
@@ -333,6 +399,59 @@ describeEngine("真跑引擎（需要 python3 / python / py -3；本机没有解
 		const result = runEngine([`--in=${bad}`, `--out=${out}`, "--sheet=数据", "--cell=A1", "--value=x"]);
 		expect(result.status).toBe(1);
 		expect(JSON.parse(result.stderr.trim()).code).toBe("not-xlsx");
+		expectNoOutput(out);
+	});
+
+	it("批量：跨两个工作表写入成功，其余条目逐字节一致", async () => {
+		const dir = tempDir();
+		const out = join(dir, "batch-out.xlsx");
+		const cellsFile = join(dir, "cells.json");
+		writeFileSync(
+			cellsFile,
+			JSON.stringify([
+				{ sheet: "数据", cell: "B2", value: "批量改后的值" },
+				{ sheet: "汇总", cell: "A1", value: "批量合计" },
+			]),
+		);
+		const before = await inspectZip(INLINE);
+		const result = runEngine([`--in=${INLINE}`, `--out=${out}`, `--cells-file=${cellsFile}`]);
+		expect(result.status, result.stderr).toBe(0);
+		const report = JSON.parse(result.stdout.trim());
+		expect(report).toMatchObject({ ok: true, count: 2 });
+		expect(report.cells.map((cell) => `${cell.sheet}!${cell.cell}`)).toEqual(["数据!B2", "汇总!A1"]);
+
+		const sheet1 = await sheetXml(out, "xl/worksheets/sheet1.xml");
+		const sheet2 = await sheetXml(out, "xl/worksheets/sheet2.xml");
+		expect(sheet1).toContain("批量改后的值");
+		expect(sheet2).toContain("批量合计");
+		const after = await inspectZip(out);
+		const changed = after.filter((entry, index) => entry.sha256 !== before[index].sha256).map((entry) => entry.name);
+		expect(changed).toEqual(["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]);
+	});
+
+	it("批量：重复单元格 → 拒绝且不产出文件", () => {
+		const dir = tempDir();
+		const out = join(dir, "never.xlsx");
+		const cellsFile = join(dir, "dup.json");
+		writeFileSync(cellsFile, JSON.stringify([{ sheet: "数据", cell: "B2", value: "a" }, { sheet: "数据", cell: "b2", value: "b" }]));
+		const result = runEngine([`--in=${INLINE}`, `--out=${out}`, `--cells-file=${cellsFile}`]);
+		expect(result.status).toBe(1);
+		const error = JSON.parse(result.stderr.trim());
+		expect(error.code).toBe("bad-input");
+		expect(error.error).toContain("重复");
+		expectNoOutput(out);
+	});
+
+	it("批量：第 2 条公式 → 整次不写（第 1 条也不落盘）", () => {
+		const dir = tempDir();
+		const out = join(dir, "never.xlsx");
+		const cellsFile = join(dir, "formula.json");
+		writeFileSync(cellsFile, JSON.stringify([{ sheet: "数据", cell: "B2", value: "a" }, { sheet: "数据", cell: "D2", value: "x" }]));
+		const result = runEngine([`--in=${INLINE}`, `--out=${out}`, `--cells-file=${cellsFile}`]);
+		expect(result.status).toBe(1);
+		const error = JSON.parse(result.stderr.trim());
+		expect(error.code).toBe("formula-cell");
+		expect(error.error).toContain("第 2 条");
 		expectNoOutput(out);
 	});
 
