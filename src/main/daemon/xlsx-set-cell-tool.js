@@ -24,7 +24,7 @@ import {
 	versionFailureText,
 	XLSX_MAX_BYTES,
 } from "./doc-edits.js";
-import { inspectXlsxCell, setXlsxCell } from "./xlsx-set-cell.js";
+import { inspectXlsxCell, setXlsxCells } from "./xlsx-set-cell.js";
 import { defaultPythonRuntimeOptions, defaultSpawn, ensurePythonRuntime } from "./runtimes.js";
 import { recordBinaryVersion } from "./version-store.js";
 
@@ -61,27 +61,46 @@ function requireNonEmptyString(value, name) {
 
 function normalizeParams(params) {
 	if (typeof params !== "object" || params === null) {
-		throw new Error("xlsx_set_cell 的参数必须是对象（path / sheet / cell / value）");
+		throw new Error("xlsx_set_cell 的参数必须是对象（path 与 cells，或 path + sheet + cell + value）");
 	}
 	const path = requireNonEmptyString(params.path, "path");
-	const sheet = requireNonEmptyString(params.sheet, "sheet");
-	const cell = requireNonEmptyString(params.cell, "cell").trim().toUpperCase();
-	if (!XLSX_CELL_RE.test(cell)) {
-		throw new Error(`单元格地址不合法：${params.cell}（形如 B2；不支持整列 / 区域写入）`);
+	const hasCells = params.cells !== void 0;
+	const hasSingle = params.sheet !== void 0 || params.cell !== void 0 || params.value !== void 0;
+	if (hasCells && hasSingle) {
+		throw new Error("xlsx_set_cell 的 cells 与单条参数（sheet/cell/value）不能同时给出：多条用 cells，单条用 sheet/cell/value");
 	}
-	if (typeof params.value !== "string" && typeof params.value !== "number") {
-		throw new Error("xlsx_set_cell 的 value 必须是字符串或数字");
+	const normalizeOne = (item, where) => {
+		if (typeof item !== "object" || item === null || Array.isArray(item)) {
+			throw new Error(`${where}必须是对象 { sheet, cell, value }`);
+		}
+		const sheet = requireNonEmptyString(item.sheet, `${where}.sheet`);
+		const cell = requireNonEmptyString(item.cell, `${where}.cell`).trim().toUpperCase();
+		if (!XLSX_CELL_RE.test(cell)) {
+			throw new Error(`${where}的单元格地址不合法：${String(item.cell)}（形如 B2；不支持整列 / 区域写入）`);
+		}
+		if (typeof item.value !== "string" && typeof item.value !== "number") {
+			throw new Error(`${where}缺少可写入的值（value 必须是字符串或数字）`);
+		}
+		const value = String(item.value);
+		const type = item.type === void 0 ? (typeof item.value === "number" ? "number" : "string") : item.type;
+		if (type !== "string" && type !== "number") {
+			throw new Error(`${where}的类型只能是 string 或 number（收到 ${String(item.type)}）`);
+		}
+		if (type === "number" && !Number.isFinite(Number(value))) {
+			throw new Error(`${where}的 value 不是合法数字：${value}`);
+		}
+		return { sheet, cell, value, type };
+	};
+	if (hasCells) {
+		if (!Array.isArray(params.cells) || params.cells.length === 0) {
+			throw new Error("xlsx_set_cell 的 cells 必须是非空数组（至少一条 { sheet, cell, value }）");
+		}
+		if (params.cells.length > 100) {
+			throw new Error(`xlsx_set_cell 一次最多 100 个单元格（收到 ${params.cells.length} 个）`);
+		}
+		return { path, cells: params.cells.map((item, index) => normalizeOne(item, `cells[${index}]`)) };
 	}
-	const value = String(params.value);
-	const type = params.type === void 0 ? (typeof params.value === "number" ? "number" : "string") : params.type;
-	if (type !== "string" && type !== "number") {
-		throw new Error(`单元格类型只能是 string 或 number（收到 ${String(params.type)}）`);
-	}
-	if (type === "number") {
-		const parsed = Number(value);
-		if (!Number.isFinite(parsed)) throw new Error(`value 不是合法数字：${value}`);
-	}
-	return { path, sheet, cell, value, type };
+	return { path, cells: [normalizeOne(params, "参数")] };
 }
 
 function resolveTarget(cwd, rawPath) {
@@ -145,33 +164,48 @@ async function ensureRuntime(options) {
 }
 
 /** 只读旧值：运行时未就绪或读取失败时返回「不可读」，不影响建议生成。 */
-async function maybeOldValue(options, { absPath, sheet, cell }) {
-	if (typeof options.getPythonStatus !== "function") return { old: "", oldReadable: false };
+async function maybeOldValues(options, { absPath, cells }) {
+	const unavailable = () => cells.map((cell) => ({ ...cell, old: "", oldReadable: false }));
+	/* 逐条 inspect 是 N 次引擎调用；条目多时收益低，统一标记不可读。 */
+	if (cells.length > 5) return unavailable();
+	if (typeof options.getPythonStatus !== "function") return unavailable();
 	let status;
 	try {
 		status = options.getPythonStatus();
 	} catch {
-		return { old: "", oldReadable: false };
+		return unavailable();
 	}
 	if (status?.ready !== true || typeof status.python !== "string" || status.python === "") {
-		return { old: "", oldReadable: false };
+		return unavailable();
 	}
 	const inspect = options.inspect ?? inspectXlsxCell;
-	try {
-		const result = await inspect({ python: status.python, engineDir: options.engineDir, inputPath: absPath, sheet, cell }, options.run);
-		return { old: typeof result.old === "string" ? result.old : "", oldReadable: true };
-	} catch {
-		return { old: "", oldReadable: false };
+	const results = [];
+	for (const cell of cells) {
+		try {
+			const result = await inspect(
+				{ python: status.python, engineDir: options.engineDir, inputPath: absPath, sheet: cell.sheet, cell: cell.cell },
+				options.run,
+			);
+			results.push({ ...cell, old: typeof result.old === "string" ? result.old : "", oldReadable: true });
+		} catch {
+			results.push({ ...cell, old: "", oldReadable: false });
+		}
 	}
+	return results;
 }
 
-function describeWriteFailure(error, name, sheet, cell) {
+function describeWriteFailure(error, name, cells) {
 	const message = error instanceof Error ? error.message : String(error);
 	const code = typeof error?.code === "string" ? error.code : "unknown";
+	const where =
+		cells
+			.slice(0, 3)
+			.map((cell) => `${cell.sheet}!${cell.cell}`)
+			.join("、") + (cells.length > 3 ? ` 等 ${cells.length} 处` : "");
 	if (SEMANTIC_CODES.has(code)) {
-		return `${message}\n这一处没有写入（${name} ${sheet}!${cell}）。请先在 Excel 里处理它（取消合并 / 改数据源 / 选对单元格），再重试。文件未修改。`;
+		return `${message}\n整次没有写入（${name} ${where}）。请先在 Excel 里处理它（取消合并 / 改数据源 / 选对单元格），再重试。文件未修改。`;
 	}
-	return `${message}\n文件未修改（${name} ${sheet}!${cell}）。可重试一次；反复失败请检查文件是否被 Excel / WPS 占用、运行时是否正常。`;
+	return `${message}\n文件未修改（${name} ${where}）。可重试一次；反复失败请检查文件是否被 Excel / WPS 占用、运行时是否正常。`;
 }
 
 function toolResult(payload) {
@@ -195,22 +229,39 @@ function createXlsxSetCellTool(options) {
 			name: XLSX_SET_CELL_TOOL_NAME,
 			label: "修改表格单元格",
 			description:
-				"修改已有 .xlsx 的**一个单元格**（工作表 + 地址 + 值），保留样式与其余内容。只支持字符串与数字：公式单元格、合并区域里不是左上角的单元格、不存在的工作表 / 单元格都会被拒绝并说明原因（请先在 Excel 里处理，不要改用其它脚本直接改压缩包）。写入前先用 read_document 或工具回执确认单元格与旧值。修订模式开启时不会写盘，而是保存为待审建议，由用户在审阅台接受或拒绝。",
+				"修改已有 .xlsx 的**单元格**（工作表 + 地址 + 值；一次可多格），保留样式与其余内容。只支持字符串与数字：公式单元格、合并区域里不是左上角的单元格、不存在的工作表 / 单元格都会被拒绝并说明原因（请先在 Excel 里处理，不要改用其它脚本直接改压缩包）。写入前先用 read_document 或工具回执确认单元格与旧值。修订模式开启时不会写盘，而是保存为待审建议，由用户在审阅台接受或拒绝。",
 			promptSnippet:
-				"xlsx_set_cell: 修改 .xlsx 的一个单元格（path + sheet + cell + value），保留样式；公式 / 合并区域非锚点会被拒绝",
+				"xlsx_set_cell: 修改 .xlsx 的单元格（path + cells，或单条 sheet/cell/value），保留样式；全部先校验、任一失败整次不写",
 			promptGuidelines: [
 				"只在用户明确要求修改**已有**表格时使用；要重新生成整表用相应生成工具（那会丢原样式）。",
-				"cell 必须是单个地址（如 B2），不支持区域 / 整列；sheet 名称要与 Excel 里显示的一致。",
+				"每格必须是单个地址（如 B2），不支持区域 / 整列；多条用 cells，sheet 名称要与 Excel 里显示的一致；同一单元格不要重复。",
 				"修订模式开启时这一步不会写盘：告诉用户改动已存为待审建议，需要到审阅台接受后才生效。",
 			],
 			parameters: Type.Object({
 				path: Type.String({ description: "要修改的 .xlsx 文件路径（必须位于工作区内）。" }),
-				sheet: Type.String({ description: "工作表名称，与 Excel 标签上显示的一致。" }),
-				cell: Type.String({ description: "单元格地址，如 B2（大写字母 + 行号，单个单元格）。" }),
-				value: Type.Union([Type.String(), Type.Number()], { description: "要写入的值：文本或数字。" }),
+				cells: Type.Optional(
+					Type.Array(
+						Type.Object({
+							sheet: Type.String({ description: "工作表名称。" }),
+							cell: Type.String({ description: "单元格地址，如 B2。" }),
+							value: Type.Union([Type.String(), Type.Number()], { description: "要写入的值。" }),
+							type: Type.Optional(
+								Type.Union([Type.Literal("string"), Type.Literal("number")], {
+									description: "值的类型；省略时按 value 推断。",
+								}),
+							),
+						}),
+						{ description: "一次修改多个单元格（最多 100 条）；与 sheet/cell/value 二选一。" },
+					),
+				),
+				sheet: Type.Optional(Type.String({ description: "单条修改的工作表名称；与 cells 二选一。" })),
+				cell: Type.Optional(Type.String({ description: "单条修改的单元格地址；与 cells 二选一。" })),
+				value: Type.Optional(
+					Type.Union([Type.String(), Type.Number()], { description: "单条修改的值；与 cells 二选一。" }),
+				),
 				type: Type.Optional(
 					Type.Union([Type.Literal("string"), Type.Literal("number")], {
-						description: "值的类型；省略时按 value 的类型推断。",
+						description: "单条修改的值类型；省略时按 value 的类型推断。",
 					}),
 				),
 			}),
@@ -225,23 +276,14 @@ function createXlsxSetCellTool(options) {
 
 				/* ── 修订模式：只生成建议，不碰运行时、不碰原文件 ───────────── */
 				if (options.getDocEditMode?.() === true) {
-					const { old, oldReadable } = await maybeOldValue(options, {
-						absPath,
-						sheet: input.sheet,
-						cell: input.cell,
-					});
+					const values = await maybeOldValues(options, { absPath, cells: input.cells });
 					let proposal;
 					let saved;
 					try {
 						proposal = buildXlsxProposal({
 							absPath,
 							baseSha256,
-							sheet: input.sheet,
-							cell: input.cell,
-							value: input.value,
-							type: input.type,
-							old,
-							oldReadable,
+							cells: values,
 							sessionId,
 							toolName: XLSX_SET_CELL_TOOL_NAME,
 							at: nowOf(options),
@@ -255,14 +297,11 @@ function createXlsxSetCellTool(options) {
 						type: "xlsx_set_cell_suggestion",
 						id: saved.id,
 						path: absPath,
-						sheet: proposal.sheet,
-						cell: proposal.cell,
-						old: proposal.old,
-						oldReadable: proposal.oldReadable,
-						value: proposal.value,
-						valueType: proposal.type,
+						cells: proposal.cells,
 						message:
-							"修订模式已开启：这次修改已保存为待审建议，**文件尚未修改**。请告知用户到审阅台接受或拒绝，不要原样重试。",
+							proposal.cells.length === 1
+								? "修订模式已开启：这次修改已保存为待审建议，**文件尚未修改**。请告知用户到审阅台接受或拒绝，不要原样重试。"
+								: `修订模式已开启：这 ${proposal.cells.length} 处修改已保存为一条待审建议，**文件尚未修改**。请告知用户到审阅台逐条勾选后接受或拒绝，不要原样重试。`,
 					});
 				}
 
@@ -296,53 +335,50 @@ function createXlsxSetCellTool(options) {
 					);
 				}
 
-				const writeCell = options.setCell ?? setXlsxCell;
+				const writeCells = options.setCells ?? setXlsxCells;
 				let result;
 				try {
-					result = await writeCell(
+					result = await writeCells(
 						{
 							python: env.python,
 							engineDir: options.engineDir,
 							inputPath: absPath,
 							outputPath: absPath,
-							sheet: input.sheet,
-							cell: input.cell,
-							value: input.value,
-							type: input.type,
+							cells: input.cells,
 						},
 						options.run,
 					);
 				} catch (error) {
 					const detail = error instanceof Error ? error.message : String(error);
 					const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
-					audit(options, "file", "failed", `xlsx_set_cell 失败（${name} ${input.sheet}!${input.cell}，${code}）：${detail}`);
-					throw new Error(describeWriteFailure(error, name, input.sheet, input.cell));
+					audit(options, "file", "failed", `xlsx_set_cell 失败（${name}，${code}）：${detail}`);
+					throw new Error(describeWriteFailure(error, name, input.cells));
 				}
 
+				const label =
+					result.cells
+						.slice(0, 5)
+						.map((cell) => `${cell.sheet}!${cell.cell}`)
+						.join("、") + (result.cells.length > 5 ? ` 等 ${result.cells.length} 处` : "");
 				audit(
 					options,
 					"file",
 					"allowed",
-					`xlsx_set_cell：修改 ${name} 的 ${input.sheet}!${input.cell}（旧值${describeOldValue(result.old)}）`,
+					`xlsx_set_cell：修改 ${name} 的 ${label}（旧值${result.cells.some((cell) => cell.old !== "") ? "已读" : "未读"}）`,
 				);
 				return toolResult({
 					type: "xlsx_set_cell_result",
 					path: absPath,
-					sheet: result.sheet,
-					cell: result.cell,
-					old: result.old,
-					value: result.value,
+					cells: result.cells,
 					entries: result.entries,
-					message: "已修改单元格；改动前的旧版本已保存在文件历史里，可以回退。",
+					message:
+						result.cells.length === 1
+							? "已修改单元格；改动前的旧版本已保存在文件历史里，可以回退。"
+							: `已修改 ${result.cells.length} 个单元格；改动前的旧版本已保存在文件历史里，可以回退。`,
 				});
 			},
 		});
 	};
-}
-
-/** 审计里只说「有没有读到旧值」，不记内容。 */
-function describeOldValue(old) {
-	return typeof old === "string" && old !== "" ? "已读" : "未读";
 }
 
 export {

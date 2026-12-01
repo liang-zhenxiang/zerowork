@@ -219,7 +219,9 @@ describe("文案（同一件事同一句话）", () => {
 		expect(xlsxCellLabel("数据", "B2")).toBe("数据!B2");
 		expect(xlsxCellLabel("", "B2")).toBe("");
 		expect(acceptXlsxSuccessText("表格.xlsx", "数据", "B2")).toBe("已修改「表格.xlsx」的 数据!B2");
+		expect(acceptXlsxSuccessText("表格.xlsx", "数据", "B2", 3)).toBe("已修改「表格.xlsx」的 3 处单元格");
 		expect(acceptXlsxSuccessText("", "", "")).toBe("已修改「这份表格」");
+		expect(formatProposalStats({ kind: "xlsx", cells: [{}, {}] })).toBe("2 处修改");
 	});
 
 	it("docx 上下文切成前文 / 命中 / 后文；非法字段返回 undefined", () => {

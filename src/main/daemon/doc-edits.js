@@ -47,7 +47,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { getConfigDir } from "./config-paths.js";
 import { patchDocx } from "./docx-patch.js";
-import { setXlsxCell } from "./xlsx-set-cell.js";
+import { setXlsxCell, setXlsxCells } from "./xlsx-set-cell.js";
 import { recordBinaryVersion, recordVersion } from "./version-store.js";
 import { DIFF_CELL_BUDGET, DIFF_CONTEXT, applyEdits } from "./session-view.js";
 import { DOC_EDIT_BLOCK_PREFIX } from "../../shared/doc-edit.js";
@@ -91,6 +91,9 @@ const XLSX_MAX_BYTES = 20 * 1024 * 1024;
 
 /** 单元格地址：与引擎同一形状（如 B2；不支持整列 / 区域）。 */
 const XLSX_CELL_RE = /^[A-Z]{1,3}[1-9][0-9]{0,6}$/;
+
+/** 一次建议里最多几个单元格（与引擎上限一致）。 */
+const XLSX_MAX_CELLS = 100;
 
 /** 一次建议里最多几条替换。改太多说明模型在猜，逐条更可控。 */
 const DOCX_MAX_EDITS = 50;
@@ -394,6 +397,41 @@ function normalizeDocxEdits(raw) {
 }
 
 /**
+ * 把 xlsx 的「单条 sheet/cell/value」与「cells 数组」归一化成统一的条目列表。
+ * 单条路径兼容 #515/#516 已落盘的建议与旧调用；两者同时出现时以 `cells` 为准。
+ * 校验失败返回 `undefined`，由调用方给出场景化错误。
+ */
+function normalizeXlsxCells(raw) {
+	if (!isPlainObject(raw)) return undefined;
+	const normalizeOne = (item) => {
+		if (!isPlainObject(item)) return undefined;
+		const sheet = item.sheet;
+		const ref = typeof item.cell === "string" ? item.cell.trim().toUpperCase() : "";
+		if (typeof sheet !== "string" || sheet === "" || !XLSX_CELL_RE.test(ref)) return undefined;
+		if (typeof item.value !== "string") return undefined;
+		const type = item.type === void 0 ? "string" : item.type;
+		if (type !== "string" && type !== "number") return undefined;
+		const old = typeof item.old === "string" ? item.old : "";
+		const oldReadable = item.oldReadable === true;
+		return { sheet, cell: ref, value: item.value, type, old, oldReadable };
+	};
+	if (raw.cells !== void 0) {
+		if (!Array.isArray(raw.cells) || raw.cells.length === 0 || raw.cells.length > XLSX_MAX_CELLS) {
+			return undefined;
+		}
+		const cells = [];
+		for (const item of raw.cells) {
+			const normalized = normalizeOne(item);
+			if (normalized === undefined) return undefined;
+			cells.push(normalized);
+		}
+		return cells;
+	}
+	const single = normalizeOne(raw);
+	return single === undefined ? undefined : [single];
+}
+
+/**
  * docx 建议的可选上下文（#500）：命中所在段落的位置信息。
  * 字段不合法一律丢弃 —— 它是锦上添花，不该让一条能用的建议变成损坏记录。
  */
@@ -469,6 +507,7 @@ function buildXlsxProposal({
 	type,
 	old,
 	oldReadable,
+	cells,
 	sessionId,
 	toolName,
 	at,
@@ -477,28 +516,25 @@ function buildXlsxProposal({
 	if (typeof baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(baseSha256)) {
 		throw new Error("缺少目标文件的基准哈希（sha256），无法生成待审建议");
 	}
-	if (typeof sheet !== "string" || sheet === "") throw new Error("缺少工作表名称（sheet），无法生成待审建议");
-	const normalizedCell = typeof cell === "string" ? cell.trim().toUpperCase() : "";
-	if (!XLSX_CELL_RE.test(normalizedCell)) {
-		throw new Error(`单元格地址不合法：${String(cell)}（形如 B2；不支持整列 / 区域写入）`);
+	const normalized = normalizeXlsxCells({ cells, sheet, cell, value, type, old, oldReadable });
+	if (normalized === undefined) {
+		throw new Error(`缺少有效的单元格条目（1–${XLSX_MAX_CELLS} 条 cells），无法生成待审建议`);
 	}
-	if (typeof value !== "string") throw new Error("缺少要写入的值（value），无法生成待审建议");
-	const normalizedType = type === void 0 ? "string" : type;
-	if (normalizedType !== "string" && normalizedType !== "number") {
-		throw new Error(`值类型只能是 string 或 number（收到 ${String(type)}）`);
-	}
+	const first = normalized[0];
 	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
 	return {
 		id: makeId(createdAt),
 		kind: DOC_EDIT_KIND_XLSX,
 		path: absPath,
 		baseSha256,
-		sheet,
-		cell: normalizedCell,
-		value,
-		type: normalizedType,
-		old: typeof old === "string" ? old : "",
-		oldReadable: oldReadable === true,
+		cells: normalized,
+		/* 兼容 #515/#516 的读取方（列表 / 旧 UI）：首条也放在顶层。 */
+		sheet: first.sheet,
+		cell: first.cell,
+		value: first.value,
+		type: first.type,
+		old: first.old,
+		oldReadable: first.oldReadable,
 		sessionId: typeof sessionId === "string" ? sessionId : "",
 		createdAt,
 		toolName: typeof toolName === "string" ? toolName : "",
@@ -528,11 +564,13 @@ function summarize(proposal) {
 		toolName: proposal.toolName,
 	};
 	if (proposal.kind === DOC_EDIT_KIND_XLSX) {
+		const cells = normalizeXlsxCells(proposal) ?? [];
+		const count = cells.length;
 		return {
 			...common,
-			hunkCount: 1,
-			added: 1,
-			removed: 1,
+			hunkCount: count,
+			added: count,
+			removed: count,
 			sheet: proposal.sheet,
 			cell: proposal.cell,
 		};
@@ -581,23 +619,21 @@ function parseProposal(raw) {
 		};
 	}
 	if (raw.kind === DOC_EDIT_KIND_XLSX) {
-		if (typeof raw.sheet !== "string" || raw.sheet === "") return undefined;
-		if (typeof raw.cell !== "string" || !XLSX_CELL_RE.test(raw.cell)) return undefined;
-		if (typeof raw.value !== "string") return undefined;
-		if (raw.type !== "string" && raw.type !== "number") return undefined;
-		if (typeof raw.old !== "string") return undefined;
-		if (typeof raw.oldReadable !== "boolean") return undefined;
+		const cells = normalizeXlsxCells(raw);
+		if (cells === undefined) return undefined;
+		const first = cells[0];
 		return {
 			id: raw.id,
 			kind: DOC_EDIT_KIND_XLSX,
 			path: raw.path,
 			baseSha256: raw.baseSha256,
-			sheet: raw.sheet,
-			cell: raw.cell,
-			value: raw.value,
-			type: raw.type,
-			old: raw.old,
-			oldReadable: raw.oldReadable,
+			cells,
+			sheet: first.sheet,
+			cell: first.cell,
+			value: first.value,
+			type: first.type,
+			old: first.old,
+			oldReadable: first.oldReadable,
 			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
 			createdAt: raw.createdAt,
 			toolName: typeof raw.toolName === "string" ? raw.toolName : "",
@@ -1225,18 +1261,24 @@ async function applyXlsxProposal(id, options = {}) {
 		);
 	}
 
-	const setCell = options.setCell ?? setXlsxCell;
+	const cells = normalizeXlsxCells(proposal) ?? [];
+	const selected = normalizeSelectedEdits(options.selectedIndices ?? options.selectedEdits, cells.length);
+	const chosen = selected.map((index) => cells[index]);
+	const label =
+		chosen
+			.slice(0, 5)
+			.map((cell) => `${cell.sheet}!${cell.cell}`)
+			.join("、") + (chosen.length > 5 ? ` 等 ${chosen.length} 处` : "");
+
+	const writeCells = options.setCells ?? setXlsxCells;
 	try {
-		await setCell(
+		await writeCells(
 			{
 				python: options.python,
 				engineDir: options.engineDir,
 				inputPath: proposal.path,
 				outputPath: proposal.path,
-				sheet: proposal.sheet,
-				cell: proposal.cell,
-				value: proposal.value,
-				type: proposal.type,
+				cells: chosen.map(({ sheet, cell, value, type }) => ({ sheet, cell, value, type })),
 			},
 			options.run,
 		);
@@ -1253,7 +1295,7 @@ async function applyXlsxProposal(id, options = {}) {
 
 	writeFileAudit(
 		"allowed",
-		`接受 xlsx 修订建议 ${id}：修改 ${name} 的 ${proposal.sheet}!${proposal.cell}`,
+		`接受 xlsx 修订建议 ${id}：修改 ${name} 的 ${label}（共 ${chosen.length} 处）`,
 		options.auditDir,
 	);
 
@@ -1268,8 +1310,7 @@ async function applyXlsxProposal(id, options = {}) {
 
 	return {
 		path: proposal.path,
-		sheet: proposal.sheet,
-		cell: proposal.cell,
+		cells: chosen,
 		proposalDeleted,
 	};
 }
@@ -1596,6 +1637,7 @@ export {
 	DOC_EDIT_MAX_BYTES,
 	DOC_EDIT_MAX_ENTRIES,
 	XLSX_MAX_BYTES,
+	XLSX_MAX_CELLS,
 	applyDocxEditsToFile,
 	applyDocxProposal,
 	applyXlsxProposal,
@@ -1616,6 +1658,7 @@ export {
 	mergeSelectedHunks,
 	normalizeDocxContext,
 	normalizeDocxEdits,
+	normalizeXlsxCells,
 	normalizeSelectedEdits,
 	parseProposal,
 	readProposal,

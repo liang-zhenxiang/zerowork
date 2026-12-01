@@ -216,8 +216,11 @@ export function xlsxCellLabel(sheet, cell) {
 
 /** 列表项的 `+N −M`；没有记录时如实说，不摆一个不存在的 +0 −0。 */
 export function formatProposalStats(entry) {
-	// xlsx 建议固定一处单元格修改。
-	if (isXlsxProposal(entry)) return "1 处修改";
+	// xlsx 报真实的单元格条数。
+	if (isXlsxProposal(entry)) {
+		const count = Array.isArray(entry?.cells) && entry.cells.length > 0 ? entry.cells.length : 1;
+		return `${count} 处修改`;
+	}
 	// docx 报真实的替换条数，而不是伪造的 +N −M 行。
 	if (isDocxProposal(entry)) {
 		const count = Array.isArray(entry?.edits) && entry.edits.length > 0 ? entry.edits.length : 1;
@@ -283,9 +286,10 @@ export function acceptSuccessText(name, applied, total, added, removed) {
  * 而 docx 没有段也不存在丢弃 —— 硬套会说出「1 / 1 段（+1 −1 行）」这种
  * 在文档里并不存在的东西。
  */
-/** 接受 xlsx 建议的结果：说清「改的是哪一格」，不套段 / 行口径。 */
-export function acceptXlsxSuccessText(name, sheet, cell) {
+/** 接受 xlsx 建议的结果：说清「改的是哪一格 / 几处」，不套段 / 行口径。 */
+export function acceptXlsxSuccessText(name, sheet, cell, count = 1) {
 	const file = typeof name === "string" && name !== "" ? name : "这份表格";
+	if (Number.isInteger(count) && count > 1) return `已修改「${file}」的 ${count} 处单元格`;
 	const at = xlsxCellLabel(sheet, cell);
 	return at === "" ? `已修改「${file}」` : `已修改「${file}」的 ${at}`;
 }
