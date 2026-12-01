@@ -208,6 +208,19 @@ export function isXlsxProposal(proposal) {
 	return proposal?.kind === "xlsx";
 }
 
+/** 这条建议是不是 xlsx 的「整行插入 / 删除」（#541 生成的 op 形态）。 */
+export function isXlsxRowProposal(proposal) {
+	return isXlsxProposal(proposal) && typeof proposal?.op === "string" && proposal.op !== "";
+}
+
+/** 行列操作的自述；未知 op 或行号不合法返回空串（UI 据此不渲染操作块）。 */
+export function xlsxRowOpLabel(op, row) {
+	if (!Number.isInteger(row) || row < 1) return "";
+	if (op === "insert-row") return `在第 ${row} 行前插入一行`;
+	if (op === "delete-row") return `删除第 ${row} 行`;
+	return "";
+}
+
 /** `工作表!单元格`；缺字段时返回空串（UI 据此决定是否显示位置徽标）。 */
 export function xlsxCellLabel(sheet, cell) {
 	if (typeof sheet !== "string" || sheet === "" || typeof cell !== "string" || cell === "") return "";
@@ -216,6 +229,8 @@ export function xlsxCellLabel(sheet, cell) {
 
 /** 列表项的 `+N −M`；没有记录时如实说，不摆一个不存在的 +0 −0。 */
 export function formatProposalStats(entry) {
+	// 行列操作（#541）是整条建议一次操作，不按单元格条数报。
+	if (isXlsxRowProposal(entry)) return "1 处结构修改";
 	// xlsx 报真实的单元格条数。
 	if (isXlsxProposal(entry)) {
 		const count = Array.isArray(entry?.cells) && entry.cells.length > 0 ? entry.cells.length : 1;
@@ -292,6 +307,19 @@ export function acceptXlsxSuccessText(name, sheet, cell, count = 1) {
 	if (Number.isInteger(count) && count > 1) return `已修改「${file}」的 ${count} 处单元格`;
 	const at = xlsxCellLabel(sheet, cell);
 	return at === "" ? `已修改「${file}」` : `已修改「${file}」的 ${at}`;
+}
+
+/** 接受行列操作建议：说清操作、工作表与行数变化。 */
+export function acceptXlsxOpSuccessText(name, sheet, op, row, rowsBefore, rowsAfter) {
+	const file = typeof name === "string" && name !== "" ? name : "这份表格";
+	const where = typeof sheet === "string" && sheet !== "" ? `的「${sheet}」` : "";
+	const at = Number.isInteger(row) && row >= 1 ? `第 ${row} 行` : "这一行";
+	let base;
+	if (op === "insert-row") base = `已在「${file}」${where}${at}前插入一行`;
+	else if (op === "delete-row") base = `已删除「${file}」${where}${at}`;
+	else base = `已修改「${file}」的结构`;
+	const change = Number.isInteger(rowsBefore) && Number.isInteger(rowsAfter) ? `（行数 ${rowsBefore} → ${rowsAfter}）` : "";
+	return `${base}${change}`;
 }
 
 export function acceptDocxSuccessText(name, count = 1) {

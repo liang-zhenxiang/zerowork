@@ -15,8 +15,11 @@ import {
 	DOC_EDIT_EMPTY_DESC,
 	DOC_EDIT_STALE_TEXT,
 	acceptDocxSuccessText,
+	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
 	isXlsxProposal,
+	isXlsxRowProposal,
+	xlsxRowOpLabel,
 	xlsxCellLabel,
 	splitDocxContext,
 	acceptSuccessText,
@@ -222,6 +225,27 @@ describe("文案（同一件事同一句话）", () => {
 		expect(acceptXlsxSuccessText("表格.xlsx", "数据", "B2", 3)).toBe("已修改「表格.xlsx」的 3 处单元格");
 		expect(acceptXlsxSuccessText("", "", "")).toBe("已修改「这份表格」");
 		expect(formatProposalStats({ kind: "xlsx", cells: [{}, {}] })).toBe("2 处修改");
+	});
+
+	it("xlsx 行列操作：识别 op、操作自述、统计与接受文案", () => {
+		expect(isXlsxRowProposal({ kind: "xlsx", op: "insert-row", row: 3 })).toBe(true);
+		expect(isXlsxRowProposal({ kind: "xlsx", cells: [{}] })).toBe(false);
+		expect(isXlsxRowProposal({ kind: "docx", op: "insert-row" })).toBe(false);
+		expect(xlsxRowOpLabel("insert-row", 3)).toBe("在第 3 行前插入一行");
+		expect(xlsxRowOpLabel("delete-row", 3)).toBe("删除第 3 行");
+		expect(xlsxRowOpLabel("insert-row", 0)).toBe("");
+		expect(xlsxRowOpLabel("move-row", 3)).toBe("");
+		/* 左列统计不报单元格条数：整条建议就是一次结构操作。 */
+		expect(formatProposalStats({ kind: "xlsx", op: "insert-row", row: 3, hunkCount: 1, added: 1, removed: 1 })).toBe(
+			"1 处结构修改"
+		);
+		expect(acceptXlsxOpSuccessText("表格.xlsx", "数据", "insert-row", 3, 5, 6)).toBe(
+			"已在「表格.xlsx」的「数据」第 3 行前插入一行（行数 5 → 6）"
+		);
+		expect(acceptXlsxOpSuccessText("表格.xlsx", "数据", "delete-row", 3, 5, 4)).toBe(
+			"已删除「表格.xlsx」的「数据」第 3 行（行数 5 → 4）"
+		);
+		expect(acceptXlsxOpSuccessText("", "", "insert-row", 3)).toBe("已在「这份表格」第 3 行前插入一行");
 	});
 
 	it("docx 上下文切成前文 / 命中 / 后文；非法字段返回 undefined", () => {
