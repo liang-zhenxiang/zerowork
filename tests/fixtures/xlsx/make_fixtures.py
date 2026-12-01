@@ -167,7 +167,61 @@ def build_shared() -> None:
     write_zip(HERE / "shared-strings.xlsx", entries)
 
 
+
+
+DATA_TABLE_S1 = f"""<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="{NS}">
+<dimension ref="A1:B5"/>
+<sheetData>
+<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>季度报告</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>本季度</t></is></c><c r="B2" t="inlineStr"><is><t>营收</t></is></c></row>
+<row r="3"><c r="A3" t="inlineStr"><is><t>上季度</t></is></c><c r="B3" t="inlineStr"><is><t>营收</t></is></c></row>
+<row r="4"><c r="A4" t="inlineStr"><is><t>合计</t></is></c><c r="B4" s="1"><v>200</v></c></row>
+<row r="5"><c r="A5" t="inlineStr"><is><t>备注</t></is></c></row>
+</sheetData>
+</worksheet>
+"""
+
+DATA_TABLE_S2 = f"""<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="{NS}">
+<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>合计</t></is></c></row></sheetData>
+</worksheet>
+"""
+
+
+def build_data_table() -> None:
+    """纯数据表：插入/删除行的夹具（无公式 / 合并 / 图表等特征）。"""
+    content_types = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>
+"""
+    workbook_rels = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="{NS_REL}">
+<Relationship Id="rId1" Type="{NS_R}/worksheet" Target="worksheets/sheet1.xml"/>
+<Relationship Id="rId2" Type="{NS_R}/worksheet" Target="worksheets/sheet2.xml"/>
+<Relationship Id="rId3" Type="{NS_R}/styles" Target="styles.xml"/>
+</Relationships>
+"""
+    entries = [
+        ("[Content_Types].xml", content_types),
+        ("_rels/.rels", ROOT_RELS),
+        ("xl/workbook.xml", WORKBOOK),
+        ("xl/_rels/workbook.xml.rels", workbook_rels),
+        ("xl/styles.xml", STYLES),
+        ("xl/worksheets/sheet1.xml", DATA_TABLE_S1),
+        ("xl/worksheets/sheet2.xml", DATA_TABLE_S2),
+    ]
+    write_zip(HERE / "data-table.xlsx", entries)
+
+
 if __name__ == "__main__":
     build_inline()
     build_shared()
+    build_data_table()
     print("ok: inline-strings.xlsx / shared-strings.xlsx")
