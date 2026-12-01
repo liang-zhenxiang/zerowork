@@ -544,6 +544,14 @@ function readDocView() {
 			xlsxBefore: (card?.querySelector('[data-xlsx-block="before"] .rv-hunk-line')?.textContent ?? "").trim(),
 			xlsxAfter: (card?.querySelector('[data-xlsx-block="after"] .rv-hunk-line')?.textContent ?? "").trim(),
 			xlsxOldMissing: card?.querySelector("[data-xlsx-old-missing]") !== null,
+			xlsxEdits: card === null
+				? []
+				: [...card.querySelectorAll("[data-xlsx-edit]")].map((node) => ({
+						index: node.getAttribute("data-xlsx-edit"),
+						checked: node.querySelector("input[type=checkbox]")?.checked ?? false,
+						label: node.querySelector("input[type=checkbox]")?.getAttribute("aria-label") ?? "",
+					})),
+			xlsxDiscard: (card?.querySelector("[data-xlsx-discard]")?.textContent ?? "").trim(),
 			docxDiscard: (card?.querySelector("[data-docx-discard]")?.textContent ?? "").trim(),
 			hasCheckbox: card === null ? false : card.querySelector(".rv-hunk-head input[type=checkbox]") !== null,
 			hunkToolButtons: card === null ? 0 : card.querySelectorAll(".rv-hunk-tools button").length,
@@ -1237,6 +1245,65 @@ await h.check("xlsx 建议：显示工作表!单元格与旧值→新值，没�
 	assert.ok(noOld.xlsxAfter.includes("改后的表格值"));
 	await h.shoot("xlsx-workbench-no-old");
 	await win.evaluate((id) => globalThis.kami.rejectDocEdit(id), blind.proposal.id);
+});
+
+function seedXlsxBatch(at) {
+	const absPath = join(h.WORKSPACE_DIR, "批量表格.xlsx");
+	copyFileSync(XLSX_FIXTURE, absPath);
+	const bytes = readFileSync(absPath);
+	const proposal = buildXlsxProposal({
+		absPath,
+		baseSha256: sha256Bytes(bytes),
+		cells: [
+			{ sheet: "数据", cell: "B2", value: "批量一", type: "string", old: "本季度营收", oldReadable: true },
+			{ sheet: "数据", cell: "C2", value: "999", type: "number", old: "123.45", oldReadable: true },
+		],
+		sessionId: "sess-doc-workbench-e2e",
+		toolName: "xlsx_set_cell",
+		at
+	});
+	saveProposal(proposal, { dir: DOC_EDITS_DIR });
+	return { proposal, absPath };
+}
+
+await h.check("xlsx 批量建议：逐条勾选、未勾选提示、按钮条数", async () => {
+	const seeded = seedXlsxBatch(Date.now() + 9_000);
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === "批量表格.xlsx"),
+		"左栏列出批量 xlsx 建议"
+	);
+	await win.evaluate((name) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${name}，`)
+		);
+		row?.click();
+	}, "批量表格.xlsx");
+	const view = await waitDocView(
+		(state) => state.xlsx === true && state.cardName === "批量表格.xlsx" && state.xlsxEdits.length === 2,
+		"批量 xlsx 建议卡渲染"
+	);
+	await h.waitForSettled();
+	assert.equal(view.xlsxEdits[0].checked, true);
+	assert.equal(view.xlsxEdits[1].checked, true);
+	assert.match(view.xlsxEdits[0].label, /第 1 处：数据!B2/);
+	assert.equal(view.xlsxDiscard, "", "全选时不该出现未勾选提示");
+	const acceptAll = view.actions.find((action) => action.text.startsWith("接受修改"));
+	assert.equal(acceptAll?.text, "接受修改（2 处）");
+
+	await win.evaluate(() => {
+		document.querySelectorAll("[data-xlsx-edit] input[type=checkbox]")[1].click();
+	});
+	const one = await waitDocView(
+		(state) => state.xlsxEdits.length === 2 && state.xlsxEdits[1].checked === false,
+		"取消第二条后勾选态更新"
+	);
+	assert.match(one.xlsxDiscard, /未勾选的 1 处会在接受时一并丢弃/);
+	const acceptOne = one.actions.find((action) => action.text.startsWith("接受修改"));
+	assert.equal(acceptOne?.text, "接受修改（1 处）");
+	await h.waitForSettled();
+	await h.shoot("xlsx-batch-select");
+	await win.evaluate((id) => globalThis.kami.rejectDocEdit(id), seeded.proposal.id);
 });
 
 await h.check("docx 工具：模型调用在修订模式下生成建议、文件不变", async () => {
