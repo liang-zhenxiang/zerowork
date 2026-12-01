@@ -92,6 +92,7 @@ import {
 } from "./doc-extract.js";
 import { createDocxReplaceTool } from "./docx-replace.js";
 import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
+import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import {
 	CONFIG_EXECUTABLE_SUBDIRS,
 	canonicalizePath,
@@ -138,7 +139,7 @@ function declareReadOnlyTools(toolNames) {
  * 它的 `path` 就是目标本身，extractFacts 直接取到。它必须在只读档被拒：
  * 只读档在下面先于 MUTATING 分支拦下一切非 shell 工具（见 decideUnderMode）。
  */
-const MUTATING = /* @__PURE__ */ new Set(["write", "edit", "docx_convert", "docx_extract", "docx_replace", "xlsx_set_cell"]);
+const MUTATING = /* @__PURE__ */ new Set(["write", "edit", "docx_convert", "docx_extract", "docx_replace", "xlsx_set_cell", "xlsx_edit_rows"]);
 
 const SHELL = /* @__PURE__ */ new Set(["bash", "powershell"]);
 
@@ -2344,6 +2345,15 @@ function buildSubagentExtensions(deps, agent, cwd, getHost2, hooksRoot) {
      * 修订模式恒 false，直接走哈希守卫 + 二进制版本 + 引擎写入。
      */
     createXlsxSetCellTool({
+      cwd,
+      engineDir: join(getResourcesDir(), "xlsx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /* xlsx 插入/删除行（#541）：子代理同样直接写回。 */
+    createXlsxEditRowsTool({
       cwd,
       engineDir: join(getResourcesDir(), "xlsx-engine"),
       homeDir: homedir(),
