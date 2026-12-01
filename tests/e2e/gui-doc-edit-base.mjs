@@ -1498,8 +1498,9 @@ await h.check("xlsx v1：接受后单元格已改、其它格子与样式不变�
 			"Python 运行时未就绪：接受与保真断言需要内置运行时"
 		);
 	}
+	/* xlsx 的第二个参数是条目下标；这条建议只有一条 → [0]。 */
 	const accepted = await win.evaluate(
-		({ id }) => globalThis.kami.applyDocEdit(id, []),
+		({ id }) => globalThis.kami.applyDocEdit(id, [0]),
 		{ id: xlsxToolProposal.id }
 	);
 	assert.equal(accepted?.proposalDeleted, true, `接受结果不对：${JSON.stringify(accepted)}`);

@@ -79,9 +79,19 @@ function makeTool(ctx, overrides = {}) {
 			calls.inspect.push(req);
 			return { sheet: req.sheet, cell: req.cell, kind: "string", old: "旧值", merged: null };
 		},
-		setCell: async (req) => {
+		setCells: async (req) => {
 			calls.setCell.push(req);
-			return { sheet: req.sheet, cell: req.cell, kind: req.type, old: "旧值", value: req.value, entries: 7 };
+			return {
+				count: req.cells.length,
+				entries: 7,
+				cells: req.cells.map((cell) => ({
+					sheet: cell.sheet,
+					cell: cell.cell,
+					kind: cell.type,
+					old: "旧值",
+					value: cell.value,
+				})),
+			};
 		},
 		...overrides,
 	};
@@ -161,10 +171,15 @@ describe("修订模式：只生成建议", () => {
 		});
 		const receipt = await run(tool, { path: absPath, sheet: "数据", cell: "b2", value: "改后的值" });
 		expect(receipt.type).toBe("xlsx_set_cell_suggestion");
-		expect(receipt.sheet).toBe("数据");
-		expect(receipt.cell).toBe("B2");
-		expect(receipt.old).toBe("旧值");
-		expect(receipt.oldReadable).toBe(true);
+		expect(receipt.cells).toHaveLength(1);
+		expect(receipt.cells[0]).toMatchObject({
+			sheet: "数据",
+			cell: "B2",
+			old: "旧值",
+			oldReadable: true,
+			value: "改后的值",
+			type: "string",
+		});
 		expect(calls.inspect).toHaveLength(1);
 		expect(calls.inspect[0]).toMatchObject({ sheet: "数据", cell: "B2", inputPath: absPath });
 		expect(bytesOf(absPath)).toEqual(before);
@@ -183,8 +198,8 @@ describe("修订模式：只生成建议", () => {
 			getPythonStatus: () => ({ ready: false, python: "" }),
 		});
 		const receipt = await run(tool, { path: absPath, sheet: "数据", cell: "B2", value: "x" });
-		expect(receipt.oldReadable).toBe(false);
-		expect(receipt.old).toBe("");
+		expect(receipt.cells[0].oldReadable).toBe(false);
+		expect(receipt.cells[0].old).toBe("");
 		expect(calls.inspect).toHaveLength(0);
 		expect(readProposal(receipt.id, { dir: ctx.store }).oldReadable).toBe(false);
 	});
@@ -201,7 +216,7 @@ describe("修订模式：只生成建议", () => {
 		});
 		const receipt = await run(tool, { path: absPath, sheet: "数据", cell: "B2", value: "x" });
 		expect(receipt.type).toBe("xlsx_set_cell_suggestion");
-		expect(receipt.oldReadable).toBe(false);
+		expect(receipt.cells[0].oldReadable).toBe(false);
 	});
 });
 
@@ -221,16 +236,22 @@ describe("直接写回：三道闸", () => {
 				calls.record.push({ input, opts });
 				return { recorded: true, skipped: false, id: "v1", count: 1 };
 			},
-			setCell: async (req) => {
+			setCells: async (req) => {
 				order.push("setCell");
 				calls.setCell.push(req);
-				return { sheet: req.sheet, cell: req.cell, kind: req.type, old: "旧值", value: req.value, entries: 7 };
+				return {
+					count: req.cells.length,
+					entries: 7,
+					cells: req.cells.map((cell) => ({ sheet: cell.sheet, cell: cell.cell, kind: cell.type, old: "旧值", value: cell.value })),
+				};
 			},
 		});
 		const receipt = await run(tool, { path: absPath, sheet: "数据", cell: "B2", value: "新值" });
 		expect(order).toEqual(["ensure", "version", "setCell"]);
-		expect(receipt).toMatchObject({ type: "xlsx_set_cell_result", sheet: "数据", cell: "B2", old: "旧值", value: "新值" });
-		expect(calls.setCell[0]).toMatchObject({ inputPath: absPath, outputPath: absPath, sheet: "数据", cell: "B2", value: "新值", type: "string" });
+		expect(receipt.type).toBe("xlsx_set_cell_result");
+		expect(receipt.cells[0]).toMatchObject({ sheet: "数据", cell: "B2", old: "旧值", value: "新值" });
+		expect(calls.setCell[0]).toMatchObject({ inputPath: absPath, outputPath: absPath });
+		expect(calls.setCell[0].cells[0]).toMatchObject({ sheet: "数据", cell: "B2", value: "新值", type: "string" });
 		// 版本拿到的是改前字节
 		expect(Buffer.compare(calls.record[0].input.bytes, before)).toBe(0);
 
@@ -272,7 +293,7 @@ describe("直接写回：三道闸", () => {
 		const ctx = setup();
 		const absPath = seedXlsx(ctx);
 		const { tool } = makeTool(ctx, {
-			setCell: async () => {
+			setCells: async () => {
 				const error = new Error("D2 是公式单元格");
 				error.code = "formula-cell";
 				throw error;
@@ -322,10 +343,15 @@ describe("接受建议（applyXlsxProposal）", () => {
 		const result = await applyXlsxProposal(
 			proposal.id,
 			acceptOptions(ctx, {
-				setCell: async (req) => ({ sheet: req.sheet, cell: req.cell, kind: req.type, old: "旧值", value: req.value, entries: 7 }),
+				setCells: async (req) => ({
+					count: req.cells.length,
+					entries: 7,
+					cells: req.cells.map((cell) => ({ sheet: cell.sheet, cell: cell.cell, kind: cell.type, old: "旧值", value: cell.value })),
+				}),
 			}),
 		);
-		expect(result).toMatchObject({ path: absPath, sheet: "数据", cell: "B2", proposalDeleted: true });
+		expect(result).toMatchObject({ path: absPath, proposalDeleted: true });
+		expect(result.cells[0]).toMatchObject({ sheet: "数据", cell: "B2" });
 		expect(readProposal(proposal.id, { dir: ctx.store })).toBeUndefined();
 
 		const key = versionKeyOf(absPath);
@@ -350,7 +376,7 @@ describe("接受建议（applyXlsxProposal）", () => {
 		writeFileSync(absPath, Buffer.concat([bytes, Buffer.from([0])]));
 		let called = 0;
 		await expect(
-			applyXlsxProposal(proposal.id, acceptOptions(ctx, { setCell: async () => void (called += 1) })),
+			applyXlsxProposal(proposal.id, acceptOptions(ctx, { setCells: async () => void (called += 1) })),
 		).rejects.toThrow(/原文已变化/);
 		expect(called).toBe(0);
 		expect(readProposal(proposal.id, { dir: ctx.store })).not.toBeUndefined();
@@ -360,5 +386,139 @@ describe("接受建议（applyXlsxProposal）", () => {
 describe("权限门与注册", () => {
 	it("MUTATING 集合包含 xlsx_set_cell", () => {
 		expect(MUTATING.has("xlsx_set_cell")).toBe(true);
+	});
+});
+
+describe("批量单元格（#531）", () => {
+	it("cells 多条 → 一条建议带全部条目，逐条读取旧值", async () => {
+		const ctx = setup();
+		const absPath = seedXlsx(ctx);
+		const { tool, calls } = makeTool(ctx, {
+			getDocEditMode: () => true,
+			getPythonStatus: () => ({ ready: true, python: "/venv/python" }),
+		});
+		const receipt = await run(tool, {
+			path: absPath,
+			cells: [
+				{ sheet: "数据", cell: "B2", value: "a" },
+				{ sheet: "数据", cell: "C2", value: "1.5", type: "number" },
+			],
+		});
+		expect(receipt.cells).toHaveLength(2);
+		expect(calls.inspect.map((req) => req.cell)).toEqual(["B2", "C2"]);
+		const proposal = readProposal(receipt.id, { dir: ctx.store });
+		expect(proposal.cells[1]).toMatchObject({ cell: "C2", type: "number", value: "1.5" });
+	});
+
+	it("cells 超过 5 条：不调用 inspect，逐条标记旧值不可读", async () => {
+		const ctx = setup();
+		const absPath = seedXlsx(ctx);
+		const { tool, calls } = makeTool(ctx, {
+			getDocEditMode: () => true,
+			getPythonStatus: () => ({ ready: true, python: "/venv/python" }),
+		});
+		const cells = Array.from({ length: 6 }, (_, index) => ({
+			sheet: "数据",
+			cell: `A${index + 1}`,
+			value: "x",
+		}));
+		const receipt = await run(tool, { path: absPath, cells });
+		expect(calls.inspect).toHaveLength(0);
+		expect(receipt.cells.every((cell) => cell.oldReadable === false)).toBe(true);
+	});
+
+	it("cells 与单条参数互斥；空数组 / 超 100 拒绝", async () => {
+		const ctx = setup();
+		const absPath = seedXlsx(ctx);
+		const { tool } = makeTool(ctx);
+		await expect(
+			run(tool, { path: absPath, sheet: "数据", cell: "B2", value: "x", cells: [{ sheet: "数据", cell: "B2", value: "x" }] }),
+		).rejects.toThrow(/不能同时/);
+		await expect(run(tool, { path: absPath, cells: [] })).rejects.toThrow(/非空数组/);
+		await expect(
+			run(tool, {
+				path: absPath,
+				cells: Array.from({ length: 101 }, () => ({ sheet: "数据", cell: "B2", value: "x" })),
+			}),
+		).rejects.toThrow(/最多 100/);
+	});
+
+	it("批量直接写回：一次版本、一条审计、回执带全部条目", async () => {
+		const ctx = setup();
+		const absPath = seedXlsx(ctx);
+		const { tool, calls } = makeTool(ctx);
+		const receipt = await run(tool, {
+			path: absPath,
+			cells: [
+				{ sheet: "数据", cell: "B2", value: "a" },
+				{ sheet: "数据", cell: "C2", value: "2", type: "number" },
+			],
+		});
+		expect(receipt.type).toBe("xlsx_set_cell_result");
+		expect(receipt.cells).toHaveLength(2);
+		expect(calls.record).toHaveLength(1);
+		expect(calls.setCell[0].cells).toHaveLength(2);
+		const audit = readAudit(ctx.audit);
+		expect(audit).toHaveLength(1);
+		expect(audit[0].detail).toContain("数据!B2");
+	});
+
+	it("接受只写勾选项；空选择拒绝", async () => {
+		const ctx = setup();
+		const absPath = seedXlsx(ctx);
+		const bytes = bytesOf(absPath);
+		const proposal = buildXlsxProposal({
+			absPath,
+			baseSha256: sha256Bytes(bytes),
+			cells: [
+				{ sheet: "数据", cell: "B2", value: "a" },
+				{ sheet: "数据", cell: "C2", value: "2", type: "number" },
+			],
+			sessionId: "sess-batch",
+			toolName: XLSX_SET_CELL_TOOL_NAME,
+			at: 1_700_000_000_000,
+		});
+		saveProposal(proposal, { dir: ctx.store });
+
+		let written;
+		const result = await applyXlsxProposal(proposal.id, {
+			python: "/venv/python",
+			engineDir: join(ROOT, "resources", "xlsx-engine"),
+			dir: ctx.store,
+			versionsDir: ctx.versions,
+			auditDir: ctx.audit,
+			selectedIndices: [1],
+			setCells: async (req) => {
+				written = req.cells;
+				return {
+					count: req.cells.length,
+					entries: 7,
+					cells: req.cells.map((cell) => ({ sheet: cell.sheet, cell: cell.cell, kind: cell.type, old: "旧值", value: cell.value })),
+				};
+			},
+		});
+		expect(written).toHaveLength(1);
+		expect(written[0].cell).toBe("C2");
+		expect(result.cells).toHaveLength(1);
+
+		const second = buildXlsxProposal({
+			absPath,
+			baseSha256: sha256Bytes(readFileSync(absPath)),
+			cells: [{ sheet: "数据", cell: "B2", value: "a" }],
+			sessionId: "sess-batch",
+			toolName: XLSX_SET_CELL_TOOL_NAME,
+			at: 1_700_000_000_001,
+		});
+		saveProposal(second, { dir: ctx.store });
+		await expect(
+			applyXlsxProposal(second.id, {
+				python: "/venv/python",
+				engineDir: join(ROOT, "resources", "xlsx-engine"),
+				dir: ctx.store,
+				versionsDir: ctx.versions,
+				auditDir: ctx.audit,
+				selectedIndices: [],
+			}),
+		).rejects.toThrow(/没有选中/);
 	});
 });

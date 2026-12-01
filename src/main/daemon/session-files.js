@@ -6201,7 +6201,7 @@ const handlers = {
           `xlsx 写入环境未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}\n请到「设置 → 内置运行时」安装后再试。目标文件没有被修改。`,
         );
       }
-      return applyXlsxProposal(id, { python: env.python, engineDir: xlsxEngineDir });
+      return applyXlsxProposal(id, { python: env.python, engineDir: xlsxEngineDir, selectedIndices: hunkIds });
     }
     if (proposal?.kind !== "docx") {
       // 找不到 / 记录损坏时交给 applyProposal 报它那句可读错误（不在这里另说一遍）。

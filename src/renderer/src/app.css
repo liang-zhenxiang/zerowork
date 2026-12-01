@@ -14282,6 +14282,11 @@ button.agent-row {
 
 /* 命中位置（#500）：徽标说「在哪一段」，上下文行说「前后是什么」。
  * 旧文字用现有 diff-del 底色，不新增颜色档。 */
+/* 批量 xlsx：每条一个块，块之间留一点呼吸。 */
+.rv-xlsx-edit + .rv-xlsx-edit {
+	margin-top: var(--space-3);
+}
+
 .rv-docx-where {
 	display: flex;
 	flex-wrap: wrap;
