@@ -63,6 +63,7 @@ function startWriteServer() {
 					text.includes("docx 跨 run") ||
 					text.includes("xlsx 修改") ||
 					text.includes("xlsx 公式") ||
+					text.includes("xlsx 批量") ||
 					text.includes("正常写入")
 				) {
 					intentIndex = index;
@@ -80,6 +81,8 @@ function startWriteServer() {
 			 *   · 「docx 替换」→ 能成功的唯一命中，用来验证建议生成与接受后的保真；
 			 *   · 「docx 跨 run」→ 夹具里被 Word 拆开的那段文字，应当被引擎拒绝。
 			 */
+			const wantsXlsxBatchFormula = userText.includes("xlsx 批量公式");
+			const wantsXlsxBatch = !wantsXlsxBatchFormula && userText.includes("xlsx 批量修改");
 			const wantsXlsxSet = userText.includes("xlsx 修改");
 			const wantsXlsxFormula = userText.includes("xlsx 公式");
 			const wantsDocxReplace = userText.includes("docx 替换");
@@ -87,7 +90,7 @@ function startWriteServer() {
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
 			if (
 				!afterLastUser.some((message) => message.role === "tool") &&
-				(wantsXlsxSet || wantsXlsxFormula)
+				(wantsXlsxSet || wantsXlsxFormula || wantsXlsxBatch || wantsXlsxBatchFormula)
 			) {
 				send({
 					tool_calls: [
@@ -98,9 +101,25 @@ function startWriteServer() {
 							function: {
 								name: "xlsx_set_cell",
 								arguments: JSON.stringify(
-									wantsXlsxFormula
-										? { path: "表格公式.xlsx", sheet: "数据", cell: "D2", value: "x" }
-										: { path: "季度表格工具链.xlsx", sheet: "数据", cell: "B2", value: "工具链改后的值" },
+									wantsXlsxBatchFormula
+										? {
+												path: "批量公式.xlsx",
+												cells: [
+													{ sheet: "数据", cell: "B2", value: "x" },
+													{ sheet: "数据", cell: "D2", value: "y" },
+												],
+											}
+										: wantsXlsxBatch
+											? {
+													path: "批量工具链.xlsx",
+													cells: [
+														{ sheet: "数据", cell: "B2", value: "批量工具链一" },
+														{ sheet: "数据", cell: "C2", value: "777", type: "number" },
+													],
+												}
+											: wantsXlsxFormula
+												? { path: "表格公式.xlsx", sheet: "数据", cell: "D2", value: "x" }
+												: { path: "季度表格工具链.xlsx", sheet: "数据", cell: "B2", value: "工具链改后的值" },
 								),
 							},
 						},
@@ -1621,6 +1640,129 @@ await h.check("xlsx v1：直接写回遇到公式单元格 → 拒绝、原文�
 	assert.match(toolText, /formula-cell|公式单元格/, `工具结果里没有公式拒绝：${toolText.slice(0, 400)}`);
 	assert.match(toolText, /先在 Excel 里处理/, "拒绝没有给出「先在 Excel 里处理」的指引");
 	assert.deepEqual(readFileSync(target), before, "公式拒绝时不该改动文件");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+let xlsxBatchProposal;
+let xlsxBatchTarget;
+let xlsxBatchBefore;
+
+await h.check("xlsx 批量：模型调用多条生成建议，勾选态可调（文件不变）", async () => {
+	const cwd = await sessionCwd();
+	const target = join(cwd, "批量工具链.xlsx");
+	copyFileSync(XLSX_FIXTURE, target);
+	const before = readFileSync(target);
+	writeFileSync(`${target}.orig`, before);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "xlsx 批量修改 B2 与 C2");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "xlsx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "批量 xlsx 建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), before, "建议阶段不该写盘");
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.cells.length, 2);
+	assert.equal(detail.cells[0].cell, "B2");
+	assert.equal(detail.cells[1].cell, "C2");
+	assert.equal(detail.cells[1].type, "number");
+
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === "批量工具链.xlsx"),
+		"左栏列出批量建议"
+	);
+	await win.evaluate((name) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${name}，`)
+		);
+		row?.click();
+	}, "批量工具链.xlsx");
+	const view = await waitDocView(
+		(state) => state.xlsx === true && state.cardName === "批量工具链.xlsx" && state.xlsxEdits.length === 2,
+		"批量建议卡渲染"
+	);
+	assert.equal(view.actions.find((action) => action.text.startsWith("接受修改"))?.text, "接受修改（2 处）");
+	await win.evaluate(() => {
+		document.querySelectorAll("[data-xlsx-edit] input[type=checkbox]")[1].click();
+	});
+	const one = await waitDocView(
+		(state) => state.xlsxEdits.length === 2 && state.xlsxEdits[1].checked === false,
+		"取消第二条后勾选态更新"
+	);
+	assert.equal(one.actions.find((action) => action.text.startsWith("接受修改"))?.text, "接受修改（1 处）");
+	assert.match(one.xlsxDiscard, /未勾选的 1 处/);
+	await h.waitForSettled();
+	await h.shoot("xlsx-batch-tool-proposal");
+
+	xlsxBatchProposal = proposal;
+	xlsxBatchTarget = target;
+	xlsxBatchBefore = before;
+});
+
+await h.check("xlsx 批量：只勾一条接受 → 只有那一处变化、版本可还原", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(
+			"xlsx 批量：只勾一条接受 → 只有那一处变化、版本可还原",
+			"Python 运行时未就绪：接受与保真断言需要内置运行时"
+		);
+	}
+	const accepted = await win.evaluate(
+		({ id }) => globalThis.kami.applyDocEdit(id, [0]),
+		{ id: xlsxBatchProposal.id }
+	);
+	assert.equal(accepted?.proposalDeleted, true, `接受结果不对：${JSON.stringify(accepted)}`);
+
+	const after = await inspectXlsx(py, xlsxBatchTarget);
+	const before = await inspectXlsx(py, `${xlsxBatchTarget}.orig`);
+	const cellOf = (report, ref) => report.sheets["数据"].cells.find((cell) => cell.ref === ref);
+	assert.equal(cellOf(after, "B2").value, "批量工具链一", "勾选的 B2 没写回");
+	assert.equal(cellOf(after, "C2").value, "123.45", "未勾选的 C2 不该被改");
+	assert.equal(cellOf(after, "C2").style, "2", "C2 的数字样式丢了");
+	const changed = after.entries
+		.filter((entry, index) => entry.sha256 !== before.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changed, ["xl/worksheets/sheet1.xml"], `不该改动的条目：${changed.join(", ")}`);
+
+	const history = await win.evaluate(() => globalThis.kami.listFileHistory());
+	const file = history.files.find((entry) => entry.path === xlsxBatchTarget);
+	assert.ok(file, "文件历史里没有接受之前留下的版本");
+	const versionDetail = await win.evaluate(({ key }) => globalThis.kami.readFileHistory({ key }), { key: file.key });
+	const oldest = (versionDetail.versions ?? [])[0];
+	const restored = await win.evaluate(
+		({ key, id }) => globalThis.kami.restoreFileHistory({ key, id }),
+		{ key: file.key, id: oldest.id }
+	);
+	assert.equal(restored?.ok, true, `还原失败：${JSON.stringify(restored)}`);
+	assert.deepEqual(readFileSync(xlsxBatchTarget), xlsxBatchBefore, "还原后字节不等于接受前");
+});
+
+await h.check("xlsx 批量：第 2 条公式 → 整次不写、错误指明第 2 条", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("xlsx 批量：第 2 条公式 → 整次不写、错误指明第 2 条", "Python 运行时未就绪：引擎拒绝需要内置运行时");
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const cwd = await sessionCwd();
+	const target = join(cwd, "批量公式.xlsx");
+	copyFileSync(XLSX_FIXTURE, target);
+	const before = readFileSync(target);
+	const base = mock.requests.length;
+
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "xlsx 批量公式：改 B2 与 D2");
+	const second = await waitUntil(
+		() => (mock.requests.length >= base + 2 ? mock.requests[base + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带批量工具结果的第 2 轮" }
+	);
+	const toolMessages = (second.body?.messages ?? []).filter((message) => message.role === "tool");
+	const toolText = JSON.stringify(toolMessages.at(-1));
+	assert.match(toolText, /formula-cell|公式单元格/, `工具结果里没有公式拒绝：${toolText.slice(0, 400)}`);
+	assert.match(toolText, /第 2 条/, "拒绝没有指明第几条");
+	assert.deepEqual(readFileSync(target), before, "整次不该写盘");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 
