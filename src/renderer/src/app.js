@@ -77215,7 +77215,7 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "fh-confirm-text", children: rejectError }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: rejecting, onClick: reject, children: "重试" })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note fh-card-note-tail", children: isDocx ? "接受会把这一处文字替换进目标文件，并在写回前先把当前文件存成一条版本，之后可以在文件历史里还原到替换前。拒绝整条只丢弃建议、不改文件。" : "接受只写回勾选的段落；未勾选的段落按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note fh-card-note-tail", children: isXlsxRow ? "接受会把这一处结构操作写回目标文件，后续行号与单元格引用会一起平移；写回前会先把当前文件存成一条版本，之后可以在文件历史里还原到操作前。拒绝整条只丢弃建议、不改文件。" : isXlsx ? "接受只写回勾选的单元格；未勾选的按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" : isDocx ? "接受会把这一处文字替换进目标文件，并在写回前先把当前文件存成一条版本，之后可以在文件历史里还原到替换前。拒绝整条只丢弃建议、不改文件。" : "接受只写回勾选的段落；未勾选的段落按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" })
     ]
   });
 }
