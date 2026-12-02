@@ -1002,7 +1002,7 @@ PAT 推送的会。所以换成 `BETA_TAG_TOKEN` 后，每个 beta tag 都会触
 ### CI 突然全红
 
 1. 先看是不是 `CI 总览` 汇总失败但各子任务通过 —— 那是汇总逻辑的问题
-2. 看具体哪个 job 红，以及在哪个平台红
+2. 看具体哪个 job 红，以及在哪个平台红（结果是 `cancelled` 时先看下一节）
 3. **本地是绿的而 CI 是红的**时，按分歧源逐项排查，不要先猜版本：
    - **工具版本**。actionlint 与 yamllint 的版本固定在 `ci.yml` 的 `env` 里；
      本地可能更新。`node scripts/lint.mjs` 在版本不一致时会**单独提示**
@@ -1010,6 +1010,33 @@ PAT 推送的会。所以换成 `BETA_TAG_TOKEN` 后，每个 beta tag 都会触
    - **依赖安装**。CI 用 `npm ci`（严格按锁文件）；本地若是 `npm install`，
      可能会顺带升级某些包
 4. 如果所有 PR 都红，可能是 GitHub 改了运行器镜像，检查运行日志里的环境信息
+
+### CI 任务被取消：先分清 runner 未分配与真实回归
+
+**症状**：`CI 总览` 红，`端到端 GUI 测试` 的结果是 `cancelled`（不是 `failure`）。
+
+先看这个 job 有没有分到 runner：
+
+```bash
+gh pr checks <PR> --json name,state,bucket
+gh api repos/liang-zhenxiang/zerowork/actions/jobs/<job-id> \
+  --jq '{runner_name, started_at, completed_at, conclusion}'
+gh api repos/liang-zhenxiang/zerowork/actions/jobs/<job-id>/logs | tail -5
+```
+
+**判据（三条同时成立 = runner 未分配，不是代码问题）**：
+
+- `runner_name` 为空；
+- `started_at` 到 `completed_at` 约 **15 分钟整**（平台在等 runner）；
+- 日志接口返回 `BlobNotFound`（job 没跑起来，没有日志可传）。
+
+处置：`gh run rerun <run-id> --failed`，换一个 runner 重试。本地 `npm run test:gui`
+通过、且同提交的其他 job 都绿时，更可以确信不是回归。**不要用管理员合并绕过
+`CI 总览`** —— 那会把一次基础设施事件变成一次未经门禁的合并。
+
+**什么情况下重试无效**：`runner_name` 非空、日志里能看到具体断言 / 命令输出，
+或 `unit-tests` / `build` 也红 —— 那是真实回归，先在本地复现再修。
+2026-12-02 的归档 PR #548 连续三次撞上 runner 未分配，可作为对照样本。
 
 ### 工作流执行失败但本地怎么都复现不了
 
