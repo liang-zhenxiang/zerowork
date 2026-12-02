@@ -76032,7 +76032,7 @@ function templateCountForLibrary() {
 const SESSION_SEARCH_DEBOUNCE_MS = 250;
 const SESSION_SEARCH_EXAMPLES = ["会议纪要", "报价单", "上周的部署"];
 
-function SearchView({ onClose, onOpenHit }) {
+function SearchView({ onClose, onOpenHit, onArchiveSession, workspaceCwd }) {
   const [query, setQuery] = reactExports.useState("");
   const [result, setResult] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
@@ -76132,6 +76132,43 @@ function SearchView({ onClose, onOpenHit }) {
       return visibleIds.has(session.sessionId);
     });
   }, [result, rows, timeRange]);
+  /* #556 第三十八轮 F3：批量导出合并 Markdown（sessionPlainText 链路在
+     行菜单已有——这里走同一 IPC 逐条取文拼接）。 */
+  /* #556 第三十八轮：批量选择 / 排序 / 空间范围 / 分页。 */
+  const [selectedIds, setSelectedIds] = reactExports.useState(() => new Set());
+  const [sortMode, setSortMode] = reactExports.useState("relevance");
+  const [scope, setScope] = reactExports.useState("all");
+  const [visibleCount, setVisibleCount] = reactExports.useState(50);
+  const toggleSelect = reactExports.useCallback((sessionId) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(sessionId)) next.delete(sessionId);
+      else next.add(sessionId);
+      return next;
+    });
+  }, []);
+  const bulkExport = reactExports.useCallback(async () => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const parts = [`# 批量导出（${ids.length} 个会话）`, ""];
+    for (const id of ids) {
+      try {
+        const text2 = await window.kami.sessionPlainText(id);
+        const title = result?.sessions.find((s) => s.sessionId === id)?.title ?? id;
+        parts.push(`## ${title}`, "", text2, "");
+      } catch {
+        parts.push(`## ${id}`, "", "（读取失败）", "");
+      }
+    }
+    const blob = new Blob([parts.join("\n")], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "zerowork-bulk-export.md";
+    a.click();
+    URL.revokeObjectURL(url);
+    window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: `已导出 ${ids.length} 个会话为 Markdown` }] }));
+  }, [selectedIds, result]);
   /* #493 第三十五轮 F6：拼音首字母提示。全文无命中时，用零依赖字表对
      会话标题做首字母匹配——命中则提示「试试搜会话名」（不假装修改结果）。 */
   /* #493 第三十五轮 F6：拼音匹配的数据源是**全部会话列表**（搜索无命中时
@@ -76184,6 +76221,26 @@ function SearchView({ onClose, onOpenHit }) {
     });
     window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: `已复制 ${rows.length} 条命中为 Markdown` }] }));
   }, [rows, result, trimmed]);
+  /* F4：排序切换（相关度=现有顺序；时间=modifiedAt 降序）。 */
+  const sortedRows = reactExports.useMemo(() => {
+    if (sortMode === "relevance") return rows;
+    const modified = new Map((result?.sessions ?? []).map((s) => [s.sessionId, s.modifiedAt ?? 0]));
+    return [...rows].sort((a, b) => (modified.get(b.sessionId) ?? 0) - (modified.get(a.sessionId) ?? 0));
+  }, [rows, sortMode, result]);
+  /* F8：空间范围（全部/当前空间——按 session.cwd 过滤）。 */
+  const scopeRows = reactExports.useMemo(() => {
+    if (scope === "all" || workspaceCwd === void 0) return sortedRows;
+    const inScope = new Set((result?.sessions ?? []).filter((s) => s.cwd === workspaceCwd).map((s) => s.sessionId));
+    return sortedRows.filter((row) => inScope.has(row.sessionId));
+  }, [sortedRows, scope, result, workspaceCwd]);
+  /* #556 第三十八轮 F8：空间范围也作用在会话分组列表上（cwd 过滤）。 */
+  const scopedSessions = reactExports.useMemo(() => {
+    if (scope === "all" || workspaceCwd === void 0) return filteredSessions;
+    return filteredSessions.filter((session) => session.cwd === workspaceCwd);
+  }, [filteredSessions, scope, workspaceCwd]);
+  /* F9：分页截断。 */
+  const visibleRows = reactExports.useMemo(() => scopeRows.slice(0, visibleCount), [scopeRows, visibleCount]);
+  /* F2/F3：批量操作回调由 App 传入（archiveTask / sessionPlainText 链路）。 */
   const activeKey = rows[activeIndex]?.key;
   reactExports.useEffect(() => {
     if (activeKey === void 0) return;
@@ -76274,9 +76331,34 @@ function SearchView({ onClose, onOpenHit }) {
           "检索中"
         ] })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "ss-results", ref: listRef, children: filteredSessions.map((session) => /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { className: "ss-session", children: [
+      /* #556 第三十八轮 F2/F3：批量操作条（选中 > 0 时出现）。 */
+      selectedIds.size > 0 && jsxRuntimeExports.jsxs("div", { className: "ss-bulk-bar", children: [
+        jsxRuntimeExports.jsxs("span", { className: "ss-bulk-count", children: [
+          "已选 ",
+          selectedIds.size,
+          " 个会话"
+        ] }),
+        jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+          for (const id of selectedIds) {
+            const session = (result?.sessions ?? []).find((s) => s.sessionId === id);
+            if (session?.path !== void 0) onArchiveSession(session.path);
+          }
+          setSelectedIds(new Set());
+        }, children: "批量归档" }),
+        jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => void bulkExport(), children: "批量导出" }),
+        jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setSelectedIds(new Set()), children: "取消选择" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "ss-results", ref: listRef, children: scopedSessions.map((session) => /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { className: "ss-session", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "ss-session-head", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "ss-session-title", title: session.title, children: session.title }),
+          /* #556 第三十八轮 F1：批量选择 checkbox。 */
+          jsxRuntimeExports.jsx("input", {
+            type: "checkbox",
+            className: "ss-select-box",
+            "aria-label": `选择会话：${session.title}`,
+            checked: selectedIds.has(session.sessionId),
+            onChange: () => toggleSelect(session.sessionId)
+          }),
+          jsxRuntimeExports.jsx("span", { className: "ss-session-title", title: session.title, children: session.title }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "ss-session-meta", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: formatRelativeTime(session.modifiedAt, now) }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "ss-session-count", children: [
@@ -76354,7 +76436,29 @@ function SearchView({ onClose, onOpenHit }) {
           " 个会话"
         ] }),
         /* #452 第二十八轮 F1/F2/F10：筛选 chips（角色 / 时间 / 归档）。 */
-        trimmed !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "ss-filters", children: [
+                  /* #556 第三十八轮 F8/F4：范围与排序。 */
+          jsxRuntimeExports.jsxs("div", { className: "ss-scope-row", children: [
+            jsxRuntimeExports.jsxs("div", { className: "audit-time-chips", role: "group", "aria-label": "检索范围", children: [
+              jsxRuntimeExports.jsx("button", { type: "button", className: scope === "all" ? "audit-chip is-active" : "audit-chip", onClick: () => setScope("all"), children: "全部空间" }),
+              jsxRuntimeExports.jsx("button", { type: "button", className: scope === "current" ? "audit-chip is-active" : "audit-chip", onClick: () => setScope("current"), children: "当前空间" })
+            ] }),
+            jsxRuntimeExports.jsx("span", { className: "bar-spacer" }),
+            jsxRuntimeExports.jsxs("div", { className: "audit-time-chips", role: "group", "aria-label": "结果排序", children: [
+              jsxRuntimeExports.jsx("button", { type: "button", className: sortMode === "relevance" ? "audit-chip is-active" : "audit-chip", onClick: () => setSortMode("relevance"), children: "按相关度" }),
+              jsxRuntimeExports.jsx("button", { type: "button", className: sortMode === "time" ? "audit-chip is-active" : "audit-chip", onClick: () => setSortMode("time"), children: "按时间" })
+            ] })
+          ] }),
+      /* #556 第三十八轮 F9：结果分页（加载更多）。 */
+      visibleRows.length < scopeRows.length && jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn ss-load-more", onClick: () => setVisibleCount((count) => count + 50), children: `加载更多（已显示 ${visibleRows.length} / ${scopeRows.length}）` }),
+      /* #556 第三十八轮 F7：空查询建议（最近 5 个会话）。 */
+      trimmed === "" && allSessionsForPinyin.length > 0 && jsxRuntimeExports.jsxs("div", { className: "ss-idle-suggest", children: [
+        jsxRuntimeExports.jsx("div", { className: "help-group-title", children: "最近会话" }),
+        allSessionsForPinyin.slice(0, 5).map((s) => jsxRuntimeExports.jsx("div", { className: "ss-idle-row", children: jsxRuntimeExports.jsxs("span", { className: "ss-idle-title", children: [
+          s.title || "未命名会话",
+          jsxRuntimeExports.jsx("span", { className: "ss-idle-time", children: formatRelativeTime(s.modifiedAt, Date.now()) })
+        ] }) }, s.title))
+      ] }),
+      trimmed !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "ss-filters", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "ss-filter-group", role: "group", "aria-label": "角色筛选", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: roleFilter === "all" ? "ss-chip is-active" : "ss-chip", onClick: () => setRoleFilter("all"), children: "全部" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: roleFilter === "user" ? "ss-chip is-active" : "ss-chip", onClick: () => setRoleFilter("user"), children: "我发的" }),
@@ -82095,7 +82199,9 @@ function App() {
       SearchView,
       {
         onClose: () => setView(returnView),
-        onOpenHit: openSearchHit
+        onOpenHit: openSearchHit,
+        onArchiveSession: (path2) => archiveTask(path2),
+        workspaceCwd: currentCwd
       }
     ),
     view === "file-history" && /* @__PURE__ */ jsxRuntimeExports.jsx(

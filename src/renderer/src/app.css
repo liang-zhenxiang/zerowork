@@ -21860,3 +21860,56 @@ html[data-sidebar-density='compact'] .space-group-header {
 	min-width: 36px;
 	text-align: right;
 }
+
+/* ── §65 第三十八轮十连（#556 会话检索深度与批量操作） ───────────── */
+/* F8/F4 范围与排序行 */
+.ss-scope-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin-top: var(--space-2);
+	flex-wrap: wrap;
+}
+/* F2/F3 批量操作条 */
+.ss-bulk-bar {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin: var(--space-3) 0;
+	padding: var(--space-2) var(--space-3);
+	background: var(--bg);
+	border: 1px solid var(--accent);
+	border-radius: var(--radius-sm);
+}
+.ss-bulk-count {
+	color: var(--accent);
+	font-size: var(--text-sm);
+	font-weight: 600;
+}
+/* F1 checkbox */
+.ss-select-box {
+	accent-color: var(--accent);
+	flex: none;
+}
+/* F9 加载更多 */
+.ss-load-more {
+	margin: var(--space-3) 0;
+}
+/* F7 空查询建议 */
+.ss-idle-suggest {
+	margin-top: var(--space-4);
+}
+.ss-idle-row {
+	padding: var(--space-2) var(--space-1);
+	border-bottom: 1px solid var(--border);
+}
+.ss-idle-title {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--space-3);
+	font-size: var(--text-sm);
+	color: var(--text);
+}
+.ss-idle-time {
+	color: var(--text-faint);
+}
