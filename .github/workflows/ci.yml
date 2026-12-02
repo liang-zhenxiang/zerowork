@@ -500,6 +500,16 @@ jobs:
           if (failures.length > 0) {
             console.error('\n以下检查未通过：');
             for (const failure of failures) console.error(`  ✗ ${failure}`);
+            /*
+             * 取消 ≠ 测试失败：macOS hosted runner 未分配时，GUI job 会在约 15 分钟
+             * 被平台取消，且没有日志可传。判据与重试方式见维护指南「CI 突然全红」。
+             */
+            if (needs['gui-tests']?.result === 'cancelled') {
+              console.error('');
+              console.error('提示：端到端 GUI 测试被取消。若该 job 的 runner_name 为空、耗时约 15 分钟，');
+              console.error('      通常是 macOS runner 未分配，不是测试失败；用 gh run rerun <run-id> --failed 重试。');
+              console.error('      判据见 docs/MAINTAINER_GUIDE.md「CI 突然全红」。不要绕过 CI 总览合并。');
+            }
             process.exit(1);
           }
 
