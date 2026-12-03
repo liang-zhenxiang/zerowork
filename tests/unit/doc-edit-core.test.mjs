@@ -15,8 +15,10 @@ import {
 	DOC_EDIT_EMPTY_DESC,
 	DOC_EDIT_STALE_TEXT,
 	acceptDocxSuccessText,
+	acceptPptxSuccessText,
 	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
+	isPptxProposal,
 	isXlsxProposal,
 	isXlsxRowProposal,
 	xlsxRowOpLabel,
@@ -246,6 +248,14 @@ describe("文案（同一件事同一句话）", () => {
 			"已删除「表格.xlsx」的「数据」第 3 行（行数 5 → 4）"
 		);
 		expect(acceptXlsxOpSuccessText("", "", "insert-row", 3)).toBe("已在「这份表格」第 3 行前插入一行");
+	});
+
+	it("pptx 建议：识别 kind、统计「1 处替换」、接受文案带页码", () => {
+		expect(isPptxProposal({ kind: "pptx" })).toBe(true);
+		expect(isPptxProposal({ kind: "docx" })).toBe(false);
+		expect(formatProposalStats({ kind: "pptx", hunkCount: 1, added: 1, removed: 1 })).toBe("1 处替换");
+		expect(acceptPptxSuccessText("演示稿.pptx", 3)).toBe("已替换「演示稿.pptx」第 3 页的 1 处文字");
+		expect(acceptPptxSuccessText("", 0)).toBe("已替换「这份演示稿」目标页的 1 处文字");
 	});
 
 	it("docx 上下文切成前文 / 命中 / 后文；非法字段返回 undefined", () => {
