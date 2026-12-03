@@ -47,6 +47,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { getConfigDir } from "./config-paths.js";
 import { patchDocx } from "./docx-patch.js";
+import { patchPptx } from "./pptx-patch.js";
 import { setXlsxCell, setXlsxCells } from "./xlsx-set-cell.js";
 import { editXlsxRows } from "./xlsx-edit-rows.js";
 import { recordBinaryVersion, recordVersion } from "./version-store.js";
@@ -76,6 +77,7 @@ const DOC_EDIT_ID_RE = /^[a-z0-9]+-[a-f0-9]{6}$/;
 const DOC_EDIT_KIND_TEXT = "text";
 const DOC_EDIT_KIND_DOCX = "docx";
 const DOC_EDIT_KIND_XLSX = "xlsx";
+const DOC_EDIT_KIND_PPTX = "pptx";
 
 /** docx 建议默认只作用于正文部件（v1 不路由页眉页脚）。 */
 const DOCX_PART_DEFAULT = "word/document.xml";
@@ -86,6 +88,9 @@ const DOCX_PART_DEFAULT = "word/document.xml";
  * 会在写回中途失败，工具接受了一个注定改不了的文件。
  */
 const DOCX_MAX_BYTES = 20 * 1024 * 1024;
+
+/** pptx 与 docx 同一体积上限。 */
+const PPTX_MAX_BYTES = 20 * 1024 * 1024;
 
 /** xlsx 建议/直改的单文件上限：20 MiB（与 docx 和版本存储同一口径）。 */
 const XLSX_MAX_BYTES = 20 * 1024 * 1024;
@@ -496,6 +501,37 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 	};
 }
 
+/**
+ * 生成一条 **pptx 文本替换**建议（纯计算，不碰磁盘，#560）。
+ *
+ * 与 docx 的区别是定位单位：一张幻灯片的「演示顺序页码 + 唯一命中的一段文字」。
+ * 跨 run / 多处命中的判定在引擎里做；建议只记录用户看到的目标与替换内容。
+ */
+function buildPptxProposal({ absPath, baseSha256, slide, find, replace, sessionId, toolName, at } = {}) {
+	if (typeof absPath !== "string" || absPath === "") throw new Error("缺少目标文件的绝对路径，无法生成待审建议");
+	if (typeof baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(baseSha256)) {
+		throw new Error("缺少目标文件的基准哈希（sha256），无法生成待审建议");
+	}
+	if (!Number.isInteger(slide) || slide < 1) {
+		throw new Error("缺少有效的页码（slide 必须是 >= 1 的整数），无法生成待审建议");
+	}
+	if (typeof find !== "string" || find === "") throw new Error("缺少要替换的原文（find），无法生成待审建议");
+	if (typeof replace !== "string") throw new Error("缺少替换后的文字（replace），无法生成待审建议");
+	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
+	return {
+		id: makeId(createdAt),
+		kind: DOC_EDIT_KIND_PPTX,
+		path: absPath,
+		baseSha256,
+		slide,
+		find,
+		replace,
+		sessionId: typeof sessionId === "string" ? sessionId : "",
+		createdAt,
+		toolName: typeof toolName === "string" ? toolName : "",
+	};
+}
+
 /** 归一化 xlsx 的「整行插入/删除」建议；不是操作型时返回 undefined。 */
 function normalizeXlsxOp(raw) {
 	if (!isPlainObject(raw)) return undefined;
@@ -611,15 +647,20 @@ function summarize(proposal) {
 		kind:
 			proposal.kind === DOC_EDIT_KIND_DOCX
 				? DOC_EDIT_KIND_DOCX
-				: proposal.kind === DOC_EDIT_KIND_XLSX
-					? DOC_EDIT_KIND_XLSX
-					: DOC_EDIT_KIND_TEXT,
+				: proposal.kind === DOC_EDIT_KIND_PPTX
+					? DOC_EDIT_KIND_PPTX
+					: proposal.kind === DOC_EDIT_KIND_XLSX
+						? DOC_EDIT_KIND_XLSX
+						: DOC_EDIT_KIND_TEXT,
 		path: proposal.path,
 		name: basename(proposal.path),
 		sessionId: proposal.sessionId,
 		createdAt: proposal.createdAt,
 		toolName: proposal.toolName,
 	};
+	if (proposal.kind === DOC_EDIT_KIND_PPTX) {
+		return { ...common, hunkCount: 1, added: 1, removed: 1, slide: proposal.slide };
+	}
 	if (proposal.kind === DOC_EDIT_KIND_XLSX) {
 		if (proposal.op !== void 0) {
 			return {
@@ -667,6 +708,23 @@ function parseProposal(raw) {
 	if (typeof raw.path !== "string" || raw.path === "") return undefined;
 	if (typeof raw.baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(raw.baseSha256)) return undefined;
 	if (typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt)) return undefined;
+	if (raw.kind === DOC_EDIT_KIND_PPTX) {
+		if (!Number.isInteger(raw.slide) || raw.slide < 1) return undefined;
+		if (typeof raw.find !== "string" || raw.find === "") return undefined;
+		if (typeof raw.replace !== "string") return undefined;
+		return {
+			id: raw.id,
+			kind: DOC_EDIT_KIND_PPTX,
+			path: raw.path,
+			baseSha256: raw.baseSha256,
+			slide: raw.slide,
+			find: raw.find,
+			replace: raw.replace,
+			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
+			createdAt: raw.createdAt,
+			toolName: typeof raw.toolName === "string" ? raw.toolName : "",
+		};
+	}
 	if (raw.kind === DOC_EDIT_KIND_DOCX) {
 		if (typeof raw.part !== "string" || raw.part === "") return undefined;
 		const edits = normalizeDocxEdits(raw);
@@ -1024,7 +1082,11 @@ function checkFreshness(proposal, options = {}) {
 	) {
 		return { stale: true, currentSha256: null, missing: false, reason: "invalid" };
 	}
-	if (proposal.kind === DOC_EDIT_KIND_DOCX || proposal.kind === DOC_EDIT_KIND_XLSX) {
+	if (
+		proposal.kind === DOC_EDIT_KIND_DOCX ||
+		proposal.kind === DOC_EDIT_KIND_XLSX ||
+		proposal.kind === DOC_EDIT_KIND_PPTX
+	) {
 		let bytes;
 		let missing = false;
 		try {
@@ -1634,6 +1696,120 @@ async function applyDocxProposal(id, options = {}) {
 	};
 }
 
+/**
+ * 接受一条 **pptx 文本替换**建议（#560）：
+ * 哈希守卫 → 留旧版本 → 引擎单页替换 → 审计 → 删除建议。
+ * 与 docx / xlsx 共用同一套写回纪律。
+ */
+async function applyPptxProposal(id, options = {}) {
+	if (!isDocEditId(id)) throw new Error(`修订建议 id 格式不正确：${String(id)}`);
+	const proposal = readProposal(id, { dir: options.dir });
+	if (proposal === undefined) {
+		throw new Error(`找不到修订建议（或它的记录已损坏）：${id}；目标文件没有被修改。`);
+	}
+	if (proposal.kind !== DOC_EDIT_KIND_PPTX) {
+		throw new Error("这条建议不是 pptx 文本替换建议，请走对应建议的接受通道；目标文件没有被修改。");
+	}
+	if (typeof options.python !== "string" || options.python === "") {
+		throw new Error("缺少 Python 运行时路径：请先确认 pptx 运行时已就绪（设置 → 内置运行时）再接受这条建议；目标文件没有被修改。");
+	}
+	if (typeof options.engineDir !== "string" || options.engineDir === "") {
+		throw new Error("缺少 pptx 引擎目录，无法应用这条建议；目标文件没有被修改。");
+	}
+
+	const name = basename(proposal.path);
+	let state;
+	try {
+		state = readCurrentBytes(proposal.path);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		writeFileAudit("failed", `接受 pptx 修订建议 ${id} 中止：读取目标文件失败（${name}）：${message}`, options.auditDir);
+		throw new Error(`读取目标文件失败（${message}），原文没有被修改。确认文件可读后重试。`);
+	}
+
+	const currentSha256 = state.exists ? sha256Bytes(state.bytes) : null;
+	if (currentSha256 !== proposal.baseSha256) {
+		const why = state.exists ? "原文已变化" : "原文已变化（目标文件已不在）";
+		writeFileAudit("failed", `拒绝接受 pptx 修订建议 ${id}：${why}（${name}），未写入`, options.auditDir);
+		throw new Error(
+			"原文已变化，请重新生成：这条建议是依据更早的版本生成的，直接写回会覆盖掉之后的改动。目标文件没有被修改。",
+		);
+	}
+
+	const record = options.recordBinaryVersion ?? recordBinaryVersion;
+	const recorded = record(
+		{
+			path: proposal.path,
+			bytes: state.bytes,
+			at: resolveNow(options.now),
+			sessionId: proposal.sessionId,
+			tool: "pptx_replace",
+		},
+		{ dir: options.versionsDir },
+	);
+	if (recorded?.recorded !== true) {
+		const reason = versionFailureText(recorded, true);
+		writeFileAudit(
+			"failed",
+			`接受 pptx 修订建议 ${id} 中止：写回前无法保存旧版本（${name}）：${reason}`,
+			options.auditDir,
+		);
+		throw new Error(
+			`无法在写回前保存旧版本（${reason}），为避免改坏之后退不回去，本次没有修改文件。清理磁盘空间或检查目标位置的写权限后重试。`,
+		);
+	}
+
+	const patch = options.patch ?? patchPptx;
+	let result;
+	try {
+		result = await patch(
+			{
+				python: options.python,
+				engineDir: options.engineDir,
+				inputPath: proposal.path,
+				outputPath: proposal.path,
+				slide: proposal.slide,
+				find: proposal.find,
+				replace: proposal.replace,
+			},
+			options.run,
+		);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
+		writeFileAudit(
+			"failed",
+			`接受 pptx 修订建议 ${id} 中止：引擎替换失败（${name}，${code}）：${detail}`,
+			options.auditDir,
+		);
+		throw new Error(`${detail}；目标文件没有被修改。`, { cause: error });
+	}
+
+	writeFileAudit(
+		"allowed",
+		`接受 pptx 修订建议 ${id}：替换 ${name} 第 ${proposal.slide} 页的 1 处文字`,
+		options.auditDir,
+	);
+
+	let proposalDeleted = false;
+	try {
+		proposalDeleted = deleteProposal(id, { dir: options.dir }).deleted;
+	} catch (error) {
+		console.error(
+			`[doc-edits] pptx 建议文件删除失败（${id}）：${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	return {
+		path: proposal.path,
+		slide: proposal.slide,
+		replaced: 1,
+		bytesBefore: result.bytesBefore,
+		bytesAfter: result.bytesAfter,
+		proposalDeleted,
+	};
+}
+
 /** 建议的「段数」：docx 只有一处替换，文本建议按 hunk 数。 */
 function proposalHunkCount(proposal) {
 	if (proposal.kind === DOC_EDIT_KIND_DOCX) return 1;
@@ -1760,20 +1936,24 @@ export {
 	DOC_EDIT_EXTENSIONS,
 	DOC_EDIT_ID_RE,
 	DOC_EDIT_KIND_DOCX,
+	DOC_EDIT_KIND_PPTX,
 	DOC_EDIT_KIND_TEXT,
 	DOC_EDIT_KIND_XLSX,
 	DOC_EDIT_MAX_BYTES,
 	DOC_EDIT_MAX_ENTRIES,
+	PPTX_MAX_BYTES,
 	XLSX_MAX_BYTES,
 	XLSX_MAX_CELLS,
 	XLSX_OP_DELETE,
 	XLSX_OP_INSERT,
 	applyDocxEditsToFile,
 	applyDocxProposal,
+	applyPptxProposal,
 	applyXlsxProposal,
 	applyProposal,
 	applyToolInput,
 	buildDocxProposal,
+	buildPptxProposal,
 	buildProposal,
 	buildXlsxProposal,
 	buildXlsxRowProposal,

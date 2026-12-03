@@ -93,6 +93,7 @@ import {
 import { createDocxReplaceTool } from "./docx-replace.js";
 import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
+import { createPptxReplaceTool } from "./pptx-replace.js";
 import {
 	CONFIG_EXECUTABLE_SUBDIRS,
 	canonicalizePath,
@@ -139,7 +140,7 @@ function declareReadOnlyTools(toolNames) {
  * 它的 `path` 就是目标本身，extractFacts 直接取到。它必须在只读档被拒：
  * 只读档在下面先于 MUTATING 分支拦下一切非 shell 工具（见 decideUnderMode）。
  */
-const MUTATING = /* @__PURE__ */ new Set(["write", "edit", "docx_convert", "docx_extract", "docx_replace", "xlsx_set_cell", "xlsx_edit_rows"]);
+const MUTATING = /* @__PURE__ */ new Set(["write", "edit", "docx_convert", "docx_extract", "docx_replace", "xlsx_set_cell", "xlsx_edit_rows", "pptx_replace"]);
 
 const SHELL = /* @__PURE__ */ new Set(["bash", "powershell"]);
 
@@ -2347,6 +2348,15 @@ function buildSubagentExtensions(deps, agent, cwd, getHost2, hooksRoot) {
     createXlsxSetCellTool({
       cwd,
       engineDir: join(getResourcesDir(), "xlsx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /* pptx 文本替换（#560）：子代理没有审阅台，直接写回。 */
+    createPptxReplaceTool({
+      cwd,
+      engineDir: join(getResourcesDir(), "pptx-engine"),
       homeDir: homedir(),
       getDocEditMode: () => false,
       getSessionId: () => getHost2()?.state.sessionId ?? "",
