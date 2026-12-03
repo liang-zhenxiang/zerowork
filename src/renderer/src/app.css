@@ -21913,3 +21913,29 @@ html[data-sidebar-density='compact'] .space-group-header {
 .ss-idle-time {
 	color: var(--text-faint);
 }
+
+/* ── §66 第三十九轮十连（#568 文件历史与交付物联动） ─────────────── */
+/* F10 文件名过滤 */
+.fh-name-filter {
+	margin: 0 0 var(--space-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg);
+	color: var(--text);
+	padding: 4px 10px;
+	font: inherit;
+	font-size: var(--text-sm);
+}
+.fh-name-filter:focus {
+	border-color: var(--accent);
+	outline: none;
+}
+/* F1 反向跳资料库 */
+.fh-to-artifacts {
+	margin-top: var(--space-3);
+}
+/* F7 资料库排序切换 */
+.lib-sort-switch {
+	display: flex;
+	gap: 2px;
+}
