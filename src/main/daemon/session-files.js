@@ -281,8 +281,10 @@ import {
 import { createDocxReplaceTool } from "./docx-replace.js";
 import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
+import { createPptxReplaceTool } from "./pptx-replace.js";
 import {
 	applyDocxProposal,
+	applyPptxProposal,
 	applyProposal,
 	applyXlsxProposal,
 	checkFreshness,
@@ -1579,6 +1581,15 @@ function buildRunExtensions(deps, cwd, getHost2, watch) {
     createXlsxSetCellTool({
       cwd,
       engineDir: join(getResourcesDir(), "xlsx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /* pptx 文本替换（#560）：run 会话没有审阅台，直接写回。 */
+    createPptxReplaceTool({
+      cwd,
+      engineDir: join(getResourcesDir(), "pptx-engine"),
       homeDir: homedir(),
       getDocEditMode: () => false,
       getSessionId: () => getHost2()?.state.sessionId ?? "",
@@ -3765,6 +3776,15 @@ async function createHost(bucket, sessionManager) {
         getDocEditMode: () => bucket.conversation.state.docEditMode === true,
         getSessionId: () => adoptedSessionId(bucket),
         getPythonStatus: () => pythonRuntimeStatusCache,
+        onAudit: writeAuditRecord
+      }),
+      /* pptx 文本替换（#560）：修订模式下生成 kind:"pptx" 建议，否则直接写回。 */
+      createPptxReplaceTool({
+        cwd,
+        engineDir: join(getResourcesDir(), "pptx-engine"),
+        homeDir: homedir(),
+        getDocEditMode: () => bucket.conversation.state.docEditMode === true,
+        getSessionId: () => adoptedSessionId(bucket),
         onAudit: writeAuditRecord
       }),
       /* xlsx 插入/删除行（#541）：修订模式下生成操作型建议，否则直接写回。 */
@@ -6221,6 +6241,39 @@ const handlers = {
         );
       }
       return applyXlsxProposal(id, { python: env.python, engineDir: xlsxEngineDir, selectedIndices: hunkIds });
+    }
+    if (proposal?.kind === "pptx") {
+      const pptxEngineDir = join(getResourcesDir(), "pptx-engine");
+      let env;
+      try {
+        env = await ensurePythonRuntime(
+          defaultPythonRuntimeOptions({ engineDir: pptxEngineDir, homeDir: homedir() }),
+          defaultSpawn,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        writeAuditRecord({
+          category: "runtime",
+          outcome: "failed",
+          detail: clipAuditDetail(`接受 pptx 修订建议 ${id} 前运行时检查异常：${message}`),
+        });
+        throw new Error(
+          `pptx 替换环境检查失败（${message}）。请到「设置 → 内置运行时」检查或重新安装后再试。目标文件没有被修改。`,
+        );
+      }
+      if (env?.status !== "ready") {
+        writeAuditRecord({
+          category: "runtime",
+          outcome: "failed",
+          detail: clipAuditDetail(
+            `接受 pptx 修订建议 ${id} 前运行时未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}`,
+          ),
+        });
+        throw new Error(
+          `pptx 替换环境未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}\n请到「设置 → 内置运行时」安装后再试。目标文件没有被修改。`,
+        );
+      }
+      return applyPptxProposal(id, { python: env.python, engineDir: pptxEngineDir });
     }
     if (proposal?.kind !== "docx") {
       // 找不到 / 记录损坏时交给 applyProposal 报它那句可读错误（不在这里另说一遍）。
