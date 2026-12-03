@@ -75817,7 +75817,7 @@ function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession
     ]
   }) });
 }
-function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArtifact, onOpenExternal, onNewTask, onContinue, onOpenHistory, onToast }) {
+function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArtifact, onOpenExternal, onNewTask, onContinue, onOpenHistory, onToast, initialKeyword }) {
   const [data, setData] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
   /*
@@ -75842,7 +75842,7 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
   const [type, setType] = reactExports.useState("all");
   const [sessionId, setSessionId] = reactExports.useState("all");
   const [days, setDays] = reactExports.useState(0);
-  const [keyword, setKeyword] = reactExports.useState("");
+  const [keyword, setKeyword] = reactExports.useState(initialKeyword ?? "");
   const [detail, setDetail] = reactExports.useState(void 0);
   const load = reactExports.useCallback(async () => {
     try {
@@ -75870,6 +75870,12 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
   }, [data]);
   /* 两种视图共用同一份 visible：切视图不重算、不丢筛选（PRD 验收标准）。 */
   const visible = data === void 0 ? [] : filterArtifacts(data.artifacts, { type, sessionId, days, keyword, now });
+  /* #568 第三十九轮 F7：排序切换（时间/大小）。 */
+  const [libSort, setLibSort] = reactExports.useState("time");
+  const sortedVisible = reactExports.useMemo(() => {
+    if (libSort === "time") return visible;
+    return [...visible].sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+  }, [visible, libSort]);
   const resetFilters = () => {
     setType("all");
     setSessionId("all");
@@ -75887,8 +75893,13 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${viewMode === "grid" ? " active" : ""}`, "aria-pressed": viewMode === "grid", onClick: () => changeViewMode("grid"), children: "网格" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${viewMode === "list" ? " active" : ""}`, "aria-pressed": viewMode === "list", onClick: () => changeViewMode("list"), children: "列表" })
       ] }),
+      /* #568 第三十九轮 F7：排序切换（时间/大小）。 */
+      jsxRuntimeExports.jsxs("div", { className: "lib-sort-switch", role: "group", "aria-label": "排序方式", children: [
+        jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "time" ? " active" : ""}`, onClick: () => setLibSort("time"), children: "按时间" }),
+        jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "size" ? " active" : ""}`, onClick: () => setLibSort("size"), children: "按大小" })
+      ] }),
       /* 刷新改成图标按钮：与分段视图控件拉开距离，页头不再挤三个文字按钮。 */
-      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "刷新", title: "刷新", onClick: () => void load(), children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconRefresh, { size: 16 }) })
+      jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "刷新", title: "刷新", onClick: () => void load(), children: jsxRuntimeExports.jsx(IconRefresh, { size: 16 }) })
     ] }),
     /* #363 第二十轮 F10 / #423：紧凑摘要——交付物与会话数是第一眼事实，
        片段/模板是伴随信息（降为后面小字）。此前用的 .data-overview 引用了
@@ -75959,11 +75970,11 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
         title: "没有符合条件的交付物",
         description: "换个类型、来源或时间范围试试；也可以清除筛选，查看全部交付物。",
         action: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "primary-btn", onClick: resetFilters, children: "清除筛选" })
-      }) : viewMode === "grid" ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "lib-grid", children: visible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCard, {
+      }) : viewMode === "grid" ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "lib-grid", children: sortedVisible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCard, {
         artifact,
         now,
         onOpen: setDetail
-      }, artifact.path)) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auto-list", children: visible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryRow, {
+      }, artifact.path)) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auto-list", children: sortedVisible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryRow, {
         artifact,
         now,
         onPreview: onPreviewArtifact,
@@ -76490,9 +76501,11 @@ function SearchView({ onClose, onOpenHit, onArchiveSession, workspaceCwd }) {
   ] });
 }
 
-function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPending, focusPath }) {
+function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPending, focusPath, onOpenArtifacts }) {
   const [list, setList] = reactExports.useState(void 0);
   const [listError, setListError] = reactExports.useState(void 0);
+  /* #568 第三十九轮 F10：文件名过滤（子串，前端）。 */
+  const [nameFilter, setNameFilter] = reactExports.useState("");
   const [selectedKey, setSelectedKey] = reactExports.useState(void 0);
   const [detail, setDetail] = reactExports.useState(void 0);
   const [detailError, setDetailError] = reactExports.useState(void 0);
@@ -76532,7 +76545,12 @@ function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPendi
   reactExports.useEffect(() => {
     void loadList();
   }, [loadList, reloadToken]);
-  const files = reactExports.useMemo(() => sortFileEntries(list?.files ?? []), [list]);
+  const files = reactExports.useMemo(() => {
+    const all = sortFileEntries(list?.files ?? []);
+    const q = nameFilter.trim().toLowerCase();
+    if (q === "") return all;
+    return all.filter((entry) => entry.name.toLowerCase().includes(q));
+  }, [list, nameFilter]);
   /* 清单到了但还没选中文件 → 默认选第一个（daemon 已按最后改动时间倒序）。 */
   reactExports.useEffect(() => {
     if (list === void 0) return;
@@ -76725,13 +76743,33 @@ function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPendi
           ] }, i)
         ) })
       : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "fh-index-head", children: ["文件历史 · ", files.length, " 个文件"] }),
-          list.truncated === true && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "stat-hint", children: formatTruncatedNote() }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "fh-file-list", children: files.map(fileRow) })
+          /* #568 第三十九轮 F10：文件名过滤。 */
+          jsxRuntimeExports.jsx("input", {
+            type: "search",
+            className: "fh-name-filter",
+            placeholder: "按文件名过滤…",
+            "aria-label": "按文件名过滤",
+            value: nameFilter,
+            onChange: (e) => setNameFilter(e.target.value)
+          }),
+          jsxRuntimeExports.jsxs("p", { className: "fh-index-head", children: ["文件历史 · ", files.length, " 个文件"] }),
+          list.truncated === true && jsxRuntimeExports.jsx("p", { className: "stat-hint", children: formatTruncatedNote() }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "fh-file-list", children: files.map(fileRow) }),
+          /* #568 第三十九轮 F1：反向跳资料库（onOpenArtifacts 由 App 传入）。 */
+          onOpenArtifacts !== void 0 && jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn fh-to-artifacts", onClick: () => onOpenArtifacts(nameFilter.trim() === "" ? void 0 : nameFilter.trim()), children: "在资料库中查看交付物" })
         ] })
   });
   /* ── 窄窗的「文件选择条」：默认 display:none，容器 <620px 才出现 ── */
   const picker = /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "menu-zone fh-picker-wrap", ref: pickerRef, children: [
+    /* #568 第三十九轮 F10：窄窗也有过滤框（宽窗的在 indexColumn）。 */
+    jsxRuntimeExports.jsx("input", {
+      type: "search",
+      className: "fh-name-filter",
+      placeholder: "按文件名过滤…",
+      "aria-label": "按文件名过滤",
+      value: nameFilter,
+      onChange: (e) => setNameFilter(e.target.value)
+    }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
       type: "button",
       className: "mini-btn fh-picker",
@@ -81680,6 +81718,13 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("library");
   }, [view]);
+
+  /* #568 第三十九轮 F1：文件历史 → 资料库（可带文件名关键词，预填检索框）。 */
+  const [libraryInitialKeyword, setLibraryInitialKeyword] = reactExports.useState(void 0);
+  const openLibraryWithKeyword = reactExports.useCallback((keyword) => {
+    setLibraryInitialKeyword(keyword ?? void 0);
+    openLibrary();
+  }, [openLibrary]);
   /*
    * 项目列表的单一数据源：侧栏「归入项目」菜单与 ProjectView 共用这份，
    * 两边任何一处改了归属都会经它刷新（assignSession 还会推 taskListChanged，
@@ -82253,7 +82298,8 @@ function App() {
         onOpenReview: openReview,
         reviewPending,
         // 资料库详情的「版本历史」带过来的目标文件；匹配到才改选中（见该组件内注释）。
-        focusPath: fileHistoryFocus
+        focusPath: fileHistoryFocus,
+        onOpenArtifacts: openLibraryWithKeyword
       }
     ),
     view === "review" && /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -82302,7 +82348,8 @@ function App() {
         onNewTask: newTask,
         onContinue: continueArtifact,
         onOpenHistory: openFileHistory,
-        onToast: showToast
+        onToast: showToast,
+        initialKeyword: libraryInitialKeyword
       }
     ),
     view === "projects" && /* @__PURE__ */ jsxRuntimeExports.jsx(
