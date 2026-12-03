@@ -32692,6 +32692,7 @@ import {
 	DOC_EDIT_EMPTY_TITLE,
 	DOC_EDIT_STALE_TEXT,
 	acceptDocxSuccessText,
+	acceptPptxSuccessText,
 	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
 	acceptSuccessText,
@@ -32702,6 +32703,7 @@ import {
 	hunkApplyLabel,
 	hunkRangeText,
 	isDocxProposal,
+	isPptxProposal,
 	isXlsxProposal,
 	isXlsxRowProposal,
 	mergeSelectAll,
@@ -77020,6 +77022,8 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
   const isDocx = isDocxProposal(detail);
   /* xlsx（#515 的 kind:"xlsx"）：一个单元格，同样没有逐段勾选。 */
   const isXlsx = isXlsxProposal(detail);
+  /* pptx 文本替换（#560）：一条建议只有一处替换，没有逐段勾选。 */
+  const isPptx = isPptxProposal(detail);
   /* 行列操作（#541）：与单元格形态共用 kind:"xlsx"，靠 op 区分；没有逐条勾选。 */
   const isXlsxRow = isXlsxRowProposal(detail);
   const xlsxRowText = isXlsxRow ? xlsxRowOpLabel(detail.op, detail.row) : "";
@@ -77047,9 +77051,11 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
   const multiXlsx = xlsxCells.length > 1;
   const canAccept = isDocx
     ? !stale && selectedDocx.length > 0
-    : isXlsx
-      ? !stale && (isXlsxRow || selectedXlsx.length > 0)
-      : summary.canAccept;
+    : isPptx
+      ? !stale
+      : isXlsx
+        ? !stale && (isXlsxRow || selectedXlsx.length > 0)
+        : summary.canAccept;
   const name = typeof proposalHint?.name === "string" && proposalHint.name !== ""
     ? proposalHint.name
     : proposalNameOf(detail?.path);
@@ -77072,7 +77078,11 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
     setApplyError(void 0);
     void (async () => {
       try {
-        if (isXlsx) {
+        if (isPptx) {
+          /* 只有一处替换：下标传 [0] 即可，daemon 按 kind 路由到 pptx 写回。 */
+          await window.kami.applyDocEdit(detail.id, [0]);
+          onToast(acceptPptxSuccessText(name, detail.slide), "ok");
+        } else if (isXlsx) {
           /* 操作型没有逐条勾选：第二个参数传空数组，daemon 只认「有一次操作」。 */
           const res = await window.kami.applyDocEdit(detail.id, isXlsxRow ? [] : selectedXlsx);
           onToast(
@@ -77140,7 +77150,7 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
   if (detail === void 0) {
     return /* @__PURE__ */ jsxRuntimeExports.jsx("section", { className: "fh-card", children: /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取修订建议…" }) });
   }
-  const totalStats = isDocx || isXlsx
+  const totalStats = isDocx || isXlsx || isPptx
     ? formatProposalStats(detail)
     : proposalHint === void 0
       ? formatProposalStats(summarizeSelection(detail, allIds))
@@ -77184,11 +77194,29 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         }) })
       ]
     });
+  /* pptx 的替换前 / 后对照：与 docx / xlsx 同一套排版，属性名分开便于测试。 */
+  const pptxBlock = (label, key, sign, text, tone) =>
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+      className: "rv-hunk",
+      "data-pptx-block": key,
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "rv-hunk-head rv-hunk-head-static", children: /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: label }) }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "rv-hunk-lines", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+          className: `rv-hunk-line ${tone}`,
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sr-only", children: `${label}：` }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "rv-hunk-sign", "aria-hidden": "true", children: sign }),
+            text === "" ? " " : text
+          ]
+        }) })
+      ]
+    });
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("section", {
     className: "fh-card",
     "data-doc-edit-card": true,
     "data-doc-edit-id": detail.id,
     "data-docx": isDocx ? "true" : void 0,
+    "data-pptx": isPptx ? "true" : void 0,
     "data-xlsx": isXlsx ? "true" : void 0,
     "data-stale": stale ? "true" : void 0,
     children: [
@@ -77209,7 +77237,17 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "rv-boundary-text", children: DOC_EDIT_STALE_TEXT }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: recheck, children: "重新检查" })
       ] }),
-      isXlsxRow
+      isPptx
+        ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "rv-docx-part", "data-pptx-slide": true, children: [
+              "目标页：",
+              `第 ${detail.slide} 页`
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "rv-hunks", role: "group", "aria-label": "替换前后的文字", children: pptxBlock("替换前", "before", "−", detail.find, "diff-del") }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "rv-hunks", children: pptxBlock("替换后", "after", "+", detail.replace, "diff-add") }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note", "data-pptx-note": true, children: "只替换这一页的一处文字；字体、颜色、字号与其余幻灯片保持不变。接受前会先把当前文件存成版本。" })
+          ] })
+        : isXlsxRow
         ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
             /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "rv-docx-part", "data-xlsx-row-where": true, children: [
               "位置：",
@@ -77365,9 +77403,9 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
           type: "button",
           className: "mini-btn",
           disabled: applying || !canAccept,
-          title: stale ? DOC_EDIT_STALE_TEXT : isXlsx ? isXlsxRow ? "把这处结构修改写回目标文件；接受前会先把当前文件存成版本" : selectedXlsx.length === 0 ? "至少勾一处才能接受" : "把勾选的单元格写回目标文件；接受前会先把当前文件存成版本" : isDocx ? selectedDocx.length === 0 ? "至少勾一处才能接受" : "把勾选的替换写回目标文件；接受前会先把当前文件存成版本" : summary.count === 0 ? "至少选一段才能接受" : "只把这几个改动段写回目标文件",
+          title: stale ? DOC_EDIT_STALE_TEXT : isPptx ? "把这一处文字替换写回目标文件；接受前会先把当前文件存成版本" : isXlsx ? isXlsxRow ? "把这处结构修改写回目标文件；接受前会先把当前文件存成版本" : selectedXlsx.length === 0 ? "至少勾一处才能接受" : "把勾选的单元格写回目标文件；接受前会先把当前文件存成版本" : isDocx ? selectedDocx.length === 0 ? "至少勾一处才能接受" : "把勾选的替换写回目标文件；接受前会先把当前文件存成版本" : summary.count === 0 ? "至少选一段才能接受" : "只把这几个改动段写回目标文件",
           onClick: apply,
-          children: applying ? (isXlsx ? "写入中…" : isDocx ? "替换中…" : "应用中…") : isXlsx ? isXlsxRow ? "接受操作" : `接受修改（${selectedXlsx.length} 处）` : isDocx ? `接受替换（${selectedDocx.length} 处）` : `接受选中（${summary.count} 段）`
+          children: applying ? (isPptx || isDocx ? "替换中…" : isXlsx ? "写入中…" : "应用中…") : isPptx ? "接受替换（1 处）" : isXlsx ? isXlsxRow ? "接受操作" : `接受修改（${selectedXlsx.length} 处）` : isDocx ? `接受替换（${selectedDocx.length} 处）` : `接受选中（${summary.count} 段）`
         }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
           type: "button",
@@ -77409,7 +77447,7 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "fh-confirm-text", children: rejectError }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: rejecting, onClick: reject, children: "重试" })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note fh-card-note-tail", children: isXlsxRow ? "接受会把这一处结构操作写回目标文件，后续行号与单元格引用会一起平移；写回前会先把当前文件存成一条版本，之后可以在文件历史里还原到操作前。拒绝整条只丢弃建议、不改文件。" : isXlsx ? "接受只写回勾选的单元格；未勾选的按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" : isDocx ? "接受会把这一处文字替换进目标文件，并在写回前先把当前文件存成一条版本，之后可以在文件历史里还原到替换前。拒绝整条只丢弃建议、不改文件。" : "接受只写回勾选的段落；未勾选的段落按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "fh-card-note fh-card-note-tail", children: isPptx ? "接受会把这一页的这一处文字替换进目标文件，其余幻灯片与版式保持不变；写回前会先把当前文件存成一条版本，之后可以在文件历史里还原。拒绝整条只丢弃建议、不改文件。" : isXlsxRow ? "接受会把这一处结构操作写回目标文件，后续行号与单元格引用会一起平移；写回前会先把当前文件存成一条版本，之后可以在文件历史里还原到操作前。拒绝整条只丢弃建议、不改文件。" : isXlsx ? "接受只写回勾选的单元格；未勾选的按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" : isDocx ? "接受会把这一处文字替换进目标文件，并在写回前先把当前文件存成一条版本，之后可以在文件历史里还原到替换前。拒绝整条只丢弃建议、不改文件。" : "接受只写回勾选的段落；未勾选的段落按拒绝处理，不会保留。拒绝整条只丢弃建议、不改文件。写回前会先把当前内容存成一条版本，之后可以在文件历史里还原。" })
     ]
   });
 }

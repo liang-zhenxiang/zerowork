@@ -208,6 +208,11 @@ export function isXlsxProposal(proposal) {
 	return proposal?.kind === "xlsx";
 }
 
+/** 这条建议是不是 pptx 文本替换（#560 生成的 `kind:"pptx"`）。 */
+export function isPptxProposal(proposal) {
+	return proposal?.kind === "pptx";
+}
+
 /** 这条建议是不是 xlsx 的「整行插入 / 删除」（#541 生成的 op 形态）。 */
 export function isXlsxRowProposal(proposal) {
 	return isXlsxProposal(proposal) && typeof proposal?.op === "string" && proposal.op !== "";
@@ -229,6 +234,8 @@ export function xlsxCellLabel(sheet, cell) {
 
 /** 列表项的 `+N −M`；没有记录时如实说，不摆一个不存在的 +0 −0。 */
 export function formatProposalStats(entry) {
+	// pptx v1 只有一处替换，与 docx 同一口径。
+	if (isPptxProposal(entry)) return "1 处替换";
 	// 行列操作（#541）是整条建议一次操作，不按单元格条数报。
 	if (isXlsxRowProposal(entry)) return "1 处结构修改";
 	// xlsx 报真实的单元格条数。
@@ -320,6 +327,13 @@ export function acceptXlsxOpSuccessText(name, sheet, op, row, rowsBefore, rowsAf
 	else base = `已修改「${file}」的结构`;
 	const change = Number.isInteger(rowsBefore) && Number.isInteger(rowsAfter) ? `（行数 ${rowsBefore} → ${rowsAfter}）` : "";
 	return `${base}${change}`;
+}
+
+/** 接受 pptx 建议的结果：说清页码，不套段 / 行口径。 */
+export function acceptPptxSuccessText(name, slide) {
+	const file = typeof name === "string" && name !== "" ? name : "这份演示稿";
+	const page = Number.isInteger(slide) && slide >= 1 ? `第 ${slide} 页` : "目标页";
+	return `已替换「${file}」${page}的 1 处文字`;
 }
 
 export function acceptDocxSuccessText(name, count = 1) {
