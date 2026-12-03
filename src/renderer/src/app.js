@@ -77875,7 +77875,7 @@ function ReviewView({ onClose, sessions, onResumeSession, onToast, onPendingChan
   const activeProposal = flatProposals.find((entry) => entry.id === activeProposalId);
   const proposalRow = (entry) => {
     const time = typeof entry.createdAt === "number" && entry.createdAt > 0 ? formatRelativeTime(entry.createdAt, now) : "时间未知";
-    const stats = isDocxProposal(entry) || isXlsxProposal(entry) ? formatProposalStats(entry) : `${entry.hunkCount ?? 0} 段 · ${formatProposalStats(entry)}`;
+    const stats = isDocxProposal(entry) || isPptxProposal(entry) || isXlsxProposal(entry) ? formatProposalStats(entry) : `${entry.hunkCount ?? 0} 段 · ${formatProposalStats(entry)}`;
     return /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
       type: "button",
       className: `rv-row${entry.id === activeProposalId ? " selected" : ""}`,

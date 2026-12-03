@@ -67,6 +67,8 @@ function startWriteServer() {
 					text.includes("xlsx 行插入") ||
 					text.includes("xlsx 行删除") ||
 					text.includes("xlsx 行复杂") ||
+					text.includes("pptx 替换") ||
+					text.includes("pptx 跨 run") ||
 					text.includes("正常写入")
 				) {
 					intentIndex = index;
@@ -84,6 +86,8 @@ function startWriteServer() {
 			 *   · 「docx 替换」→ 能成功的唯一命中，用来验证建议生成与接受后的保真；
 			 *   · 「docx 跨 run」→ 夹具里被 Word 拆开的那段文字，应当被引擎拒绝。
 			 */
+			const wantsPptxCrossRun = userText.includes("pptx 跨 run");
+			const wantsPptxReplace = !wantsPptxCrossRun && userText.includes("pptx 替换");
 			const wantsXlsxRowComplex = userText.includes("xlsx 行复杂");
 			const wantsXlsxRowInsert = userText.includes("xlsx 行插入");
 			const wantsXlsxRowDelete = userText.includes("xlsx 行删除");
@@ -95,6 +99,29 @@ function startWriteServer() {
 			const wantsDocxCrossRunMerged = userText.includes("docx 跨 run 成功");
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
 			if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				(wantsPptxReplace || wantsPptxCrossRun)
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_pptx_${requests.length}`,
+							type: "function",
+							function: {
+								name: "pptx_replace",
+								arguments: JSON.stringify({
+									path: wantsPptxCrossRun ? "跨run演示.pptx" : "演示稿工具链.pptx",
+									slide: 1,
+									find: wantsPptxCrossRun ? "跨 run 的文本" : "本季度营收增长",
+									replace: wantsPptxCrossRun ? "改掉" : "本季度净收入增长",
+								}),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
 				!afterLastUser.some((message) => message.role === "tool") &&
 				(wantsXlsxRowInsert || wantsXlsxRowDelete || wantsXlsxRowComplex)
 			) {
@@ -605,6 +632,12 @@ function readDocView() {
 			xlsxRowWhere: (card?.querySelector("[data-xlsx-row-where]")?.textContent ?? "").trim(),
 			xlsxRowText: (card?.querySelector("[data-xlsx-row-op] .rv-hunk-line")?.textContent ?? "").trim(),
 			xlsxRowNote: (card?.querySelector("[data-xlsx-row-note]")?.textContent ?? "").trim(),
+			/* pptx 文本替换（#560/#561）：页码与前后对照。 */
+			pptx: card?.getAttribute("data-pptx") === "true",
+			pptxSlide: (card?.querySelector("[data-pptx-slide]")?.textContent ?? "").trim(),
+			pptxBefore: (card?.querySelector('[data-pptx-block="before"] .rv-hunk-line')?.textContent ?? "").trim(),
+			pptxAfter: (card?.querySelector('[data-pptx-block="after"] .rv-hunk-line')?.textContent ?? "").trim(),
+			pptxNote: (card?.querySelector("[data-pptx-note]")?.textContent ?? "").trim(),
 			docxDiscard: (card?.querySelector("[data-docx-discard]")?.textContent ?? "").trim(),
 			hasCheckbox: card === null ? false : card.querySelector(".rv-hunk-head input[type=checkbox]") !== null,
 			hunkToolButtons: card === null ? 0 : card.querySelectorAll(".rv-hunk-tools button").length,
@@ -1934,6 +1967,143 @@ await h.check("xlsx 行编辑：复杂结构直接拒绝、文件字节不变", 
 	assert.match(toolText, /unsupported-structure|结构不受支持/, `工具结果里没有结构拒绝：${toolText.slice(0, 400)}`);
 	assert.match(toolText, /先在 Excel 里处理/, "拒绝没有给出「先在 Excel 里处理」的指引");
 	assert.deepEqual(readFileSync(target), before, "结构拒绝时不该改动文件");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+/* ══════════════════════════════════════════════════════════════════════
+ * pptx 文本修订（#559 / #560 / #561）：真实工具调用 → kind:"pptx" 建议 →
+ * 工作台页码与前后对照 → 接受 → 只改目标页、其余 zip 条目不变 → 版本还原；
+ * 跨 run 在直接写回时被拒绝且文件字节不变。
+ * ══════════════════════════════════════════════════════════════════════ */
+const PPTX_FIXTURE = join(ROOT, "tests/fixtures/pptx/text-basic.pptx");
+const PPTX_INSPECT_SCRIPT = join(ROOT, "tests/fixtures/pptx/inspect_pptx.py");
+const PPTX_NAME = "演示稿工具链.pptx";
+const PPTX_FIND = "本季度营收增长";
+const PPTX_REPLACE = "本季度净收入增长";
+let pptxTarget;
+let pptxBeforeBytes;
+
+/** 读一份 pptx 的保真清单（zip sha + 每页 a:t 文本）。 */
+async function inspectPptx(py, path) {
+	const { stdout } = await runFile(py.exe, [PPTX_INSPECT_SCRIPT, path], { encoding: "utf8", timeout: 60_000 });
+	return JSON.parse(stdout);
+}
+
+await h.check("pptx：模型调用生成建议（文件不变，页码与前后文字可读）", async () => {
+	const cwd = await sessionCwd();
+	const target = join(cwd, PPTX_NAME);
+	copyFileSync(PPTX_FIXTURE, target);
+	const before = readFileSync(target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "pptx 替换：把第 1 页的营收说法改一下");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "pptx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "pptx 建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), before, "建议阶段不该写盘");
+
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.kind, "pptx");
+	assert.equal(detail.slide, 1);
+	assert.equal(detail.find, PPTX_FIND);
+	assert.equal(detail.replace, PPTX_REPLACE);
+
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === PPTX_NAME),
+		"左栏列出 pptx 建议"
+	);
+	const clicked = await win.evaluate((name) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${name}，`)
+		);
+		if (row === undefined) return false;
+		row.click();
+		return true;
+	}, PPTX_NAME);
+	assert.equal(clicked, true, "左栏找不到 pptx 建议");
+	const view = await waitDocView(
+		(state) => state.pptx === true && state.cardName === PPTX_NAME,
+		"右区显示 pptx 建议"
+	);
+	await h.waitForSettled();
+	assert.match(view.pptxSlide, /第 1 页/, `页码没显示：${JSON.stringify(view.pptxSlide)}`);
+	assert.ok(view.pptxBefore.includes(PPTX_FIND), `替换前没有旧文字：${JSON.stringify(view.pptxBefore)}`);
+	assert.ok(view.pptxAfter.includes(PPTX_REPLACE), `替换后没有新文字：${JSON.stringify(view.pptxAfter)}`);
+	assert.match(view.pptxNote, /其余幻灯片/, "缺少「其余幻灯片不变」的说明");
+	assert.equal(view.hasCheckbox, false, "pptx 建议不该出现逐段勾选框");
+	assert.ok(view.rowStats.includes("1 处替换"), `左列统计不对：${JSON.stringify(view.rowStats)}`);
+	const accept = view.actions.find((action) => action.text === "接受替换（1 处）");
+	assert.ok(accept !== undefined, `接受按钮文案不对：${JSON.stringify(view.actions)}`);
+	assert.equal(accept.disabled, false);
+	await h.shoot("pptx-workbench-light");
+
+	pptxTarget = target;
+	pptxBeforeBytes = before;
+});
+
+await h.check("pptx：接受后只改目标页、其余条目不变、版本可还原", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("pptx：接受后只改目标页、其余条目不变、版本可还原", "Python 运行时未就绪：接受与保真断言需要内置运行时");
+	}
+	await clickInDocCard("接受替换（1 处）");
+	await waitDocView(
+		(state) => state.toasts.some((text) => text.includes(`已替换「${PPTX_NAME}」第 1 页的 1 处文字`)),
+		"接受后 toast 报页码与替换处数"
+	);
+
+	const after = await inspectPptx(py, pptxTarget);
+	const base = await inspectPptx(py, PPTX_FIXTURE);
+	assert.ok(after.slides["ppt/slides/slide1.xml"].includes(PPTX_REPLACE), "第 1 页没有替换后的文字");
+	assert.ok(!after.slides["ppt/slides/slide1.xml"].includes(PPTX_FIND), "第 1 页仍留着旧文字");
+	/* 第 2 页里也有同样的原文，但它不该被动。 */
+	assert.ok(after.slides["ppt/slides/slide2.xml"].includes(PPTX_FIND), "第 2 页被误改了");
+	const changed = after.entries
+		.filter((entry, index) => entry.sha256 !== base.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changed, ["ppt/slides/slide1.xml"], `不该改动的条目：${changed.join(", ")}`);
+
+	const history = await win.evaluate(() => globalThis.kami.listFileHistory());
+	const file = history.files.find((entry) => entry.path === pptxTarget);
+	assert.ok(file, "文件历史里没有接受 pptx 之前留下的版本");
+	const detail = await win.evaluate(({ key }) => globalThis.kami.readFileHistory({ key }), { key: file.key });
+	const oldest = (detail.versions ?? [])[0];
+	assert.ok(oldest !== undefined, "接受前没有留下版本记录");
+	const restored = await win.evaluate(
+		({ key, id }) => globalThis.kami.restoreFileHistory({ key, id }),
+		{ key: file.key, id: oldest.id }
+	);
+	assert.equal(restored?.ok, true, `还原失败：${JSON.stringify(restored)}`);
+	assert.deepEqual(readFileSync(pptxTarget), pptxBeforeBytes, "还原后字节不等于接受前");
+});
+
+await h.check("pptx：跨 run 目标直接写回被拒绝、原文件不变", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("pptx：跨 run 目标直接写回被拒绝、原文件不变", "Python 运行时未就绪：引擎拒绝需要内置运行时");
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const cwd = await sessionCwd();
+	const target = join(cwd, "跨run演示.pptx");
+	copyFileSync(PPTX_FIXTURE, target);
+	const before = readFileSync(target);
+	const base = mock.requests.length;
+
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "pptx 跨 run：把那段文字合并一下");
+	const second = await waitUntil(
+		() => (mock.requests.length >= base + 2 ? mock.requests[base + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带 pptx 工具结果的第 2 轮" }
+	);
+	const toolMessages = (second.body?.messages ?? []).filter((message) => message.role === "tool");
+	const toolText = JSON.stringify(toolMessages.at(-1));
+	assert.match(toolText, /cross-run|拆在多个 run/, `工具结果里没有跨 run 原因：${toolText.slice(0, 400)}`);
+	assert.match(toolText, /PowerPoint/, "拒绝没有给出「在 PowerPoint 里手改」的指引");
+	assert.deepEqual(readFileSync(target), before, "跨 run 被拒绝时不该改动文件字节");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 
