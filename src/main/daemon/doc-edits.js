@@ -713,7 +713,7 @@ function summarize(proposal) {
 	if (proposal.kind === DOC_EDIT_KIND_PPTX) {
 		const edits = normalizePptxEdits(proposal) ?? [];
 		const count = Math.max(1, edits.length);
-		return { ...common, hunkCount: count, added: count, removed: count, slide: proposal.slide };
+		return { ...common, hunkCount: count, added: count, removed: count, editCount: count, slide: proposal.slide };
 	}
 	if (proposal.kind === DOC_EDIT_KIND_XLSX) {
 		if (proposal.op !== void 0) {

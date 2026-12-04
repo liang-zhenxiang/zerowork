@@ -19,6 +19,7 @@ import {
 	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
 	isPptxProposal,
+	pptxEditsOf,
 	isXlsxProposal,
 	isXlsxRowProposal,
 	xlsxRowOpLabel,
@@ -254,7 +255,20 @@ describe("文案（同一件事同一句话）", () => {
 		expect(isPptxProposal({ kind: "pptx" })).toBe(true);
 		expect(isPptxProposal({ kind: "docx" })).toBe(false);
 		expect(formatProposalStats({ kind: "pptx", hunkCount: 1, added: 1, removed: 1 })).toBe("1 处替换");
-		expect(acceptPptxSuccessText("演示稿.pptx", 3)).toBe("已替换「演示稿.pptx」第 3 页的 1 处文字");
+		expect(
+			formatProposalStats({
+				kind: "pptx",
+				edits: [
+					{ slide: 1, find: "a", replace: "b" },
+					{ slide: 2, find: "c", replace: "d" },
+				],
+			})
+		).toBe("2 处替换");
+		expect(pptxEditsOf({ kind: "pptx", edits: [{ slide: 1, find: "a", replace: "b" }] })).toHaveLength(1);
+		expect(pptxEditsOf({ kind: "pptx", slide: 2, find: "a", replace: "b" })).toHaveLength(1);
+		expect(pptxEditsOf({ kind: "docx" })).toEqual([]);
+		expect(acceptPptxSuccessText("演示稿.pptx", 1, [3])).toBe("已替换「演示稿.pptx」第 3 页的 1 处文字");
+		expect(acceptPptxSuccessText("演示稿.pptx", 2, [1, 3])).toBe("已替换「演示稿.pptx」的 2 处文字（第 1、3 页）");
 		expect(acceptPptxSuccessText("", 0)).toBe("已替换「这份演示稿」目标页的 1 处文字");
 	});
 

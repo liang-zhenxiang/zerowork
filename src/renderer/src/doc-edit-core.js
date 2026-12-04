@@ -213,6 +213,25 @@ export function isPptxProposal(proposal) {
 	return proposal?.kind === "pptx";
 }
 
+/** 归一化 pptx 建议的替换条目：优先 edits，旧单条建议回退成一条。 */
+export function pptxEditsOf(proposal) {
+	if (!isPptxProposal(proposal)) return [];
+	if (Array.isArray(proposal.edits) && proposal.edits.length > 0) {
+		return proposal.edits.filter(
+			(edit) =>
+				edit !== null &&
+				typeof edit === "object" &&
+				Number.isInteger(edit.slide) &&
+				typeof edit.find === "string" &&
+				typeof edit.replace === "string"
+		);
+	}
+	if (Number.isInteger(proposal.slide) && typeof proposal.find === "string" && typeof proposal.replace === "string") {
+		return [{ slide: proposal.slide, find: proposal.find, replace: proposal.replace, context: proposal.context }];
+	}
+	return [];
+}
+
 /** 这条建议是不是 xlsx 的「整行插入 / 删除」（#541 生成的 op 形态）。 */
 export function isXlsxRowProposal(proposal) {
 	return isXlsxProposal(proposal) && typeof proposal?.op === "string" && proposal.op !== "";
@@ -234,8 +253,11 @@ export function xlsxCellLabel(sheet, cell) {
 
 /** 列表项的 `+N −M`；没有记录时如实说，不摆一个不存在的 +0 −0。 */
 export function formatProposalStats(entry) {
-	// pptx v1 只有一处替换，与 docx 同一口径。
-	if (isPptxProposal(entry)) return "1 处替换";
+	// pptx 按替换条数报，与 docx 同一口径。
+	if (isPptxProposal(entry)) {
+		const count = Number.isInteger(entry?.editCount) ? entry.editCount : pptxEditsOf(entry).length;
+		return `${Math.max(1, count)} 处替换`;
+	}
 	// 行列操作（#541）是整条建议一次操作，不按单元格条数报。
 	if (isXlsxRowProposal(entry)) return "1 处结构修改";
 	// xlsx 报真实的单元格条数。
@@ -329,10 +351,16 @@ export function acceptXlsxOpSuccessText(name, sheet, op, row, rowsBefore, rowsAf
 	return `${base}${change}`;
 }
 
-/** 接受 pptx 建议的结果：说清页码，不套段 / 行口径。 */
-export function acceptPptxSuccessText(name, slide) {
+/** 接受 pptx 建议的结果：说清条数与页码集合，不套段 / 行口径。 */
+export function acceptPptxSuccessText(name, count = 1, slides = []) {
 	const file = typeof name === "string" && name !== "" ? name : "这份演示稿";
-	const page = Number.isInteger(slide) && slide >= 1 ? `第 ${slide} 页` : "目标页";
+	const pages = Array.isArray(slides)
+		? [...new Set(slides.filter((slide) => Number.isInteger(slide) && slide >= 1))].sort((a, b) => a - b)
+		: [];
+	const pageText = pages.length > 0 ? `（第 ${pages.join("、")} 页）` : "";
+	const total = Number.isInteger(count) && count > 0 ? count : 1;
+	if (total > 1) return `已替换「${file}」的 ${total} 处文字${pageText}`;
+	const page = pages.length === 1 ? `第 ${pages[0]} 页` : "目标页";
 	return `已替换「${file}」${page}的 1 处文字`;
 }
 
