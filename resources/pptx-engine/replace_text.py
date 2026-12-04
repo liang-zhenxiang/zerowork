@@ -325,13 +325,8 @@ def _parse_xml(data: bytes, part: str) -> ET.Element:
         raise PatchError("bad-xml", f"部件 {part} 不是合法 XML：{exc}") from None
 
 
-def replace_part(part_bytes: bytes, find: str, replace: str, part: str) -> tuple[bytes, list[str]]:
-    """在目标 slide 部件内替换唯一命中的文字，返回 `(新字节, 新的 a:t 文本清单)`。"""
-    if find == "":
-        raise PatchError("bad-input", "要查找的原文不能为空")
-    if find == replace:
-        raise PatchError("bad-input", "替换前后的文字相同，未做任何改动")
-
+def _prepare(part_bytes: bytes, part: str) -> tuple[str, ET.Element, list[str], list[dict[str, object]], list[re.Match[str]]]:
+    """解析并校验 a:t 结构；写回与只读 inspect 共用。"""
     try:
         xml_text = part_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -360,6 +355,17 @@ def replace_part(part_bytes: bytes, find: str, replace: str, part: str) -> tuple
                 f"部件 {part} 的第 {index + 1} 个 a:t 含无法安全定位的内容"
                 "（可能嵌入了子元素、注释或 CDATA）",
             )
+    return xml_text, root, texts, units, matches
+
+
+def replace_part(part_bytes: bytes, find: str, replace: str, part: str) -> tuple[bytes, list[str]]:
+    """在目标 slide 部件内替换唯一命中的文字，返回 `(新字节, 新的 a:t 文本清单)`。"""
+    if find == "":
+        raise PatchError("bad-input", "要查找的原文不能为空")
+    if find == replace:
+        raise PatchError("bad-input", "替换前后的文字相同，未做任何改动")
+
+    xml_text, root, texts, units, matches = _prepare(part_bytes, part)
 
     changes = _locate_changes(root, units, texts, find, replace)
     new_texts = list(texts)
@@ -377,6 +383,50 @@ def replace_part(part_bytes: bytes, find: str, replace: str, part: str) -> tuple
         cursor = match.end(2)
     pieces.append(xml_text[cursor:])
     return "".join(pieces).encode("utf-8"), new_texts
+
+
+def _paragraph_number(root: ET.Element, target: ET.Element | None) -> int:
+    if target is None:
+        return 0
+    count = 0
+    for paragraph in root.iter(_q(NS_A, "p")):
+        if not any(node.text for node in paragraph.iter(_q(NS_A, "t"))):
+            continue
+        count += 1
+        if paragraph is target:
+            return count
+    return 0
+
+
+def inspect_part(part_bytes: bytes, find: str, part: str) -> dict[str, object]:
+    """只读定位：返回页标题与命中段落的上下文。"""
+    if find == "":
+        raise PatchError("bad-input", "要查找的原文不能为空")
+    _, root, texts, units, _ = _prepare(part_bytes, part)
+    changes = _locate_changes(root, units, texts, find, "")
+    changed_index = min(changes)
+    target_text = units[changed_index]["t"]
+    target_group: list[dict[str, object]] | None = None
+    for group in _paragraph_groups(units):
+        if any(unit["t"] is target_text for unit in group):
+            target_group = group
+            break
+    if target_group is None:
+        raise PatchError("cross-run", "原文不在段落内，无法给出上下文")
+    unit_index = {id(unit["t"]): index for index, unit in enumerate(units)}
+    joined = "".join(texts[unit_index[id(unit["t"])]] for unit in target_group)
+    offset = joined.find(find)
+    if offset < 0:
+        raise PatchError("not-found", "段落拼接后仍然找不到原文")
+    title = next((text for text in texts if text.strip() != ""), "")
+    return {
+        "part": part,
+        "title": title,
+        "paragraph": _paragraph_number(root, target_group[0]["p"]),
+        "text": joined,
+        "offset": offset,
+        "length": len(find),
+    }
 
 
 def _cleanup(path: Path) -> None:
@@ -546,17 +596,50 @@ def _apply_edits(archive: zipfile.ZipFile, slide_paths: list[str],
 def build_parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(description="pptx 文本替换（v2：同格式跨 run + 批量）")
     parser.add_argument("--in", dest="source", required=True, help="输入 .pptx 路径")
-    parser.add_argument("--out", dest="target", required=True, help="输出 .pptx 路径（可覆盖）")
+    parser.add_argument("--out", dest="target", help="输出 .pptx 路径（可覆盖；inspect 模式不需要）")
     parser.add_argument("--edits-file", help=f"JSON 数组（1–{MAX_EDITS} 条 {{slide,find,replace}}）")
     parser.add_argument("--slide", type=int, help="页码（演示顺序，从 1 开始；单条模式）")
     parser.add_argument("--find", help="要替换的原文（单条模式）")
     parser.add_argument("--replace", help="替换后的文字（单条模式，可为空）")
+    parser.add_argument("--inspect", action="store_true", help="只读模式：输出页标题与命中段落上下文")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
+        if args.inspect:
+            if args.edits_file is not None or args.replace is not None:
+                raise PatchError("bad-input", "--inspect 只接受 --slide / --find，不能与批量或 --replace 同时使用")
+            if args.slide is None or args.find is None:
+                raise PatchError("bad-input", "--inspect 需要同时提供 --slide / --find")
+            if args.slide < 1:
+                raise PatchError("bad-input", f"页码必须 >= 1（收到 {args.slide}）")
+            inspect_source = Path(args.source)
+            if not inspect_source.is_file():
+                raise PatchError("io-error", f"输入文件不存在或不是普通文件：{inspect_source}")
+            try:
+                inspect_archive = zipfile.ZipFile(inspect_source, "r")
+            except zipfile.BadZipFile as exc:
+                raise PatchError("not-pptx", f"{inspect_source} 不是有效的 .pptx 包：{exc}") from None
+            with inspect_archive as archive:
+                if CONTENT_TYPES not in archive.namelist():
+                    raise PatchError("not-pptx", f"{inspect_source} 缺少 {CONTENT_TYPES}，不是有效的 .pptx 包")
+                paths = _slide_paths(archive)
+                if args.slide > len(paths):
+                    raise PatchError(
+                        "missing-slide",
+                        f"页码 {args.slide} 超出范围：这份演示稿共 {len(paths)} 页（页码按演示顺序，从 1 开始）。",
+                    )
+                part = paths[args.slide - 1]
+                if part not in archive.namelist():
+                    raise PatchError("not-pptx", f"演示稿索引指向 {part}，但包里没有这个部件")
+                context = inspect_part(archive.read(part), args.find, part)
+            context["slide"] = args.slide
+            _write_json_line(sys.stdout, {"ok": True, "slide": args.slide, "part": part, "context": context})
+            return EXIT_OK
+        if args.target is None:
+            raise PatchError("bad-input", "写入模式需要 --out（只读定位请加 --inspect）")
         single = args.slide is not None or args.find is not None or args.replace is not None
         if args.edits_file is not None and single:
             raise PatchError("bad-input", "--edits-file 与 --slide/--find/--replace 不能同时给出")
