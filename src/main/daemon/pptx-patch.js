@@ -267,6 +267,88 @@ async function patchPptx(req, run = defaultRun) {
 	}
 }
 
+function normalizeInspectRequest(req) {
+	if (typeof req !== "object" || req === null) {
+		throw new PptxPatchError("bad-request", "inspectPptx 的请求必须是对象");
+	}
+	if (!Number.isInteger(req.slide) || req.slide < 1) {
+		throw new PptxPatchError("bad-request", `inspectPptx 的 slide 必须是 >= 1 的整数（收到 ${String(req.slide)}）`);
+	}
+	return {
+		python: requireNonEmptyString(req.python, "python"),
+		engineDir: requireNonEmptyString(req.engineDir, "engineDir"),
+		inputPath: requireNonEmptyString(req.inputPath, "inputPath"),
+		slide: req.slide,
+		find: requireNonEmptyString(req.find, "find"),
+		timeoutMs: optionalPositiveNumber(req.timeoutMs, "timeoutMs", DEFAULT_TIMEOUT_MS),
+		maxOutputBytes: optionalPositiveNumber(req.maxOutputBytes, "maxOutputBytes", DEFAULT_MAX_OUTPUT_BYTES),
+	};
+}
+
+function parseInspectSuccess(stdout) {
+	let parsed;
+	try {
+		parsed = JSON.parse(stdout.trim());
+	} catch {
+		throw contractError(`stdout 不是 JSON：${excerpt(stdout)}`);
+	}
+	if (typeof parsed !== "object" || parsed === null || parsed.ok !== true) {
+		throw contractError(`stdout 缺少 ok:true：${excerpt(stdout)}`);
+	}
+	const { slide, part, context } = parsed;
+	if (!Number.isInteger(slide) || slide < 1) throw contractError("slide 字段不是正整数");
+	if (typeof part !== "string" || !part.startsWith("ppt/slides/")) throw contractError("part 字段不是幻灯片部件");
+	if (typeof context !== "object" || context === null) throw contractError("context 字段缺失");
+	const { title, paragraph, text, offset, length } = context;
+	if (typeof title !== "string") throw contractError("context.title 不是字符串");
+	if (!Number.isInteger(paragraph) || paragraph < 0) throw contractError("context.paragraph 不是非负整数");
+	if (typeof text !== "string") throw contractError("context.text 不是字符串");
+	if (!Number.isInteger(offset) || offset < 0) throw contractError("context.offset 不是非负整数");
+	if (!Number.isInteger(length) || length <= 0) throw contractError("context.length 不是正整数");
+	return { slide, part, title, paragraph, text, offset, length };
+}
+
+/** 只读定位：页标题与命中段落上下文；不写任何文件。 */
+async function inspectPptx(req, run = defaultRun) {
+	const options = normalizeInspectRequest(req);
+	if (typeof run !== "function") {
+		throw new PptxPatchError("bad-request", "inspectPptx 的 run 参数必须是函数");
+	}
+	const outcome = await run({
+		command: options.python,
+		args: [
+			join(options.engineDir, DEFAULT_PATCH_SCRIPT),
+			`--in=${options.inputPath}`,
+			`--slide=${options.slide}`,
+			`--find=${options.find}`,
+			"--inspect",
+		],
+		cwd: options.engineDir,
+		env: { PYTHONPATH: options.engineDir },
+		timeoutMs: options.timeoutMs,
+		maxOutputBytes: options.maxOutputBytes,
+	}).catch((error) => {
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new PptxPatchError("spawn-failed", `Python 调用失败：${detail}（${options.python}）`);
+	});
+	if (typeof outcome !== "object" || outcome === null) {
+		throw contractError("run 没有返回 { code, stdout, stderr } 形态的结果");
+	}
+	if (outcome.timedOut === true) {
+		throw new PptxPatchError("timeout", `pptx 上下文读取超时（>${options.timeoutMs}ms）`);
+	}
+	if (outcome.outputTruncated === true) {
+		throw new PptxPatchError("output-too-large", `引擎输出超过上限（${options.maxOutputBytes} 字节）`);
+	}
+	if (outcome.code === null) {
+		throw new PptxPatchError("spawn-failed", `Python 未能启动：${outcome.error ?? "未知原因"}（${options.python}）`);
+	}
+	const stdout = typeof outcome.stdout === "string" ? outcome.stdout : "";
+	const stderr = typeof outcome.stderr === "string" ? outcome.stderr : "";
+	if (outcome.code === 0) return parseInspectSuccess(stdout);
+	throw parseFailure(stderr, outcome.code);
+}
+
 export {
 	DEFAULT_MAX_OUTPUT_BYTES,
 	DEFAULT_PATCH_SCRIPT,
@@ -274,7 +356,10 @@ export {
 	ENGINE_FAILURE_HINTS,
 	MAX_EDITS,
 	PptxPatchError,
+	normalizeInspectRequest,
 	normalizeRequest,
+	parseInspectSuccess,
 	parsePatchSuccess,
 	patchPptx,
+	inspectPptx,
 };

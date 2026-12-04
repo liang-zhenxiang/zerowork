@@ -21,6 +21,7 @@ import JSZip from "jszip";
 import {
 	DEFAULT_PATCH_SCRIPT,
 	PptxPatchError,
+	inspectPptx,
 	normalizeRequest,
 	patchPptx,
 } from "../../src/main/daemon/pptx-patch.js";
@@ -104,6 +105,13 @@ const OK = {
 	bytes_before: 21,
 	bytes_after: 24,
 	other_entries_unchanged: true,
+};
+
+const OK_INSPECT = {
+	ok: true,
+	slide: 1,
+	part: SLIDE1,
+	context: { part: SLIDE1, title: "季度报告", paragraph: 2, text: "本季度营收增长", offset: 0, length: 7, slide: 1 },
 };
 
 const OK_BATCH = {
@@ -222,6 +230,35 @@ describe("契约：请求与解析", () => {
 		]);
 		expect(result).toEqual({ edits: 2, slides: [1, 2], entries: 6, changed: 2, otherEntriesUnchanged: true });
 		expect(existsSync(seenPath)).toBe(false);
+	});
+
+	it("inspect：请求翻译与上下文解析", async () => {
+		const { run, calls } = fakeRun({ code: 0, stdout: `${JSON.stringify(OK_INSPECT)}\n`, stderr: "" });
+		const result = await inspectPptx(
+			{ python: "python3", engineDir: join(ROOT, "resources", "pptx-engine"), inputPath: BASIC, slide: 1, find: "本季度营收增长" },
+			run,
+		);
+		expect(result).toEqual({
+			slide: 1,
+			part: SLIDE1,
+			title: "季度报告",
+			paragraph: 2,
+			text: "本季度营收增长",
+			offset: 0,
+			length: 7,
+		});
+		expect(calls[0].args).toEqual([ENGINE, `--in=${BASIC}`, "--slide=1", "--find=本季度营收增长", "--inspect"]);
+		expect(calls[0].args).not.toContain("--out");
+	});
+
+	it("inspect：错误的 context 字段被判为契约外", async () => {
+		for (const patch of [{ context: null }, { context: { ...OK_INSPECT.context, length: 0 } }, { context: { ...OK_INSPECT.context, offset: -1 } }]) {
+			const { run } = fakeRun({ code: 0, stdout: `${JSON.stringify({ ...OK_INSPECT, ...patch })}\n`, stderr: "" });
+			const error = await capture(
+				inspectPptx({ python: "python3", engineDir: "x", inputPath: "/tmp/a.pptx", slide: 1, find: "x" }, run),
+			);
+			expect(error.code).toBe("engine-output-invalid");
+		}
 	});
 
 	it("normalizeRequest 允许空 replace（删除文字）", () => {
@@ -405,6 +442,33 @@ describeEngine("真跑引擎（需要 python3 / python / py -3；本机没有解
 		expect(notZip.status).toBe(1);
 		expect(JSON.parse(notZip.stderr.trim()).code).toBe("not-pptx");
 		expectNoOutput(never);
+	});
+
+	it("只读 inspect：单 run / 跨 run 的标题、段落与偏移正确，原文件不变", async () => {
+		const before = sha256Bytes(readFileSync(BASIC));
+		const single = runEngine([`--in=${BASIC}`, "--slide=1", "--find=本季度营收增长", "--inspect"]);
+		expect(single.status, single.stderr).toBe(0);
+		expect(JSON.parse(single.stdout.trim()).context).toMatchObject({
+			title: "季度报告",
+			paragraph: 2,
+			text: "本季度营收增长",
+			offset: 0,
+			length: 7,
+		});
+		const cross = runEngine([`--in=${BASIC}`, "--slide=1", "--find=跨 run 的文本", "--inspect"]);
+		expect(cross.status, cross.stderr).toBe(0);
+		const context = JSON.parse(cross.stdout.trim()).context;
+		expect(context.text).toBe("跨 run 的文本");
+		expect(context.paragraph).toBe(3);
+		expect(context.offset).toBe(0);
+		/* 只读：原文件字节完全不变，也不会产出输出文件。 */
+		expect(sha256Bytes(readFileSync(BASIC))).toBe(before);
+	});
+
+	it("只读 inspect：找不到时返回可读错误", () => {
+		const result = runEngine([`--in=${BASIC}`, "--slide=1", "--find=不存在的文字", "--inspect"]);
+		expect(result.status).toBe(1);
+		expect(JSON.parse(result.stderr.trim()).code).toBe("not-found");
 	});
 
 	it("替换前后相同 / 空原文 → bad-input", () => {
