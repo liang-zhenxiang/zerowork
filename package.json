@@ -144,7 +144,7 @@
     "test:gui:doc-edit-base": "node tests/e2e/gui-doc-edit-base.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "^0.6.0",
     "electron-updater": "^6.8.11",
