@@ -69,6 +69,7 @@ function startWriteServer() {
 					text.includes("xlsx 行复杂") ||
 					text.includes("pptx 替换") ||
 					text.includes("pptx 跨 run") ||
+					text.includes("pptx 批量") ||
 					text.includes("正常写入")
 				) {
 					intentIndex = index;
@@ -86,7 +87,10 @@ function startWriteServer() {
 			 *   · 「docx 替换」→ 能成功的唯一命中，用来验证建议生成与接受后的保真；
 			 *   · 「docx 跨 run」→ 夹具里被 Word 拆开的那段文字，应当被引擎拒绝。
 			 */
-			const wantsPptxCrossRun = userText.includes("pptx 跨 run");
+			const wantsPptxCrossSuccess = userText.includes("pptx 跨 run 成功");
+			const wantsPptxBatchFail = userText.includes("pptx 批量失败");
+			const wantsPptxBatch = !wantsPptxBatchFail && userText.includes("pptx 批量");
+			const wantsPptxCrossRun = !wantsPptxCrossSuccess && userText.includes("pptx 跨 run");
 			const wantsPptxReplace = !wantsPptxCrossRun && userText.includes("pptx 替换");
 			const wantsXlsxRowComplex = userText.includes("xlsx 行复杂");
 			const wantsXlsxRowInsert = userText.includes("xlsx 行插入");
@@ -99,6 +103,42 @@ function startWriteServer() {
 			const wantsDocxCrossRunMerged = userText.includes("docx 跨 run 成功");
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
 			if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				(wantsPptxBatch || wantsPptxBatchFail || wantsPptxCrossSuccess)
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_pptx_v2_${requests.length}`,
+							type: "function",
+							function: {
+								name: "pptx_replace",
+								arguments: JSON.stringify(
+									wantsPptxCrossSuccess
+										? { path: "跨run成功.pptx", slide: 1, find: "跨 run 的文本", replace: "合并后的整句" }
+										: wantsPptxBatchFail
+											? {
+													path: "批量失败演示.pptx",
+													edits: [
+															{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+														{ slide: 1, find: "不存在的整句", replace: "x" },
+														],
+												}
+											: {
+													path: "批量演示.pptx",
+													edits: [
+														{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+														{ slide: 2, find: "第二页内容", replace: "新第二页" },
+													],
+												},
+									),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
 				!afterLastUser.some((message) => message.role === "tool") &&
 				(wantsPptxReplace || wantsPptxCrossRun)
 			) {
@@ -638,6 +678,21 @@ function readDocView() {
 			pptxBefore: (card?.querySelector('[data-pptx-block="before"] .rv-hunk-line')?.textContent ?? "").trim(),
 			pptxAfter: (card?.querySelector('[data-pptx-block="after"] .rv-hunk-line')?.textContent ?? "").trim(),
 			pptxNote: (card?.querySelector("[data-pptx-note]")?.textContent ?? "").trim(),
+			/* pptx v2：多条勾选、上下文与丢弃提示。 */
+			pptxEdits: card === null
+				? []
+				: [...card.querySelectorAll("[data-pptx-edit]")].map((node) => ({
+						edit: node.getAttribute("data-pptx-edit"),
+						checked: node.querySelector("input[type=checkbox]")?.checked ?? false,
+						label: node.querySelector("input[type=checkbox]")?.getAttribute("aria-label") ?? "",
+						slide: (node.querySelector("[data-pptx-slide]")?.textContent ?? "").trim(),
+						before: (node.querySelector('[data-pptx-block$="-before"] .rv-hunk-line')?.textContent ?? "").trim(),
+						after: (node.querySelector('[data-pptx-block$="-after"] .rv-hunk-line')?.textContent ?? "").trim(),
+					})),
+			pptxSummary: (card?.querySelector("[data-pptx-summary]")?.textContent ?? "").trim(),
+			pptxDiscard: (card?.querySelector("[data-pptx-discard]")?.textContent ?? "").trim(),
+			pptxContext: (card?.querySelector("[data-pptx-context]")?.textContent ?? "").trim(),
+			pptxContextMissing: card?.querySelector("[data-pptx-context-missing]") !== null,
 			docxDiscard: (card?.querySelector("[data-docx-discard]")?.textContent ?? "").trim(),
 			hasCheckbox: card === null ? false : card.querySelector(".rv-hunk-head input[type=checkbox]") !== null,
 			hunkToolButtons: card === null ? 0 : card.querySelectorAll(".rv-hunk-tools button").length,
@@ -2104,6 +2159,148 @@ await h.check("pptx：跨 run 目标直接写回被拒绝、原文件不变", as
 	assert.match(toolText, /cross-run|拆在多个 run/, `工具结果里没有跨 run 原因：${toolText.slice(0, 400)}`);
 	assert.match(toolText, /PowerPoint/, "拒绝没有给出「在 PowerPoint 里手改」的指引");
 	assert.deepEqual(readFileSync(target), before, "跨 run 被拒绝时不该改动文件字节");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+/* ══════════════════════════════════════════════════════════════════════
+ * pptx v2（#571–#574）：跨 run 合并、批量逐条勾选、第 2 条失败整次不写。
+ * 建议仍由真实工具调用生成；接受走工作台/applyDocEdit 的真实链路。
+ * ══════════════════════════════════════════════════════════════════════ */
+const PPTX_BATCH_NAME = "批量演示.pptx";
+
+await h.check("pptx v2：批量建议逐条勾选，只写勾选项", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("pptx v2：批量建议逐条勾选，只写勾选项", "Python 运行时未就绪：接受与保真断言需要内置运行时");
+	}
+	const cwd = await sessionCwd();
+	const target = join(cwd, PPTX_BATCH_NAME);
+	copyFileSync(PPTX_FIXTURE, target);
+	const before = readFileSync(target);
+	writeFileSync(`${target}.orig`, before);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "pptx 批量：改两处");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "pptx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "pptx 批量建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), before, "建议阶段不该写盘");
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.edits.length, 2);
+	assert.equal(detail.edits[1].slide, 2);
+
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === PPTX_BATCH_NAME),
+		"左栏列出批量 pptx 建议"
+	);
+	await win.evaluate((name) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${name}，`)
+		);
+		row?.click();
+	}, PPTX_BATCH_NAME);
+	const view = await waitDocView(
+		(state) => state.pptx === true && state.cardName === PPTX_BATCH_NAME && state.pptxEdits.length === 2,
+		"批量建议卡渲染两条"
+	);
+	await h.waitForSettled();
+	assert.equal(view.pptxEdits[0].checked, true);
+	assert.equal(view.pptxEdits[1].checked, true);
+	assert.match(view.pptxEdits[0].label, /第 1 处：第 1 页/);
+	assert.match(view.pptxEdits[1].slide, /第 2 页/);
+	assert.match(view.pptxSummary, /已选 2 \/ 2 处/);
+	assert.equal(view.pptxDiscard, "", "全选时不该出现丢弃提示");
+	/* 有上下文就带页码/标题/段落；没有则如实说不可用（不硬性要求运行时）。 */
+	assert.ok(view.pptxContext !== "" || view.pptxContextMissing, "既没有上下文也没有「不可用」说明");
+	assert.equal(view.actions.find((action) => action.text.startsWith("接受替换"))?.text, "接受替换（2 处）");
+	await h.waitForSettled();
+	await h.shoot("pptx-v2-batch");
+
+	await win.evaluate(() => {
+		document.querySelectorAll("[data-pptx-edit] input[type=checkbox]")[1].click();
+	});
+	const one = await waitDocView(
+		(state) => state.pptxEdits.length === 2 && state.pptxEdits[1].checked === false,
+		"取消第二处后勾选态更新"
+	);
+	assert.match(one.pptxSummary, /已选 1 \/ 2 处/);
+	assert.match(one.pptxDiscard, /未勾选的 1 处会在接受时一并丢弃/);
+	assert.equal(one.actions.find((action) => action.text.startsWith("接受替换"))?.text, "接受替换（1 处）");
+	await clickInDocCard("接受替换（1 处）");
+	await waitDocView(
+		(state) => state.toasts.some((text) => text.includes(`已替换「${PPTX_BATCH_NAME}」第 1 页的 1 处文字`)),
+		"接受后 toast 报页码"
+	);
+
+	const after = await inspectPptx(py, target);
+	const base = await inspectPptx(py, PPTX_FIXTURE);
+	assert.ok(after.slides["ppt/slides/slide1.xml"].includes("新营收"), "勾选的第 1 页没有写回");
+	assert.ok(after.slides["ppt/slides/slide2.xml"].includes("第二页内容"), "未勾选的第 2 页被写了");
+	const changed = after.entries
+		.filter((entry, index) => entry.sha256 !== base.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changed, ["ppt/slides/slide1.xml"], `不该改动的条目：${changed.join(", ")}`);
+});
+
+await h.check("pptx v2：同格式跨 run 接受后合并为整句、其余条目不变", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("pptx v2：同格式跨 run 接受后合并为整句、其余条目不变", "Python 运行时未就绪：接受与保真断言需要内置运行时");
+	}
+	const cwd = await sessionCwd();
+	const target = join(cwd, "跨run成功.pptx");
+	copyFileSync(PPTX_FIXTURE, target);
+	const before = readFileSync(target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "pptx 跨 run 成功：合并那段文字");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "pptx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "跨 run 成功建议出现" }
+	);
+	const accepted = await win.evaluate((id) => globalThis.kami.applyDocEdit(id, [0]), proposal.id);
+	assert.equal(accepted?.proposalDeleted, true, `接受结果不对：${JSON.stringify(accepted)}`);
+
+	const after = await inspectPptx(py, target);
+	const base = await inspectPptx(py, PPTX_FIXTURE);
+	assert.ok(after.slides["ppt/slides/slide1.xml"].includes("合并后的整句"), "跨 run 没有合并成整句");
+	assert.ok(!after.slides["ppt/slides/slide1.xml"].includes("跨 run "), "第一个 run 的旧文字仍在");
+	const changed = after.entries
+		.filter((entry, index) => entry.sha256 !== base.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changed, ["ppt/slides/slide1.xml"], `不该改动的条目：${changed.join(", ")}`);
+	writeFileSync(`${target}.orig`, before);
+});
+
+await h.check("pptx v2：批量第 2 条失败 → 整次不写、错误指明第 2 条", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("pptx v2：批量第 2 条失败 → 整次不写、错误指明第 2 条", "Python 运行时未就绪：引擎拒绝需要内置运行时");
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const cwd = await sessionCwd();
+	const target = join(cwd, "批量失败演示.pptx");
+	copyFileSync(PPTX_FIXTURE, target);
+	const before = readFileSync(target);
+	const base = mock.requests.length;
+
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "pptx 批量失败：改两处");
+	const second = await waitUntil(
+		() => (mock.requests.length >= base + 2 ? mock.requests[base + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带批量工具结果的第 2 轮" }
+	);
+	const toolMessages = (second.body?.messages ?? []).filter((message) => message.role === "tool");
+	const toolText = JSON.stringify(toolMessages.at(-1));
+	assert.match(toolText, /第 2 条/, `错误没有指明第 2 条：${toolText.slice(0, 400)}`);
+	assert.deepEqual(readFileSync(target), before, "整次不该写盘");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 
