@@ -113,7 +113,7 @@ function startWriteServer() {
 								arguments: JSON.stringify({
 									path: wantsPptxCrossRun ? "跨run演示.pptx" : "演示稿工具链.pptx",
 									slide: 1,
-									find: wantsPptxCrossRun ? "跨 run 的文本" : "本季度营收增长",
+									find: wantsPptxCrossRun ? "格式 不同" : "本季度营收增长",
 									replace: wantsPptxCrossRun ? "改掉" : "本季度净收入增长",
 								}),
 							},

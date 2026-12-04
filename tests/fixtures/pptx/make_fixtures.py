@@ -86,6 +86,9 @@ SLIDE1 = SLIDE_HEAD.format(
             paragraph("季度报告", size="4000", bold=True),
             paragraph("本季度营收增长"),
             paragraph("跨 run ", "的文本"),
+            # 不同格式的跨 run：用于验证 v2 仍然拒绝
+            '<a:p><a:r><a:rPr lang="zh-CN" sz="2400" b="1"/><a:t>格式 </a:t></a:r>'
+            '<a:r><a:rPr lang="zh-CN" sz="2400"/><a:t>不同</a:t></a:r></a:p>',
             paragraph("重复文字"),
             paragraph("重复文字"),
         ]

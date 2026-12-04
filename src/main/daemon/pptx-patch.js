@@ -10,10 +10,13 @@
  *
  * 不做路径 / 哈希校验与修订模式（那是工具层 #560 的事）。
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultRun } from "./doc-extract.js";
 
 const DEFAULT_PATCH_SCRIPT = "replace_text.py";
+const MAX_EDITS = 20;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
 
@@ -24,7 +27,7 @@ const ENGINE_FAILURE_HINTS = {
 	"missing-slide": "幻灯片不存在",
 	"not-found": "在目标幻灯片里找不到要替换的原文",
 	"multiple-matches": "原文在目标幻灯片里多处命中，无法确定改哪一处",
-	"cross-run": "原文被拆在多个 run 中，v1 不支持直接写回",
+	"cross-run": "原文被拆在多个 run 中，且格式不一致或中间有换行，v2 不支持合并",
 	"bad-xml": "幻灯片不是合法 XML",
 	"io-error": "读写文件失败",
 	"self-check-failed": "写后自检失败，原文件未被修改",
@@ -69,6 +72,44 @@ function normalizeRequest(req) {
 	const engineDir = requireNonEmptyString(req.engineDir, "engineDir");
 	const inputPath = requireNonEmptyString(req.inputPath, "inputPath");
 	const outputPath = requireNonEmptyString(req.outputPath, "outputPath");
+	const normalizeEdit = (item, where) => {
+		if (typeof item !== "object" || item === null || Array.isArray(item)) {
+			throw new PptxPatchError("bad-request", `${where}必须是对象 { slide, find, replace }`);
+		}
+		const find = requireNonEmptyString(item.find, `${where}.find`);
+		if (typeof item.replace !== "string") {
+			throw new PptxPatchError("bad-request", `${where}缺少 replace（必须是字符串，允许为空）`);
+		}
+		if (item.replace.includes("\0")) throw new PptxPatchError("bad-request", `${where}的 replace 含 NUL 字符`);
+		if (!Number.isInteger(item.slide) || item.slide < 1) {
+			throw new PptxPatchError("bad-request", `${where}的 slide 必须是 >= 1 的整数（收到 ${String(item.slide)}）`);
+		}
+		return { slide: item.slide, find, replace: item.replace };
+	};
+
+	const hasEdits = req.edits !== void 0;
+	const hasSingle = req.slide !== void 0 || req.find !== void 0 || req.replace !== void 0;
+	if (hasEdits && hasSingle) {
+		throw new PptxPatchError("bad-request", "patchPptx 的 edits 与单条参数（slide/find/replace）不能同时给出");
+	}
+	if (hasEdits) {
+		if (!Array.isArray(req.edits) || req.edits.length === 0) {
+			throw new PptxPatchError("bad-request", "patchPptx 的 edits 必须是非空数组（至少一条 { slide, find, replace }）");
+		}
+		if (req.edits.length > MAX_EDITS) {
+			throw new PptxPatchError("bad-request", `patchPptx 一次最多 ${MAX_EDITS} 条替换（收到 ${req.edits.length} 条）`);
+		}
+		return {
+			python,
+			engineDir,
+			scriptPath: join(engineDir, DEFAULT_PATCH_SCRIPT),
+			inputPath,
+			outputPath,
+			edits: req.edits.map((item, index) => normalizeEdit(item, `edits[${index}]`)),
+			timeoutMs: optionalPositiveNumber(req.timeoutMs, "timeoutMs", DEFAULT_TIMEOUT_MS),
+			maxOutputBytes: optionalPositiveNumber(req.maxOutputBytes, "maxOutputBytes", DEFAULT_MAX_OUTPUT_BYTES),
+		};
+	}
 	const find = requireNonEmptyString(req.find, "find");
 	if (typeof req.replace !== "string") {
 		throw new PptxPatchError("bad-request", "patchPptx 缺少必填参数 replace（必须是字符串，允许为空）");
@@ -94,15 +135,14 @@ function normalizeRequest(req) {
 }
 
 /** `--find` / `--replace` 用 `=` 形式：原文以 `-` 开头时不会被 argparse 当成选项。 */
-function buildPatchArgs(options) {
-	return [
-		options.scriptPath,
-		`--in=${options.inputPath}`,
-		`--out=${options.outputPath}`,
-		`--slide=${options.slide}`,
-		`--find=${options.find}`,
-		`--replace=${options.replace}`,
-	];
+function buildPatchArgs(options, editsFile) {
+	const args = [options.scriptPath, `--in=${options.inputPath}`, `--out=${options.outputPath}`];
+	if (editsFile !== void 0) {
+		args.push(`--edits-file=${editsFile}`);
+		return args;
+	}
+	args.push(`--slide=${options.slide}`, `--find=${options.find}`, `--replace=${options.replace}`);
+	return args;
 }
 
 function contractError(detail) {
@@ -120,6 +160,8 @@ function parsePatchSuccess(stdout) {
 		throw contractError(`stdout 缺少 ok:true：${excerpt(stdout)}`);
 	}
 	const {
+		edits,
+		slides,
 		slide,
 		part,
 		entries,
@@ -128,16 +170,29 @@ function parsePatchSuccess(stdout) {
 		bytes_after: bytesAfter,
 		other_entries_unchanged: otherEntriesUnchanged,
 	} = parsed;
-	if (!Number.isInteger(slide) || slide < 1) throw contractError(`slide 字段不是正整数（收到 ${String(slide)}）`);
-	if (typeof part !== "string" || !part.startsWith("ppt/slides/")) {
-		throw contractError(`part 字段不是幻灯片部件（收到 ${String(part)}）`);
+	if (!Number.isInteger(edits) || edits < 1 || edits > MAX_EDITS) {
+		throw contractError(`edits 字段不是 1–${MAX_EDITS} 的整数（收到 ${String(edits)}）`);
+	}
+	if (!Array.isArray(slides) || slides.length === 0 || slides.some((value) => !Number.isInteger(value) || value < 1)) {
+		throw contractError("slides 字段不是非空的正整数数组");
 	}
 	if (!Number.isInteger(entries) || entries < 1) throw contractError("entries 字段不是正整数");
-	if (changed !== 1) throw contractError(`changed 字段应为 1（收到 ${String(changed)}）`);
-	if (!Number.isInteger(bytesBefore) || bytesBefore < 0) throw contractError("bytes_before 字段不是非负整数");
-	if (!Number.isInteger(bytesAfter) || bytesAfter < 0) throw contractError("bytes_after 字段不是非负整数");
+	if (changed !== edits) throw contractError(`changed 字段应为 ${edits}（收到 ${String(changed)}）`);
 	if (otherEntriesUnchanged !== true) throw contractError("other_entries_unchanged 字段不为 true");
-	return { slide, part, entries, changed, bytesBefore, bytesAfter, otherEntriesUnchanged };
+	const result = { edits, slides, entries, changed, otherEntriesUnchanged };
+	if (slide !== void 0) {
+		if (!Number.isInteger(slide) || slide < 1) throw contractError(`slide 字段不是正整数（收到 ${String(slide)}）`);
+		if (typeof part !== "string" || !part.startsWith("ppt/slides/")) {
+			throw contractError(`part 字段不是幻灯片部件（收到 ${String(part)}）`);
+		}
+		if (!Number.isInteger(bytesBefore) || bytesBefore < 0) throw contractError("bytes_before 字段不是非负整数");
+		if (!Number.isInteger(bytesAfter) || bytesAfter < 0) throw contractError("bytes_after 字段不是非负整数");
+		result.slide = slide;
+		result.part = part;
+		result.bytesBefore = bytesBefore;
+		result.bytesAfter = bytesAfter;
+	}
+	return result;
 }
 
 function parseFailure(stderr, exitCode) {
@@ -172,33 +227,44 @@ async function patchPptx(req, run = defaultRun) {
 	if (typeof run !== "function") {
 		throw new PptxPatchError("bad-request", "patchPptx 的 run 参数必须是函数");
 	}
-	const outcome = await run({
-		command: options.python,
-		args: buildPatchArgs(options),
-		cwd: options.engineDir,
-		env: { PYTHONPATH: options.engineDir },
-		timeoutMs: options.timeoutMs,
-		maxOutputBytes: options.maxOutputBytes,
-	}).catch((error) => {
-		const detail = error instanceof Error ? error.message : String(error);
-		throw new PptxPatchError("spawn-failed", `Python 调用失败：${detail}（${options.python}）`);
-	});
-	if (typeof outcome !== "object" || outcome === null) {
-		throw contractError("run 没有返回 { code, stdout, stderr } 形态的结果");
+	let editsFile;
+	let editsDir;
+	if (options.edits !== void 0) {
+		editsDir = mkdtempSync(join(tmpdir(), "zerowork-pptx-edits-"));
+		editsFile = join(editsDir, "edits.json");
+		writeFileSync(editsFile, JSON.stringify(options.edits), "utf8");
 	}
-	if (outcome.timedOut === true) {
-		throw new PptxPatchError("timeout", `pptx 替换超时（>${options.timeoutMs}ms）。可重试一次；反复超时请检查文件是否过大或磁盘异常。`);
+	try {
+		const outcome = await run({
+			command: options.python,
+			args: buildPatchArgs(options, editsFile),
+			cwd: options.engineDir,
+			env: { PYTHONPATH: options.engineDir },
+			timeoutMs: options.timeoutMs,
+			maxOutputBytes: options.maxOutputBytes,
+		}).catch((error) => {
+			const detail = error instanceof Error ? error.message : String(error);
+			throw new PptxPatchError("spawn-failed", `Python 调用失败：${detail}（${options.python}）`);
+		});
+		if (typeof outcome !== "object" || outcome === null) {
+			throw contractError("run 没有返回 { code, stdout, stderr } 形态的结果");
+		}
+		if (outcome.timedOut === true) {
+			throw new PptxPatchError("timeout", `pptx 替换超时（>${options.timeoutMs}ms）。可重试一次；反复超时请检查文件是否过大或磁盘异常。`);
+		}
+		if (outcome.outputTruncated === true) {
+			throw new PptxPatchError("output-too-large", `引擎输出超过上限（${options.maxOutputBytes} 字节）`);
+		}
+		if (outcome.code === null) {
+			throw new PptxPatchError("spawn-failed", `Python 未能启动：${outcome.error ?? "未知原因"}（${options.python}）`);
+		}
+		const stdout = typeof outcome.stdout === "string" ? outcome.stdout : "";
+		const stderr = typeof outcome.stderr === "string" ? outcome.stderr : "";
+		if (outcome.code === 0) return parsePatchSuccess(stdout);
+		throw parseFailure(stderr, outcome.code);
+	} finally {
+		if (editsDir !== void 0) rmSync(editsDir, { recursive: true, force: true });
 	}
-	if (outcome.outputTruncated === true) {
-		throw new PptxPatchError("output-too-large", `引擎输出超过上限（${options.maxOutputBytes} 字节）`);
-	}
-	if (outcome.code === null) {
-		throw new PptxPatchError("spawn-failed", `Python 未能启动：${outcome.error ?? "未知原因"}（${options.python}）`);
-	}
-	const stdout = typeof outcome.stdout === "string" ? outcome.stdout : "";
-	const stderr = typeof outcome.stderr === "string" ? outcome.stderr : "";
-	if (outcome.code === 0) return parsePatchSuccess(stdout);
-	throw parseFailure(stderr, outcome.code);
 }
 
 export {
@@ -206,6 +272,7 @@ export {
 	DEFAULT_PATCH_SCRIPT,
 	DEFAULT_TIMEOUT_MS,
 	ENGINE_FAILURE_HINTS,
+	MAX_EDITS,
 	PptxPatchError,
 	normalizeRequest,
 	parsePatchSuccess,

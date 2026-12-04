@@ -95,6 +95,8 @@ async function capture(promise) {
 
 const OK = {
 	ok: true,
+	edits: 1,
+	slides: [1],
 	slide: 1,
 	part: SLIDE1,
 	entries: 6,
@@ -104,18 +106,29 @@ const OK = {
 	other_entries_unchanged: true,
 };
 
+const OK_BATCH = {
+	ok: true,
+	edits: 2,
+	slides: [1, 2],
+	entries: 6,
+	changed: 2,
+	other_entries_unchanged: true,
+};
+
 describe("契约：请求与解析", () => {
 	it("请求翻译成 CLI 参数，成功输出映射为驼峰字段", async () => {
 		const { run, calls } = fakeRun({ code: 0, stdout: `${JSON.stringify(OK)}\n`, stderr: "" });
 		const result = await patchPptx(makeReq(), run);
 		expect(result).toEqual({
-			slide: 1,
-			part: SLIDE1,
+			edits: 1,
+			slides: [1],
 			entries: 6,
 			changed: 1,
+			otherEntriesUnchanged: true,
+			slide: 1,
+			part: SLIDE1,
 			bytesBefore: 21,
 			bytesAfter: 24,
-			otherEntriesUnchanged: true,
 		});
 		expect(calls[0].args).toEqual([
 			ENGINE,
@@ -134,6 +147,10 @@ describe("契约：请求与解析", () => {
 		["find 为空", { find: "" }],
 		["replace 不是字符串", { replace: undefined }],
 		["缺 outputPath", { outputPath: "" }],
+		["edits 为空", { slide: void 0, find: void 0, replace: void 0, edits: [] }],
+		["edits 与单条同时给出", { edits: [{ slide: 1, find: "x", replace: "y" }] }],
+		["edits 超过 20 条", { slide: void 0, find: void 0, replace: void 0, edits: Array.from({ length: 21 }, () => ({ slide: 1, find: "x", replace: "y" })) }],
+		["edits 的 slide 为 0", { slide: void 0, find: void 0, replace: void 0, edits: [{ slide: 0, find: "x", replace: "y" }] }],
 	])("参数不合法（%s）→ bad-request，且不启动进程", async (_label, overrides) => {
 		const { run, calls } = fakeRun({ code: 0, stdout: `${JSON.stringify(OK)}\n`, stderr: "" });
 		const error = await capture(patchPptx(makeReq(overrides), run));
@@ -161,13 +178,50 @@ describe("契约：请求与解析", () => {
 	});
 
 	it("成功 JSON 字段不合约 / 超时 / 未启动 / 非契约输出", async () => {
-		for (const patch of [{ changed: 2 }, { slide: 0 }, { part: "ppt/other.xml" }, { entries: 0 }, { other_entries_unchanged: false }]) {
+		for (const patch of [
+			{ changed: 2 },
+			{ edits: 0 },
+			{ slides: [] },
+			{ slide: 0 },
+			{ part: "ppt/other.xml" },
+			{ entries: 0 },
+			{ other_entries_unchanged: false },
+		]) {
 			const { run } = fakeRun({ code: 0, stdout: `${JSON.stringify({ ...OK, ...patch })}\n`, stderr: "" });
 			expect((await capture(patchPptx(makeReq(), run))).code).toBe("engine-output-invalid");
 		}
 		expect((await capture(patchPptx(makeReq(), fakeRun({ code: null, timedOut: true, stdout: "", stderr: "" }).run))).code).toBe("timeout");
 		expect((await capture(patchPptx(makeReq(), fakeRun({ code: null, stdout: "", stderr: "", error: "ENOENT" }).run))).code).toBe("spawn-failed");
 		expect((await capture(patchPptx(makeReq(), fakeRun({ code: 1, stdout: "", stderr: "Traceback" }).run))).code).toBe("engine-output-invalid");
+	});
+
+	it("edits 请求写成临时 JSON，用 --edits-file 传入，跑完清理", async () => {
+		let seen;
+		let seenPath;
+		const run = async (req) => {
+			const arg = req.args.find((value) => value.startsWith("--edits-file="));
+			seenPath = arg.slice("--edits-file=".length);
+			seen = JSON.parse(readFileSync(seenPath, "utf8"));
+			return { code: 0, stdout: `${JSON.stringify(OK_BATCH)}\n`, stderr: "" };
+		};
+		const result = await patchPptx(
+			makeReq({
+				slide: void 0,
+				find: void 0,
+				replace: void 0,
+				edits: [
+					{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+					{ slide: 2, find: "第二页内容", replace: "新第二页" },
+				],
+			}),
+			run,
+		);
+		expect(seen).toEqual([
+			{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+			{ slide: 2, find: "第二页内容", replace: "新第二页" },
+		]);
+		expect(result).toEqual({ edits: 2, slides: [1, 2], entries: 6, changed: 2, otherEntriesUnchanged: true });
+		expect(existsSync(seenPath)).toBe(false);
 	});
 
 	it("normalizeRequest 允许空 replace（删除文字）", () => {
@@ -266,14 +320,72 @@ describeEngine("真跑引擎（需要 python3 / python / py -3；本机没有解
 		expect(xml).toContain("<a:t>A&amp;B &lt;C&gt;</a:t>");
 	});
 
-	it("找不到 / 多处命中 / 跨 run → 可读拒绝，且不产出文件", () => {
+	it("同格式相邻 run 合并替换：新文字写入第一个 run、其余清空、节点与格式不变", async () => {
+		const dir = tempDir();
+		const out = join(dir, "cross.pptx");
+		const result = runEngine([`--in=${BASIC}`, `--out=${out}`, "--slide=1", "--find=跨 run 的文本", "--replace=合并后的整句"]);
+		expect(result.status, result.stderr).toBe(0);
+		const report = JSON.parse(result.stdout.trim());
+		expect(report).toMatchObject({ ok: true, edits: 1, changed: 1 });
+
+		const xml = await slideXml(out, SLIDE1);
+		expect(xml).toContain("<a:t>合并后的整句</a:t>");
+		expect(xml).toContain('<a:rPr lang="zh-CN" sz="2400"/><a:t></a:t>');
+		/* 两个 run 都还在（节点不删除），格式保留。 */
+		expect((xml.match(/<a:r>/g) ?? []).length).toBe(8);
+		const before = await inspectZip(BASIC);
+		const after = await inspectZip(out);
+		const changed = after.filter((entry, index) => entry.sha256 !== before[index].sha256).map((entry) => entry.name);
+		expect(changed).toEqual([SLIDE1]);
+	});
+
+	it("批量替换：两条都成功、涉及两页、其余条目不变", async () => {
+		const dir = tempDir();
+		const out = join(dir, "batch.pptx");
+		const edits = join(dir, "edits.json");
+		writeFileSync(
+			edits,
+			JSON.stringify([
+				{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+				{ slide: 2, find: "第二页内容", replace: "新第二页" },
+			]),
+			"utf8",
+		);
+		const result = runEngine([`--in=${BASIC}`, `--out=${out}`, `--edits-file=${edits}`]);
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout.trim())).toMatchObject({ edits: 2, slides: [1, 2], changed: 2 });
+		expect(await slideXml(out, SLIDE1)).toContain("<a:t>新营收</a:t>");
+		expect(await slideXml(out, SLIDE2)).toContain("<a:t>新第二页</a:t>");
+	});
+
+	it("批量中第 2 条失败 → 整次不写，错误指明第 2 条", () => {
+		const dir = tempDir();
+		const never = join(dir, "never.pptx");
+		const edits = join(dir, "bad.json");
+		writeFileSync(
+			edits,
+			JSON.stringify([
+				{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+				{ slide: 1, find: "不存在的文字", replace: "x" },
+			]),
+			"utf8",
+		);
+		const result = runEngine([`--in=${BASIC}`, `--out=${never}`, `--edits-file=${edits}`]);
+		expect(result.status).toBe(1);
+		const error = JSON.parse(result.stderr.trim());
+		expect(error.code).toBe("not-found");
+		expect(error.error).toContain("第 2 条");
+		expectNoOutput(never);
+	});
+
+	it("找不到 / 多处命中 / 格式不同的跨 run → 可读拒绝，且不产出文件", () => {
 		const dir = tempDir();
 		const never = join(dir, "never.pptx");
 		const cases = [
 			["本季度营收增长（出现在第 3 页）", "missing-slide", ["--slide=3"]],
 			["不存在的文字", "not-found", ["--slide=1"]],
 			["重复文字", "multiple-matches", ["--slide=1"]],
-			["跨 run 的文本", "cross-run", ["--slide=1"]],
+			["格式 不同", "cross-run", ["--slide=1"]],
 		];
 		for (const [_label, code, extra] of cases) {
 			const find = _label.split("（")[0];
