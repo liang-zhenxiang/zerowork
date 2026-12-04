@@ -54,14 +54,22 @@ function matchesKeyword(expert, keyword) {
  * `disabled: true` 的条目（它们仍在库里，只是不在默认视图）。计数与列表**必须**
  * 传同一个值 —— 否则「内置 3」点开只有 2 张卡。
  */
-export function filterExperts(experts, { source = "all", tag, keyword = "", includeDisabled = false } = {}) {
+export function filterExperts(experts, { source = "all", tag, tags, keyword = "", includeDisabled = false } = {}) {
 	const list = Array.isArray(experts) ? experts : [];
 	const wanted = SOURCE_IDS.has(source) && source !== "all" ? source : undefined;
 	const kw = typeof keyword === "string" ? keyword.trim().toLowerCase() : "";
+	/* #584 第四十轮 F6：多标签 AND——数组里每个标签都必须命中。
+	   单选 tag 参数保留（既有调用方不动）。 */
+	const wantedTags = Array.isArray(tags) ? tags : tag !== undefined ? [tag] : [];
 	return list.filter((expert) => {
 		if (includeDisabled !== true && expert?.disabled === true) return false;
 		if (wanted !== undefined && expert?.source !== wanted) return false;
-		if (tag !== undefined && !(Array.isArray(expert?.tags) && expert.tags.includes(tag))) return false;
+		if (wantedTags.length > 0) {
+			const own = Array.isArray(expert?.tags) ? expert.tags : [];
+			for (const t of wantedTags) {
+				if (!own.includes(t)) return false;
+			}
+		}
 		return matchesKeyword(expert ?? {}, kw);
 	});
 }
