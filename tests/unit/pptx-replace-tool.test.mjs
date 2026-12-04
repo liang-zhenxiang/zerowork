@@ -81,13 +81,9 @@ function makeTool(ctx, overrides = {}) {
 		patch: async (req) => {
 			calls.patch.push(req);
 			return {
-				slide: req.slide,
-				part: `ppt/slides/slide${req.slide}.xml`,
+				edits: req.edits.length,
+				slides: [...new Set(req.edits.map((edit) => edit.slide))].sort((a, b) => a - b),
 				entries: 6,
-				changed: 1,
-				bytesBefore: Buffer.byteLength(req.find),
-				bytesAfter: Buffer.byteLength(req.replace),
-				otherEntriesUnchanged: true,
 			};
 		},
 		...overrides,
@@ -164,7 +160,7 @@ describe("修订模式：只生成建议", () => {
 		const { tool, calls } = makeTool(ctx, { getDocEditMode: () => true });
 		const receipt = await run(tool, { path: absPath, slide: 1, find: "本季度营收增长", replace: "本季度净收入增长" });
 		expect(receipt.type).toBe("pptx_replace_suggestion");
-		expect(receipt).toMatchObject({ slide: 1, find: "本季度营收增长", replace: "本季度净收入增长" });
+		expect(receipt.edits[0]).toMatchObject({ slide: 1, find: "本季度营收增长", replace: "本季度净收入增长" });
 		expect(receipt.message).toContain("第 1 页");
 		expect(receipt.message).toContain("文件尚未修改");
 		expect(bytesOf(absPath)).toEqual(before);
@@ -179,19 +175,40 @@ describe("修订模式：只生成建议", () => {
 			toolName: PPTX_REPLACE_TOOL_NAME,
 			sessionId: "sess-pptx-tool",
 		});
+		expect(proposal.edits).toHaveLength(1);
 		const [entry] = proposalsIn(ctx.store);
 		expect(entry).toMatchObject({ kind: "pptx", hunkCount: 1, slide: 1 });
 	});
 
+	it("edits 多条：一条建议带全部条目，统计按条数", async () => {
+		const ctx = setup();
+		const absPath = seedPptx(ctx);
+		const { tool, calls } = makeTool(ctx, { getDocEditMode: () => true });
+		const receipt = await run(tool, {
+			path: absPath,
+			edits: [
+				{ slide: 1, find: "本季度营收增长", replace: "新营收" },
+				{ slide: 2, find: "第二页内容", replace: "新第二页" },
+			],
+		});
+		expect(receipt.type).toBe("pptx_replace_suggestion");
+		expect(receipt.edits).toHaveLength(2);
+		expect(receipt.message).toContain("这 2 处替换");
+		const proposal = readProposal(receipt.id, { dir: ctx.store });
+		expect(proposal.edits).toHaveLength(2);
+		expect(proposalsIn(ctx.store)[0]).toMatchObject({ kind: "pptx", hunkCount: 2 });
+		expect(calls.ensure).toBe(0);
+	});
+
 	it("buildPptxProposal 拒绝非法页码与空原文", () => {
 		const base = { absPath: "/tmp/a.pptx", baseSha256: "a".repeat(64), find: "x", replace: "y" };
-		expect(() => buildPptxProposal({ ...base, slide: 0 })).toThrow(/页码/);
-		expect(() => buildPptxProposal({ ...base, slide: 1, find: "" })).toThrow(/原文/);
+		expect(() => buildPptxProposal({ ...base, slide: 0 })).toThrow(/替换条目/);
+		expect(() => buildPptxProposal({ ...base, slide: 1, find: "" })).toThrow(/替换条目/);
 		expect(() => buildPptxProposal({ ...base, slide: 1, baseSha256: "" })).toThrow(/基准哈希/);
 	});
 
 	it("允许空 replace（删除文字）", () => {
-		expect(normalizeParams({ path: "a.pptx", slide: 1, find: "x", replace: "" }).replace).toBe("");
+		expect(normalizeParams({ path: "a.pptx", slide: 1, find: "x", replace: "" }).edits[0].replace).toBe("");
 	});
 });
 
@@ -214,24 +231,15 @@ describe("直接写回：三道闸", () => {
 			patch: async (req) => {
 				order.push("patch");
 				calls.patch.push(req);
-				return {
-					slide: req.slide,
-					part: `ppt/slides/slide${req.slide}.xml`,
-					entries: 6,
-					changed: 1,
-					bytesBefore: 21,
-					bytesAfter: 24,
-					otherEntriesUnchanged: true,
-				};
+				return { edits: req.edits.length, slides: [1], entries: 6 };
 			},
 		});
 		const receipt = await run(tool, { path: absPath, slide: 1, find: "本季度营收增长", replace: "本季度净收入增长" });
 		expect(order).toEqual(["ensure", "version", "patch"]);
 		expect(receipt.type).toBe("pptx_replace_result");
-		expect(receipt).toMatchObject({ slide: 1, part: "ppt/slides/slide1.xml", bytesBefore: 21, bytesAfter: 24 });
-		expect(calls.patch[0]).toMatchObject({
-			inputPath: absPath,
-			outputPath: absPath,
+		expect(receipt).toMatchObject({ edits: 1, slides: [1] });
+		expect(calls.patch[0]).toMatchObject({ inputPath: absPath, outputPath: absPath });
+		expect(calls.patch[0].edits[0]).toMatchObject({
 			slide: 1,
 			find: "本季度营收增长",
 			replace: "本季度净收入增长",
@@ -341,33 +349,52 @@ describe("接受建议（applyPptxProposal）", () => {
 			acceptOptions(ctx, {
 				patch: async (req) => {
 					calls.push(req);
-					return {
-						slide: req.slide,
-						part: "ppt/slides/slide1.xml",
-						entries: 6,
-						changed: 1,
-						bytesBefore: 21,
-						bytesAfter: 18,
-						otherEntriesUnchanged: true,
-					};
+					return { edits: req.edits.length, slides: [1], entries: 6 };
 				},
 			}),
 		);
-		expect(result).toMatchObject({
-			path: absPath,
-			slide: 1,
-			replaced: 1,
-			bytesBefore: 21,
-			bytesAfter: 18,
-			proposalDeleted: true,
-		});
-		expect(calls[0]).toMatchObject({ inputPath: absPath, outputPath: absPath, slide: 1, find: "本季度营收增长" });
+		expect(result).toMatchObject({ path: absPath, edits: 1, slides: [1], proposalDeleted: true });
+		/* 子集接受走同目录临时副本：patch 的输入输出都是 temp，成功后才 rename 覆盖原文件。 */
+		expect(calls[0].inputPath).toBe(calls[0].outputPath);
+		expect(calls[0].inputPath).not.toBe(absPath);
+		expect(dirname(calls[0].inputPath)).toBe(dirname(absPath));
+		expect(calls[0].edits[0]).toMatchObject({ slide: 1, find: "本季度营收增长", replace: "接受后的文字" });
 		expect(readProposal(proposal.id, { dir: ctx.store })).toBeUndefined();
 
 		const key = versionKeyOf(absPath);
 		const history = readVersionFile(key, { dir: ctx.versions });
 		expect(readVersionBytes(key, history.versions[0].id, { dir: ctx.versions }).bytes).toEqual(bytes);
 		expect(readAudit(ctx.audit)[0]).toMatchObject({ category: "file", outcome: "allowed" });
+	});
+
+	it("子集接受：只把勾选的条目交给引擎", async () => {
+		const ctx = setup();
+		const absPath = seedPptx(ctx);
+		const bytes = bytesOf(absPath);
+		const proposal = buildPptxProposal({
+			absPath,
+			baseSha256: sha256Bytes(bytes),
+			edits: [
+				{ slide: 1, find: "本季度营收增长", replace: "第一处" },
+				{ slide: 2, find: "第二页内容", replace: "第二处" },
+			],
+			sessionId: "sess-pptx-subset",
+			toolName: PPTX_REPLACE_TOOL_NAME,
+		});
+		saveProposal(proposal, { dir: ctx.store });
+		const calls = [];
+		const result = await applyPptxProposal(
+			proposal.id,
+			acceptOptions(ctx, {
+				selectedIndices: [1],
+				patch: async (req) => {
+					calls.push(req);
+					return { edits: req.edits.length, slides: [2], entries: 6 };
+				},
+			}),
+		);
+		expect(result).toMatchObject({ edits: 1, slides: [2], proposalDeleted: true });
+		expect(calls[0].edits).toEqual([{ slide: 2, find: "第二页内容", replace: "第二处" }]);
 	});
 
 	it("checkFreshness：pptx 也按字节判定新鲜 / 过期", () => {
