@@ -18,12 +18,13 @@ import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import {
 	buildPptxProposal,
 	PPTX_MAX_BYTES,
+	PPTX_MAX_EDITS,
 	resolveInsideWorkspace,
 	saveProposal,
 	sha256Bytes,
 	versionFailureText,
 } from "./doc-edits.js";
-import { patchPptx } from "./pptx-patch.js";
+import { inspectPptx, patchPptx } from "./pptx-patch.js";
 import { defaultPythonRuntimeOptions, defaultSpawn, ensurePythonRuntime } from "./runtimes.js";
 import { recordBinaryVersion } from "./version-store.js";
 
@@ -67,18 +68,38 @@ function requireNonEmptyString(value, name) {
 
 function normalizeParams(params) {
 	if (typeof params !== "object" || params === null) {
-		throw new Error("pptx_replace 的参数必须是对象（path / slide / find / replace）");
+		throw new Error("pptx_replace 的参数必须是对象（path + edits，或 path + slide/find/replace）");
 	}
 	const path = requireNonEmptyString(params.path, "path");
-	const find = requireNonEmptyString(params.find, "find");
-	if (typeof params.replace !== "string") {
-		throw new Error("pptx_replace 缺少必填参数 replace（必须是字符串，允许为空）");
+	const normalizeOne = (item, where) => {
+		if (typeof item !== "object" || item === null || Array.isArray(item)) {
+			throw new Error(`${where}必须是对象 { slide, find, replace }`);
+		}
+		const find = requireNonEmptyString(item.find, `${where}.find`);
+		if (typeof item.replace !== "string") {
+			throw new Error(`${where}缺少 replace（必须是字符串，允许为空）`);
+		}
+		if (item.replace.includes("\0")) throw new Error(`${where}的 replace 含 NUL 字符`);
+		if (!Number.isInteger(item.slide) || item.slide < 1) {
+			throw new Error(`${where}的 slide 必须是 >= 1 的整数（收到 ${String(item.slide)}；页码按演示顺序，从 1 开始）`);
+		}
+		return { slide: item.slide, find, replace: item.replace };
+	};
+	const hasEdits = params.edits !== void 0;
+	const hasSingle = params.slide !== void 0 || params.find !== void 0 || params.replace !== void 0;
+	if (hasEdits && hasSingle) {
+		throw new Error("pptx_replace 的 edits 与单条参数（slide/find/replace）不能同时给出：多处用 edits，单条用 slide/find/replace");
 	}
-	if (params.replace.includes("\0")) throw new Error("pptx_replace 的参数 replace 含 NUL 字符");
-	if (!Number.isInteger(params.slide) || params.slide < 1) {
-		throw new Error(`pptx_replace 的 slide 必须是 >= 1 的整数（收到 ${String(params.slide)}；页码按演示顺序，从 1 开始）`);
+	if (hasEdits) {
+		if (!Array.isArray(params.edits) || params.edits.length === 0) {
+			throw new Error("pptx_replace 的 edits 必须是非空数组（至少一条 { slide, find, replace }）");
+		}
+		if (params.edits.length > PPTX_MAX_EDITS) {
+			throw new Error(`pptx_replace 一次最多 ${PPTX_MAX_EDITS} 处替换（收到 ${params.edits.length} 处）`);
+		}
+		return { path, edits: params.edits.map((item, index) => normalizeOne(item, `edits[${index}]`)) };
 	}
-	return { path, slide: params.slide, find, replace: params.replace };
+	return { path, edits: [normalizeOne(params, "参数")] };
 }
 
 function resolveTarget(cwd, rawPath) {
@@ -141,10 +162,9 @@ async function ensureRuntime(options) {
 	return env;
 }
 
-function describeWriteFailure(error, name, slide) {
+function describeWriteFailure(error, name, where) {
 	const message = error instanceof Error ? error.message : String(error);
 	const code = typeof error?.code === "string" ? error.code : "unknown";
-	const where = `${name} 第 ${slide} 页`;
 	if (SEMANTIC_CODES.has(code)) {
 		return `${message}\n整次没有写入（${where}）。请先在 PowerPoint 里处理它（改输入 / 手动修改 / 确认页码），再重试。文件未修改。`;
 	}
@@ -172,9 +192,9 @@ function createPptxReplaceTool(options) {
 			name: PPTX_REPLACE_TOOL_NAME,
 			label: "替换幻灯片文字",
 			description:
-				"替换已有 .pptx 中**某一张幻灯片内唯一命中**的一段文字，保留字体、颜色、字号与其余版式。slide 是演示顺序的页码（从 1 开始）；原文必须完整落在同一个文字块内，且该页内只能出现一次 —— 找不到、多处命中、被拆在多个文字块里都会被拒绝并说明原因（请先在 PowerPoint 里手动修改）。修订模式开启时不会写盘，而是保存为待审建议，由用户在审阅台接受或拒绝。",
+				"替换已有 .pptx 中的文字，保留字体、颜色、字号与其余版式。一次可提交多处（edits，最多 20 条），也可只改一处（slide/find/replace）。slide 是演示顺序的页码（从 1 开始）；每处原文必须在该页内唯一命中：同格式的相邻文字块会自动合并定位，格式不同、被换行隔开、找不到或多处命中都会被拒绝并说明原因（请先在 PowerPoint 里手动修改）。修订模式开启时不会写盘，而是保存为一条待审建议，由用户在审阅台逐条勾选后接受或拒绝。",
 			promptSnippet:
-				"pptx_replace: 替换某页幻灯片里唯一命中的文字（path/slide/find/replace），保留版式；跨 run 与多处命中直接拒绝",
+				"pptx_replace: 替换幻灯片里唯一命中的文字（path + edits 数组，或单条 slide/find/replace），保留版式；同格式跨 run 自动合并",
 			promptGuidelines: [
 				"只在用户明确要求修改**已有**幻灯片时使用；要重新生成整份演示稿请用相应的生成能力（那会丢原版式）。",
 				"slide 是演示顺序（用户在 PowerPoint 里看到的页码），不是文件名；先用 read_document 确认文字确实在哪一页。",
@@ -183,9 +203,19 @@ function createPptxReplaceTool(options) {
 			],
 			parameters: Type.Object({
 				path: Type.String({ description: "要修改的 .pptx 文件路径（必须位于工作区内）。" }),
-				slide: Type.Integer({ minimum: 1, description: "页码（演示顺序，从 1 开始）。" }),
-				find: Type.String({ description: "要替换的原文（必须完整落在同一个文字块内，且这一页只出现一次）。" }),
-				replace: Type.String({ description: "替换后的文字（可以为空，表示删除这段文字）。" }),
+				edits: Type.Optional(
+					Type.Array(
+						Type.Object({
+							slide: Type.Integer({ minimum: 1, description: "页码（演示顺序，从 1 开始）。" }),
+							find: Type.String({ description: "要替换的原文（这一页内必须唯一）。" }),
+							replace: Type.String({ description: "替换后的文字（可以为空）。" }),
+						}),
+						{ description: "一次替换多处（最多 20 条）；与 slide/find/replace 二选一。" },
+					),
+				),
+				slide: Type.Optional(Type.Integer({ minimum: 1, description: "单条替换的页码；与 edits 二选一。" })),
+				find: Type.Optional(Type.String({ description: "单条替换的原文；与 edits 二选一。" })),
+				replace: Type.Optional(Type.String({ description: "单条替换后的文字；与 edits 二选一。" })),
 			}),
 			async execute(_toolCallId, params) {
 				const input = normalizeParams(params);
@@ -196,17 +226,54 @@ function createPptxReplaceTool(options) {
 				const sessionId = options.getSessionId?.() ?? "";
 				const name = basename(absPath);
 
-				/* ── 修订模式：只生成建议，不碰运行时、不碰原文件 ───────────── */
+				/* ── 修订模式：只生成建议，不碰写回、不碰原文件 ─────────────── */
 				if (options.getDocEditMode?.() === true) {
+					/* 上下文只在前 5 条尝试；运行时未就绪或读取失败都如实留空。 */
+					const edits = input.edits.map((edit) => ({ ...edit }));
+					if (typeof options.getPythonStatus === "function") {
+						let status;
+						try {
+							status = options.getPythonStatus();
+						} catch {
+							status = undefined;
+						}
+						if (status?.ready === true && typeof status.python === "string" && status.python !== "") {
+							const inspect = options.inspect ?? inspectPptx;
+							for (let index = 0; index < Math.min(5, edits.length); index += 1) {
+								try {
+									const context = await inspect(
+										{
+											python: status.python,
+											engineDir: options.engineDir,
+											inputPath: absPath,
+											slide: edits[index].slide,
+											find: edits[index].find,
+										},
+										options.run,
+									);
+									edits[index] = {
+										...edits[index],
+										context: {
+											title: context.title,
+											paragraph: context.paragraph,
+											text: context.text,
+											offset: context.offset,
+											length: context.length,
+										},
+									};
+								} catch {
+									/* 上下文不可用：建议照常生成，不编造位置。 */
+								}
+							}
+						}
+					}
 					let proposal;
 					let saved;
 					try {
 						proposal = buildPptxProposal({
 							absPath,
 							baseSha256,
-							slide: input.slide,
-							find: input.find,
-							replace: input.replace,
+							edits,
 							sessionId,
 							toolName: PPTX_REPLACE_TOOL_NAME,
 							at: nowOf(options),
@@ -216,14 +283,16 @@ function createPptxReplaceTool(options) {
 						const message = error instanceof Error ? error.message : String(error);
 						throw new Error(`生成待审建议失败（${message}）；文件未修改。如需直接改动，请让用户先关闭修订模式。`);
 					}
+					const count = proposal.edits.length;
 					return toolResult({
 						type: "pptx_replace_suggestion",
 						id: saved.id,
 						path: absPath,
-						slide: proposal.slide,
-						find: proposal.find,
-						replace: proposal.replace,
-						message: `修订模式已开启：第 ${proposal.slide} 页的这一处替换已保存为待审建议，**文件尚未修改**。请告知用户到审阅台接受或拒绝，不要原样重试。`,
+						edits: proposal.edits,
+						message:
+							count === 1
+								? `修订模式已开启：第 ${proposal.slide} 页的这一处替换已保存为待审建议，**文件尚未修改**。请告知用户到审阅台接受或拒绝，不要原样重试。`
+								: `修订模式已开启：这 ${count} 处替换已保存为一条待审建议，**文件尚未修改**。请告知用户到审阅台逐条勾选后接受或拒绝，不要原样重试。`,
 					});
 				}
 
@@ -266,9 +335,7 @@ function createPptxReplaceTool(options) {
 							engineDir: options.engineDir,
 							inputPath: absPath,
 							outputPath: absPath,
-							slide: input.slide,
-							find: input.find,
-							replace: input.replace,
+							edits: input.edits.map(({ slide, find, replace }) => ({ slide, find, replace })),
 						},
 						options.run,
 					);
@@ -276,24 +343,24 @@ function createPptxReplaceTool(options) {
 					const detail = error instanceof Error ? error.message : String(error);
 					const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
 					audit(options, "file", "failed", `pptx_replace 失败（${name}，${code}）：${detail}`);
-					throw new Error(describeWriteFailure(error, name, input.slide));
+					const where = input.edits.length === 1 ? `第 ${input.edits[0].slide} 页` : `${input.edits.length} 处`;
+					throw new Error(describeWriteFailure(error, name, where));
 				}
 
+				const slidesLabel = result.slides.map((value) => `第 ${value} 页`).join("、");
 				audit(
 					options,
 					"file",
 					"allowed",
-					`pptx_replace：替换 ${name} 第 ${input.slide} 页的 1 处文字（${result.part}）`,
+					`pptx_replace：替换 ${name} 的 ${result.edits} 处文字（${slidesLabel}）`,
 				);
 				return toolResult({
 					type: "pptx_replace_result",
 					path: absPath,
-					slide: result.slide,
-					part: result.part,
+					edits: result.edits,
+					slides: result.slides,
 					entries: result.entries,
-					bytesBefore: result.bytesBefore,
-					bytesAfter: result.bytesAfter,
-					message: `已替换第 ${result.slide} 页的 1 处文字，其余幻灯片与版式保持不变。改动前的旧版本已保存在文件历史里，可以回退。`,
+					message: `已替换 ${result.edits} 处文字（${slidesLabel}），其余幻灯片与版式保持不变。改动前的旧版本已保存在文件历史里，可以回退。`,
 				});
 			},
 		});

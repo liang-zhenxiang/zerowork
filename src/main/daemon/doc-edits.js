@@ -33,6 +33,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -91,6 +92,9 @@ const DOCX_MAX_BYTES = 20 * 1024 * 1024;
 
 /** pptx 与 docx 同一体积上限。 */
 const PPTX_MAX_BYTES = 20 * 1024 * 1024;
+
+/** 一次 pptx 建议里最多几处替换（与引擎上限一致）。 */
+const PPTX_MAX_EDITS = 20;
 
 /** xlsx 建议/直改的单文件上限：20 MiB（与 docx 和版本存储同一口径）。 */
 const XLSX_MAX_BYTES = 20 * 1024 * 1024;
@@ -501,31 +505,79 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 	};
 }
 
+/** 归一化 pptx 的上下文（引擎只读 inspect 的输出）；不合约返回 undefined。 */
+function normalizePptxContext(raw) {
+	if (!isPlainObject(raw)) return undefined;
+	if (!Number.isInteger(raw.paragraph) || raw.paragraph < 0) return undefined;
+	if (typeof raw.text !== "string") return undefined;
+	if (!Number.isInteger(raw.offset) || raw.offset < 0) return undefined;
+	if (!Number.isInteger(raw.length) || raw.length <= 0) return undefined;
+	if (raw.offset + raw.length > raw.text.length) return undefined;
+	if (typeof raw.title !== "string") return undefined;
+	return {
+		title: raw.title,
+		paragraph: raw.paragraph,
+		text: raw.text,
+		offset: raw.offset,
+		length: raw.length,
+	};
+}
+
+/** 把单条与 edits 数组归一化成统一列表；不合约返回 undefined。 */
+function normalizePptxEdits(raw) {
+	if (!isPlainObject(raw)) return undefined;
+	const normalizeOne = (item) => {
+		if (!isPlainObject(item)) return undefined;
+		if (!Number.isInteger(item.slide) || item.slide < 1) return undefined;
+		if (typeof item.find !== "string" || item.find === "") return undefined;
+		if (typeof item.replace !== "string") return undefined;
+		const context = item.context === void 0 ? undefined : normalizePptxContext(item.context);
+		if (item.context !== void 0 && context === undefined) return undefined;
+		return { slide: item.slide, find: item.find, replace: item.replace, context };
+	};
+	if (raw.edits !== void 0) {
+		if (!Array.isArray(raw.edits) || raw.edits.length === 0 || raw.edits.length > PPTX_MAX_EDITS) {
+			return undefined;
+		}
+		const edits = [];
+		for (const edit of raw.edits) {
+			const normalized = normalizeOne(edit);
+			if (normalized === undefined) return undefined;
+			edits.push(normalized);
+		}
+		return edits;
+	}
+	const single = normalizeOne(raw);
+	return single === undefined ? undefined : [single];
+}
+
 /**
  * 生成一条 **pptx 文本替换**建议（纯计算，不碰磁盘，#560）。
  *
  * 与 docx 的区别是定位单位：一张幻灯片的「演示顺序页码 + 唯一命中的一段文字」。
  * 跨 run / 多处命中的判定在引擎里做；建议只记录用户看到的目标与替换内容。
  */
-function buildPptxProposal({ absPath, baseSha256, slide, find, replace, sessionId, toolName, at } = {}) {
+function buildPptxProposal({ absPath, baseSha256, edits, slide, find, replace, sessionId, toolName, at } = {}) {
 	if (typeof absPath !== "string" || absPath === "") throw new Error("缺少目标文件的绝对路径，无法生成待审建议");
 	if (typeof baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(baseSha256)) {
 		throw new Error("缺少目标文件的基准哈希（sha256），无法生成待审建议");
 	}
-	if (!Number.isInteger(slide) || slide < 1) {
-		throw new Error("缺少有效的页码（slide 必须是 >= 1 的整数），无法生成待审建议");
+	const normalized = normalizePptxEdits({ edits, slide, find, replace });
+	if (normalized === undefined) {
+		throw new Error(`缺少有效的替换条目（1–${PPTX_MAX_EDITS} 条 edits，或 slide/find/replace），无法生成待审建议`);
 	}
-	if (typeof find !== "string" || find === "") throw new Error("缺少要替换的原文（find），无法生成待审建议");
-	if (typeof replace !== "string") throw new Error("缺少替换后的文字（replace），无法生成待审建议");
+	const first = normalized[0];
 	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
 	return {
 		id: makeId(createdAt),
 		kind: DOC_EDIT_KIND_PPTX,
 		path: absPath,
 		baseSha256,
-		slide,
-		find,
-		replace,
+		edits: normalized,
+		/* 兼容 #560/#561 的读取方（列表 / 旧 UI）：首条也放在顶层。 */
+		slide: first.slide,
+		find: first.find,
+		replace: first.replace,
 		sessionId: typeof sessionId === "string" ? sessionId : "",
 		createdAt,
 		toolName: typeof toolName === "string" ? toolName : "",
@@ -659,7 +711,9 @@ function summarize(proposal) {
 		toolName: proposal.toolName,
 	};
 	if (proposal.kind === DOC_EDIT_KIND_PPTX) {
-		return { ...common, hunkCount: 1, added: 1, removed: 1, slide: proposal.slide };
+		const edits = normalizePptxEdits(proposal) ?? [];
+		const count = Math.max(1, edits.length);
+		return { ...common, hunkCount: count, added: count, removed: count, slide: proposal.slide };
 	}
 	if (proposal.kind === DOC_EDIT_KIND_XLSX) {
 		if (proposal.op !== void 0) {
@@ -709,17 +763,18 @@ function parseProposal(raw) {
 	if (typeof raw.baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(raw.baseSha256)) return undefined;
 	if (typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt)) return undefined;
 	if (raw.kind === DOC_EDIT_KIND_PPTX) {
-		if (!Number.isInteger(raw.slide) || raw.slide < 1) return undefined;
-		if (typeof raw.find !== "string" || raw.find === "") return undefined;
-		if (typeof raw.replace !== "string") return undefined;
+		const edits = normalizePptxEdits(raw);
+		if (edits === undefined) return undefined;
+		const first = edits[0];
 		return {
 			id: raw.id,
 			kind: DOC_EDIT_KIND_PPTX,
 			path: raw.path,
 			baseSha256: raw.baseSha256,
-			slide: raw.slide,
-			find: raw.find,
-			replace: raw.replace,
+			edits,
+			slide: first.slide,
+			find: first.find,
+			replace: first.replace,
 			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
 			createdAt: raw.createdAt,
 			toolName: typeof raw.toolName === "string" ? raw.toolName : "",
@@ -1759,22 +1814,34 @@ async function applyPptxProposal(id, options = {}) {
 		);
 	}
 
+	const allEdits = normalizePptxEdits(proposal) ?? [];
+	const selected = normalizeSelectedEdits(options.selectedIndices ?? options.selectedEdits, allEdits.length);
+	const chosen = selected.map((index) => allEdits[index]);
+	/*
+	 * 子集接受：先在**同目录临时副本**上批量替换，全部成功才 rename 覆盖原文件。
+	 * 与 docx 的「全有或全无」同一纪律 —— 任一失败只删临时副本，原文件一个字节没动。
+	 */
+	const tempPath = join(
+		dirname(proposal.path),
+		`.${basename(proposal.path)}.zw-${process.pid}-${Date.now()}.tmp`,
+	);
 	const patch = options.patch ?? patchPptx;
 	let result;
 	try {
+		copyFileSync(proposal.path, tempPath);
 		result = await patch(
 			{
 				python: options.python,
 				engineDir: options.engineDir,
-				inputPath: proposal.path,
-				outputPath: proposal.path,
-				slide: proposal.slide,
-				find: proposal.find,
-				replace: proposal.replace,
+				inputPath: tempPath,
+				outputPath: tempPath,
+				edits: chosen.map(({ slide, find, replace }) => ({ slide, find, replace })),
 			},
 			options.run,
 		);
+		renameSync(tempPath, proposal.path);
 	} catch (error) {
+		rmSync(tempPath, { force: true });
 		const detail = error instanceof Error ? error.message : String(error);
 		const code = typeof error?.code === "string" && error.code !== "" ? error.code : "unknown";
 		writeFileAudit(
@@ -1785,9 +1852,10 @@ async function applyPptxProposal(id, options = {}) {
 		throw new Error(`${detail}；目标文件没有被修改。`, { cause: error });
 	}
 
+	const slides = [...new Set(chosen.map((edit) => edit.slide))].sort((a, b) => a - b);
 	writeFileAudit(
 		"allowed",
-		`接受 pptx 修订建议 ${id}：替换 ${name} 第 ${proposal.slide} 页的 1 处文字`,
+		`接受 pptx 修订建议 ${id}：替换 ${name} 的 ${chosen.length} 处文字（第 ${slides.join("、")} 页）`,
 		options.auditDir,
 	);
 
@@ -1800,14 +1868,7 @@ async function applyPptxProposal(id, options = {}) {
 		);
 	}
 
-	return {
-		path: proposal.path,
-		slide: proposal.slide,
-		replaced: 1,
-		bytesBefore: result.bytesBefore,
-		bytesAfter: result.bytesAfter,
-		proposalDeleted,
-	};
+	return { path: proposal.path, edits: chosen.length, slides, proposalDeleted };
 }
 
 /** 建议的「段数」：docx 只有一处替换，文本建议按 hunk 数。 */
@@ -1942,6 +2003,7 @@ export {
 	DOC_EDIT_MAX_BYTES,
 	DOC_EDIT_MAX_ENTRIES,
 	PPTX_MAX_BYTES,
+	PPTX_MAX_EDITS,
 	XLSX_MAX_BYTES,
 	XLSX_MAX_CELLS,
 	XLSX_OP_DELETE,
@@ -1969,6 +2031,8 @@ export {
 	mergeSelectedHunks,
 	normalizeDocxContext,
 	normalizeDocxEdits,
+	normalizePptxContext,
+	normalizePptxEdits,
 	normalizeXlsxCells,
 	normalizeXlsxOp,
 	normalizeSelectedEdits,
