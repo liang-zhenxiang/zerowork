@@ -3785,6 +3785,7 @@ async function createHost(bucket, sessionManager) {
         homeDir: homedir(),
         getDocEditMode: () => bucket.conversation.state.docEditMode === true,
         getSessionId: () => adoptedSessionId(bucket),
+        getPythonStatus: () => pythonRuntimeStatusCache,
         onAudit: writeAuditRecord
       }),
       /* xlsx 插入/删除行（#541）：修订模式下生成操作型建议，否则直接写回。 */
@@ -6273,7 +6274,7 @@ const handlers = {
           `pptx 替换环境未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}\n请到「设置 → 内置运行时」安装后再试。目标文件没有被修改。`,
         );
       }
-      return applyPptxProposal(id, { python: env.python, engineDir: pptxEngineDir });
+      return applyPptxProposal(id, { python: env.python, engineDir: pptxEngineDir, selectedIndices: hunkIds });
     }
     if (proposal?.kind !== "docx") {
       // 找不到 / 记录损坏时交给 applyProposal 报它那句可读错误（不在这里另说一遍）。
