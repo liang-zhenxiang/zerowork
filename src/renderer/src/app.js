@@ -72618,7 +72618,8 @@ function isFileDrag(transfer) {
 function ExpertsView({ experts, error, onRetry, onUseExpert, onCreateExpert, onToast, onReload }) {
   const [searchInput, setSearchInput] = reactExports.useState("");
   const [keyword, setKeyword] = reactExports.useState("");
-  const [selectedTag, setSelectedTag] = reactExports.useState(void 0);
+  /* #584 第四十轮 F6：多标签 AND 筛选（原单选 selectedTag）。 */
+  const [selectedTags, setSelectedTags] = reactExports.useState([]);
   const [source, setSource] = reactExports.useState("all");
   const [sortMode, setSortMode] = reactExports.useState("default");
   /* 「显示已停用」（#426）：停用项默认不在能力库视图里，但它们仍在库里 ——
@@ -72665,8 +72666,8 @@ function ExpertsView({ experts, error, onRetry, onUseExpert, onCreateExpert, onT
     // 与来源 chip 的计数同口径：先吃标签与关键词。数字在按钮上就是「点下去会
     // 多出几条」，搜索「股票」时不该还挂着库里全部的停用数（#426 评审）。
     // 来源不参与，理由同 sourceCounts：否则切来源时数字永远与自己相等。
-    () => filterExperts(scoped, { tag: selectedTag, keyword, includeDisabled: true }).filter((e) => e.disabled === true).length,
-    [scoped, selectedTag, keyword]
+    () => filterExperts(scoped, { tags: selectedTags, keyword, includeDisabled: true }).filter((e) => e.disabled === true).length,
+    [scoped, selectedTags, keyword]
   );
   /*
    * 标签行的横向渐隐提示：只在**真的溢出**时给（并区分左右），
@@ -72793,17 +72794,17 @@ function ExpertsView({ experts, error, onRetry, onUseExpert, onCreateExpert, onT
    * 可能只有 1 张卡）。来源本身当然不参与计数，否则永远只有当前档非 0。
    */
   const counts = reactExports.useMemo(
-    () => sourceCounts(filterExperts(scoped, { tag: selectedTag, keyword, includeDisabled: showDisabled })),
-    [scoped, selectedTag, keyword, showDisabled]
+    () => sourceCounts(filterExperts(scoped, { tags: selectedTags, keyword, includeDisabled: showDisabled })),
+    [scoped, selectedTags, keyword, showDisabled]
   );
   const visibleExperts = reactExports.useMemo(
-    () => sortExperts(filterExperts(scoped, { source, tag: selectedTag, keyword, includeDisabled: showDisabled }), sortMode),
-    [scoped, source, selectedTag, keyword, sortMode, showDisabled]
+    () => sortExperts(filterExperts(scoped, { source, tags: selectedTags, keyword, includeDisabled: showDisabled }), sortMode),
+    [scoped, source, selectedTags, keyword, sortMode, showDisabled]
   );
-  const filtersActive = source !== "all" || selectedTag !== void 0 || kw !== "";
+  const filtersActive = source !== "all" || selectedTags.length > 0 || kw !== "";
   const clearFilters = reactExports.useCallback(() => {
     setSource("all");
-    setSelectedTag(void 0);
+    setSelectedTags([]);
     setSearchInput("");
     setKeyword("");
   }, []);
@@ -73013,9 +73014,9 @@ function ExpertsView({ experts, error, onRetry, onUseExpert, onCreateExpert, onT
             "button",
             {
               type: "button",
-              className: `ex-cat${selectedTag === void 0 ? " active" : ""}`,
-              "aria-pressed": selectedTag === void 0,
-              onClick: () => setSelectedTag(void 0),
+              className: `ex-cat${selectedTags.length === 0 ? " active" : ""}`,
+              "aria-pressed": selectedTags.length === 0,
+              onClick: () => setSelectedTags([]),
               children: "全部"
             }
           ),
@@ -73023,9 +73024,9 @@ function ExpertsView({ experts, error, onRetry, onUseExpert, onCreateExpert, onT
             "button",
             {
               type: "button",
-              className: `ex-cat${selectedTag === tag ? " active" : ""}`,
-              "aria-pressed": selectedTag === tag,
-              onClick: () => setSelectedTag(selectedTag === tag ? void 0 : tag),
+              className: `ex-cat${selectedTags.includes(tag) ? " active" : ""}`,
+              "aria-pressed": selectedTags.includes(tag),
+              onClick: () => setSelectedTags((current) => current.includes(tag) ? current.filter((t) => t !== tag) : [...current, tag]),
               children: tag
             },
             tag
@@ -73072,7 +73073,7 @@ function ExpertsView({ experts, error, onRetry, onUseExpert, onCreateExpert, onT
         // 团队专家是数据（声明 expertType: team 即进此页），没有就是真没有，
         // 不再是「即将上线」的占位文案。
         /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, { icon: /* @__PURE__ */ jsxRuntimeExports.jsx(IconAssistant, { size: 40 }), title: "还没有团队型专家" })
-      ) : /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, { icon: /* @__PURE__ */ jsxRuntimeExports.jsx(IconAssistant, { size: 40 }), title: "专家库为空" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "ex-grid", children: visibleExperts.map((expert) => /* @__PURE__ */ jsxRuntimeExports.jsx(ExpertCard, { expert, onOpen: setDetail, onUse: onUseExpert }, expert.name)) })
+      ) : /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, { icon: /* @__PURE__ */ jsxRuntimeExports.jsx(IconAssistant, { size: 40 }), title: "专家库为空" }) : visibleExperts.length === 0 && filtersActive ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, { icon: jsxRuntimeExports.jsx(IconAssistant, { size: 40 }), title: "没有匹配的专家", description: "换个关键词，或点上面的「全部」清掉标签与来源筛选。" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "ex-grid", children: visibleExperts.map((expert) => jsxRuntimeExports.jsx(ExpertCard, { expert, onOpen: setDetail, onUse: onUseExpert }, expert.name)) })
     ] }),
     // 同上：覆盖层排在弹窗之前（同为 --z-overlay，同档靠源序）。
     dropOverlay,
