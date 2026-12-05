@@ -18,7 +18,11 @@ import {
 	acceptPptxSuccessText,
 	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
+	acceptOfficeBatchSuccessText,
+	isOfficeBatchProposal,
 	isPptxProposal,
+	officeBatchFilesOf,
+	officeBatchOperationLabel,
 	pptxEditsOf,
 	isXlsxProposal,
 	isXlsxRowProposal,
@@ -249,6 +253,24 @@ describe("文案（同一件事同一句话）", () => {
 			"已删除「表格.xlsx」的「数据」第 3 行（行数 5 → 4）"
 		);
 		expect(acceptXlsxOpSuccessText("", "", "insert-row", 3)).toBe("已在「这份表格」第 3 行前插入一行");
+	});
+
+	it("批量建议：文件数统计、操作摘要与接受文案", () => {
+		const proposal = {
+			kind: "office-batch",
+			files: [{ path: "/ws/a.docx" }, { path: "/ws/b.docx" }, { path: "/ws/c.docx" }],
+			operation: { type: "docx-replace", edits: [{ find: "a", replace: "b" }] },
+		};
+		expect(isOfficeBatchProposal(proposal)).toBe(true);
+		expect(isOfficeBatchProposal({ kind: "docx" })).toBe(false);
+		expect(officeBatchFilesOf(proposal)).toHaveLength(3);
+		expect(officeBatchFilesOf({ kind: "office-batch", files: [{}, { path: "" }] })).toEqual([]);
+		expect(officeBatchOperationLabel(proposal.operation)).toBe("docx 文本替换：1 处");
+		expect(officeBatchOperationLabel({ type: "xlsx-set-cell", cells: [{}, {}] })).toBe("xlsx 改单元格：2 个");
+		expect(formatProposalStats(proposal)).toBe("3 个文件");
+		expect(formatProposalStats({ kind: "office-batch", fileCount: 5 })).toBe("5 个文件");
+		expect(acceptOfficeBatchSuccessText(3)).toBe("已修改 3 个文件");
+		expect(acceptOfficeBatchSuccessText(0)).toBe("批量修改已完成");
 	});
 
 	it("pptx 建议：识别 kind、统计「1 处替换」、接受文案带页码", () => {

@@ -208,6 +208,34 @@ export function isXlsxProposal(proposal) {
 	return proposal?.kind === "xlsx";
 }
 
+/** 这条建议是不是跨文件批量修改（#588 生成的 `kind:"office-batch"`）。 */
+export function isOfficeBatchProposal(proposal) {
+	return proposal?.kind === "office-batch";
+}
+
+/** 批量建议的文件清单；不合约返回空数组。 */
+export function officeBatchFilesOf(proposal) {
+	if (!isOfficeBatchProposal(proposal) || !Array.isArray(proposal.files)) return [];
+	return proposal.files.filter(
+		(file) => file !== null && typeof file === "object" && typeof file.path === "string" && file.path !== ""
+	);
+}
+
+/** 批量操作的一句话摘要。 */
+export function officeBatchOperationLabel(operation) {
+	if (operation === null || typeof operation !== "object") return "批量修改";
+	if (operation.type === "docx-replace" && Array.isArray(operation.edits)) {
+		return `docx 文本替换：${operation.edits.length} 处`;
+	}
+	if (operation.type === "xlsx-set-cell" && Array.isArray(operation.cells)) {
+		return `xlsx 改单元格：${operation.cells.length} 个`;
+	}
+	if (operation.type === "pptx-replace" && Array.isArray(operation.edits)) {
+		return `pptx 文本替换：${operation.edits.length} 处`;
+	}
+	return "批量修改";
+}
+
 /** 这条建议是不是 pptx 文本替换（#560 生成的 `kind:"pptx"`）。 */
 export function isPptxProposal(proposal) {
 	return proposal?.kind === "pptx";
@@ -253,6 +281,11 @@ export function xlsxCellLabel(sheet, cell) {
 
 /** 列表项的 `+N −M`；没有记录时如实说，不摆一个不存在的 +0 −0。 */
 export function formatProposalStats(entry) {
+	// 批量按文件数报。
+	if (isOfficeBatchProposal(entry)) {
+		const count = Number.isInteger(entry?.fileCount) ? entry.fileCount : officeBatchFilesOf(entry).length;
+		return `${Math.max(0, count)} 个文件`;
+	}
 	// pptx 按替换条数报，与 docx 同一口径。
 	if (isPptxProposal(entry)) {
 		const count = Number.isInteger(entry?.editCount) ? entry.editCount : pptxEditsOf(entry).length;
@@ -349,6 +382,12 @@ export function acceptXlsxOpSuccessText(name, sheet, op, row, rowsBefore, rowsAf
 	else base = `已修改「${file}」的结构`;
 	const change = Number.isInteger(rowsBefore) && Number.isInteger(rowsAfter) ? `（行数 ${rowsBefore} → ${rowsAfter}）` : "";
 	return `${base}${change}`;
+}
+
+/** 接受批量建议的结果：说清文件数。 */
+export function acceptOfficeBatchSuccessText(count) {
+	const total = Number.isInteger(count) && count > 0 ? count : 0;
+	return total > 0 ? `已修改 ${total} 个文件` : "批量修改已完成";
 }
 
 /** 接受 pptx 建议的结果：说清条数与页码集合，不套段 / 行口径。 */
