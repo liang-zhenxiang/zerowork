@@ -70,6 +70,7 @@ function startWriteServer() {
 					text.includes("pptx 替换") ||
 					text.includes("pptx 跨 run") ||
 					text.includes("pptx 批量") ||
+					text.includes("跨文件批量") ||
 					text.includes("正常写入")
 				) {
 					intentIndex = index;
@@ -87,6 +88,10 @@ function startWriteServer() {
 			 *   · 「docx 替换」→ 能成功的唯一命中，用来验证建议生成与接受后的保真；
 			 *   · 「docx 跨 run」→ 夹具里被 Word 拆开的那段文字，应当被引擎拒绝。
 			 */
+			const wantsOfficeBatchFail = userText.includes("跨文件批量失败");
+			const wantsOfficeBatchStale = userText.includes("跨文件批量过期");
+			const wantsOfficeBatch =
+				!wantsOfficeBatchFail && !wantsOfficeBatchStale && userText.includes("跨文件批量：");
 			const wantsPptxCrossSuccess = userText.includes("pptx 跨 run 成功");
 			const wantsPptxBatchFail = userText.includes("pptx 批量失败");
 			const wantsPptxBatch = !wantsPptxBatchFail && userText.includes("pptx 批量");
@@ -103,6 +108,34 @@ function startWriteServer() {
 			const wantsDocxCrossRunMerged = userText.includes("docx 跨 run 成功");
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
 			if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				(wantsOfficeBatch || wantsOfficeBatchFail || wantsOfficeBatchStale)
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_office_batch_${requests.length}`,
+							type: "function",
+							function: {
+								name: "batch_edit",
+								arguments: JSON.stringify({
+									paths: wantsOfficeBatchFail
+										? ["批量甲.docx", "批量无此句.docx"]
+										: wantsOfficeBatchStale
+											? ["过期甲.docx", "过期乙.docx"]
+											: ["批量甲.docx", "批量乙.docx", "批量丙.docx"],
+									operation: {
+										type: "docx-replace",
+										edits: [{ find: "本季度营收", replace: "本季度净收入" }],
+									},
+								}),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
 				!afterLastUser.some((message) => message.role === "tool") &&
 				(wantsPptxBatch || wantsPptxBatchFail || wantsPptxCrossSuccess)
 			) {
@@ -693,6 +726,17 @@ function readDocView() {
 			pptxDiscard: (card?.querySelector("[data-pptx-discard]")?.textContent ?? "").trim(),
 			pptxContext: (card?.querySelector("[data-pptx-context]")?.textContent ?? "").trim(),
 			pptxContextMissing: card?.querySelector("[data-pptx-context-missing]") !== null,
+			/* 跨文件批量（#588/#589）：操作摘要、文件清单与过期标记。 */
+			officeBatch: card?.getAttribute("data-office-batch") === "true",
+			batchOperation: (card?.querySelector("[data-batch-operation]")?.textContent ?? "").trim(),
+			batchFiles: card === null
+				? []
+				: [...card.querySelectorAll("[data-batch-file]")].map((node) => ({
+						index: node.getAttribute("data-batch-file"),
+						name: (node.querySelector(".rv-hunk-head")?.textContent ?? "").trim(),
+						stale: node.querySelector("[data-batch-stale]") !== null,
+					})),
+			batchNote: (card?.querySelector("[data-batch-note]")?.textContent ?? "").trim(),
 			docxDiscard: (card?.querySelector("[data-docx-discard]")?.textContent ?? "").trim(),
 			hasCheckbox: card === null ? false : card.querySelector(".rv-hunk-head input[type=checkbox]") !== null,
 			hunkToolButtons: card === null ? 0 : card.querySelectorAll(".rv-hunk-tools button").length,
@@ -2301,6 +2345,159 @@ await h.check("pptx v2：批量第 2 条失败 → 整次不写、错误指明�
 	const toolText = JSON.stringify(toolMessages.at(-1));
 	assert.match(toolText, /第 2 条/, `错误没有指明第 2 条：${toolText.slice(0, 400)}`);
 	assert.deepEqual(readFileSync(target), before, "整次不该写盘");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 跨文件批量（#587–#589）：一条建议覆盖多个文件；接受原子提交；任一文件
+ * 失败整批不写；文件被改后整条过期并指出是哪个文件。
+ * ══════════════════════════════════════════════════════════════════════ */
+const BATCH_REPLACE = "本季度净收入";
+
+/** 造一份只含一句话的最小 docx（用于「目标文字不存在」的失败样本）。 */
+async function makeSimpleDocx(target, text) {
+	const zip = new JSZip();
+	zip.file("[Content_Types].xml", "<Types/>", { createFolders: false });
+	zip.file(
+		"word/document.xml",
+		`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${E2E_WORD_NS}"><w:body>` +
+			`<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`,
+		{ createFolders: false },
+	);
+	writeFileSync(target, await zip.generateAsync({ type: "nodebuffer" }));
+}
+
+
+await h.check("跨文件批量：一条建议覆盖三个文件，接受后全部变化、版本可还原", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("跨文件批量：一条建议覆盖三个文件，接受后全部变化、版本可还原", "Python 运行时未就绪：接受与保真断言需要内置运行时");
+	}
+	const cwd = await sessionCwd();
+	const names = ["批量甲.docx", "批量乙.docx", "批量丙.docx"];
+	const targets = names.map((name) => join(cwd, name));
+	const before = [];
+	for (const target of targets) {
+		copyFileSync(DOCX_FIXTURE, target);
+		before.push(readFileSync(target));
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "跨文件批量：把营收的说法统一一下");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "office-batch") ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "批量建议出现" }
+	);
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.files.length, 3);
+	for (const target of targets) {
+		assert.deepEqual(readFileSync(target), before[targets.indexOf(target)], "建议阶段不该写盘");
+	}
+
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === "批量甲.docx"),
+		"左栏列出批量建议"
+	);
+	await win.evaluate(() => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith("批量甲.docx，")
+		);
+		row?.click();
+	});
+	const view = await waitDocView((state) => state.officeBatch === true, "批量建议卡渲染");
+	await h.waitForSettled();
+	assert.match(view.batchOperation, /docx 文本替换/);
+	assert.equal(view.batchFiles.length, 3);
+	assert.equal(view.batchFiles[0].name.includes("批量甲.docx"), true);
+	assert.match(view.batchNote, /任一失败整批不写/);
+	const accept = view.actions.find((action) => action.text === "接受批量修改（3 个文件）");
+	assert.equal(accept?.disabled, false);
+	await h.shoot("office-batch-card");
+
+	await clickInDocCard("接受批量修改（3 个文件）");
+	await waitDocView(
+		(state) => state.toasts.some((text) => text.includes("已修改 3 个文件")),
+		"接受后 toast 报文件数"
+	);
+	for (const target of targets) {
+		const info = await inspectDocx(py, target);
+		assert.ok(info.document.text.some((line) => line.includes(BATCH_REPLACE)), `${target} 没有写回`);
+	}
+	const history = await win.evaluate(() => globalThis.kami.listFileHistory());
+	for (const target of targets) {
+		assert.ok(
+			history.files.some((file) => file.path === target),
+			`文件历史里没有 ${target} 的旧版本`
+		);
+	}
+});
+
+await h.check("跨文件批量：一份文件被改 → 整条过期并标出该文件", async () => {
+	const cwd = await sessionCwd();
+	const targets = ["过期甲.docx", "过期乙.docx"].map((name) => join(cwd, name));
+	for (const target of targets) copyFileSync(DOCX_FIXTURE, target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "跨文件批量过期：先看过期表现");
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "office-batch" && item.path === targets[0]) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "过期用例的批量建议出现"
+	});
+	writeFileSync(targets[1], Buffer.concat([readFileSync(targets[1]), Buffer.from([0])]));
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === "过期甲.docx"),
+		"左栏列出过期用例的批量建议"
+	);
+	await win.evaluate(() => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith("过期甲.docx，")
+		);
+		row?.click();
+	});
+	const view = await waitDocView(
+		(state) =>
+			state.officeBatch === true &&
+			state.stale === true &&
+			state.cardName === "过期甲.docx" &&
+			state.batchFiles.length === 2,
+		"模拟改动后整条过期"
+	);
+	assert.equal(view.batchFiles[1].stale, true, "没有标出被改的文件");
+	const accept = view.actions.find((action) => action.text.startsWith("接受批量修改"));
+	assert.equal(accept?.disabled, true, "过期时接受必须禁用");
+	await win.evaluate((id) => globalThis.kami.rejectDocEdit(id), proposal.id);
+});
+
+await h.check("跨文件批量：第 2 个文件目标文字不存在 → 整批不写、文件都不变", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip("跨文件批量：第 2 个文件目标文字不存在 → 整批不写、文件都不变", "Python 运行时未就绪：引擎拒绝需要内置运行时");
+	}
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const cwd = await sessionCwd();
+	const ok = join(cwd, "批量甲.docx");
+	const bad = join(cwd, "批量无此句.docx");
+	copyFileSync(DOCX_FIXTURE, ok);
+	await makeSimpleDocx(bad, "另一份内容");
+	const before = [readFileSync(ok), readFileSync(bad)];
+	const base = mock.requests.length;
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "跨文件批量失败：这两个文件一起改");
+	const second = await waitUntil(
+		() => (mock.requests.length >= base + 2 ? mock.requests[base + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带批量工具结果的第 2 轮" }
+	);
+	const toolText = JSON.stringify((second.body?.messages ?? []).filter((message) => message.role === "tool").at(-1));
+	assert.match(toolText, /第 2 个文件/, `错误没有指明第 2 个文件：${toolText.slice(0, 400)}`);
+	assert.match(toolText, /整批未写入|所有文件未修改/, "错误没有说明整批未写入");
+	assert.deepEqual(readFileSync(ok), before[0], "第 1 个文件被写了");
+	assert.deepEqual(readFileSync(bad), before[1], "第 2 个文件被写了");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 

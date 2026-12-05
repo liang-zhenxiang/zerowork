@@ -401,7 +401,16 @@ function extractFacts(toolName, input) {
     // pi 的内置工具用 `path`；自定义工具可能用 file_path 之类的别名。
     // docx_convert / docx_extract 的产物路径参数叫 outputPath —— 写侧判定锚定产物
     // （policy 的 MUTATING 注释）；两者共用这一条，不必按工具名分支。
-    path: pick("path") ?? pick("file_path") ?? pick("filePath") ?? pick("outputPath"),
+    path:
+      pick("path") ??
+      pick("file_path") ??
+      pick("filePath") ??
+      pick("outputPath") ??
+      /* batch_edit 的目标是 paths 数组：取第一个做档位判定；其余路径由工具层
+         逐个校验在工作区内，且整批走同一套写回纪律。 */
+      (Array.isArray(input.paths)
+        ? input.paths.find((value) => typeof value === "string" && value !== "")
+        : void 0),
     command: pick("command"),
     appDataTarget,
     /*

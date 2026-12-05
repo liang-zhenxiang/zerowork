@@ -20,6 +20,9 @@ import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { clipAuditDetail, writeAuditRecord } from "./audit.js";
+import { patchDocx } from "./docx-patch.js";
+import { setXlsxCells } from "./xlsx-set-cell.js";
+import { patchPptx } from "./pptx-patch.js";
 import { resolveInsideWorkspace } from "./doc-edits.js";
 import {
 	DOCX_MAX_EDITS,
@@ -124,7 +127,7 @@ function nowOf(options) {
 }
 
 async function runDocxOnTemp(options, operation, temp) {
-	const patch = options.patchDocx;
+	const patch = options.patchDocx ?? patchDocx;
 	for (const edit of operation.edits) {
 		await patch(
 			{
@@ -141,7 +144,8 @@ async function runDocxOnTemp(options, operation, temp) {
 }
 
 async function runXlsxOnTemp(options, operation, temp) {
-	await options.setXlsxCells(
+	const writeCells = options.setXlsxCells ?? setXlsxCells;
+	await writeCells(
 		{
 			python: options.python,
 			engineDir: options.engineDirs.xlsx,
@@ -154,7 +158,8 @@ async function runXlsxOnTemp(options, operation, temp) {
 }
 
 async function runPptxOnTemp(options, operation, temp) {
-	await options.patchPptx(
+	const patch = options.patchPptx ?? patchPptx;
+	await patch(
 		{
 			python: options.python,
 			engineDir: options.engineDirs.pptx,
