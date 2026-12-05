@@ -282,6 +282,7 @@ import { createDocxReplaceTool } from "./docx-replace.js";
 import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
+import { createBatchEditTool } from "./batch-edit.js";
 import {
 	applyDocxProposal,
 	applyPptxProposal,
@@ -1581,6 +1582,19 @@ function buildRunExtensions(deps, cwd, getHost2, watch) {
     createXlsxSetCellTool({
       cwd,
       engineDir: join(getResourcesDir(), "xlsx-engine"),
+      homeDir: homedir(),
+      getDocEditMode: () => false,
+      getSessionId: () => getHost2()?.state.sessionId ?? "",
+      onAudit: writeAuditRecord
+    }),
+    /* 跨文件批量修改（#588）：run 会话没有审阅台，直接写回。 */
+    createBatchEditTool({
+      cwd,
+      engineDirs: {
+        docx: join(getResourcesDir(), "docx-engine"),
+        xlsx: join(getResourcesDir(), "xlsx-engine"),
+        pptx: join(getResourcesDir(), "pptx-engine")
+      },
       homeDir: homedir(),
       getDocEditMode: () => false,
       getSessionId: () => getHost2()?.state.sessionId ?? "",
@@ -3776,6 +3790,19 @@ async function createHost(bucket, sessionManager) {
         getDocEditMode: () => bucket.conversation.state.docEditMode === true,
         getSessionId: () => adoptedSessionId(bucket),
         getPythonStatus: () => pythonRuntimeStatusCache,
+        onAudit: writeAuditRecord
+      }),
+      /* 跨文件批量修改（#588）：修订模式下生成一条批量建议，否则走批量服务。 */
+      createBatchEditTool({
+        cwd,
+        engineDirs: {
+          docx: join(getResourcesDir(), "docx-engine"),
+          xlsx: join(getResourcesDir(), "xlsx-engine"),
+          pptx: join(getResourcesDir(), "pptx-engine")
+        },
+        homeDir: homedir(),
+        getDocEditMode: () => bucket.conversation.state.docEditMode === true,
+        getSessionId: () => adoptedSessionId(bucket),
         onAudit: writeAuditRecord
       }),
       /* pptx 文本替换（#560）：修订模式下生成 kind:"pptx" 建议，否则直接写回。 */

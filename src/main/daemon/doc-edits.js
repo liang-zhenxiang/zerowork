@@ -49,6 +49,7 @@ import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { getConfigDir } from "./config-paths.js";
 import { patchDocx } from "./docx-patch.js";
 import { patchPptx } from "./pptx-patch.js";
+import { normalizeOperation } from "./office-batch-spec.js";
 import { setXlsxCell, setXlsxCells } from "./xlsx-set-cell.js";
 import { editXlsxRows } from "./xlsx-edit-rows.js";
 import { recordBinaryVersion, recordVersion } from "./version-store.js";
@@ -79,6 +80,7 @@ const DOC_EDIT_KIND_TEXT = "text";
 const DOC_EDIT_KIND_DOCX = "docx";
 const DOC_EDIT_KIND_XLSX = "xlsx";
 const DOC_EDIT_KIND_PPTX = "pptx";
+const DOC_EDIT_KIND_OFFICE_BATCH = "office-batch";
 
 /** docx 建议默认只作用于正文部件（v1 不路由页眉页脚）。 */
 const DOCX_PART_DEFAULT = "word/document.xml";
@@ -505,6 +507,49 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 	};
 }
 
+/** 归一化批量建议的 files 与 operation；不合约返回 undefined。 */
+function normalizeOfficeBatch(raw) {
+	if (!isPlainObject(raw)) return undefined;
+	if (!Array.isArray(raw.files) || raw.files.length < 2 || raw.files.length > 50) return undefined;
+	const seen = new Set();
+	const files = [];
+	for (const item of raw.files) {
+		if (!isPlainObject(item)) return undefined;
+		if (typeof item.path !== "string" || item.path === "") return undefined;
+		if (typeof item.baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(item.baseSha256)) return undefined;
+		if (seen.has(item.path)) return undefined;
+		seen.add(item.path);
+		files.push({ path: item.path, baseSha256: item.baseSha256 });
+	}
+	let operation;
+	try {
+		operation = normalizeOperation(raw.operation);
+	} catch {
+		return undefined;
+	}
+	return { files, operation };
+}
+
+/** 生成一条跨文件批量建议（纯计算，不碰磁盘，#588）。 */
+function buildOfficeBatchProposal({ files, operation, sessionId, toolName, at } = {}) {
+	const normalized = normalizeOfficeBatch({ files, operation });
+	if (normalized === undefined) {
+		throw new Error("缺少有效的批量条目（2–50 个文件，每个带 path / baseSha256；operation 必须合法）");
+	}
+	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
+	return {
+		id: makeId(createdAt),
+		kind: DOC_EDIT_KIND_OFFICE_BATCH,
+		...normalized,
+		/* 兼容读取方的顶层字段：批量建议真正的路径集合在 files 里。 */
+		path: normalized.files[0].path,
+		baseSha256: normalized.files[0].baseSha256,
+		sessionId: typeof sessionId === "string" ? sessionId : "",
+		createdAt,
+		toolName: typeof toolName === "string" ? toolName : "",
+	};
+}
+
 /** 归一化 pptx 的上下文（引擎只读 inspect 的输出）；不合约返回 undefined。 */
 function normalizePptxContext(raw) {
 	if (!isPlainObject(raw)) return undefined;
@@ -701,7 +746,9 @@ function summarize(proposal) {
 				? DOC_EDIT_KIND_DOCX
 				: proposal.kind === DOC_EDIT_KIND_PPTX
 					? DOC_EDIT_KIND_PPTX
-					: proposal.kind === DOC_EDIT_KIND_XLSX
+					: proposal.kind === DOC_EDIT_KIND_OFFICE_BATCH
+						? DOC_EDIT_KIND_OFFICE_BATCH
+						: proposal.kind === DOC_EDIT_KIND_XLSX
 						? DOC_EDIT_KIND_XLSX
 						: DOC_EDIT_KIND_TEXT,
 		path: proposal.path,
@@ -710,6 +757,17 @@ function summarize(proposal) {
 		createdAt: proposal.createdAt,
 		toolName: proposal.toolName,
 	};
+	if (proposal.kind === DOC_EDIT_KIND_OFFICE_BATCH) {
+		const normalized = normalizeOfficeBatch(proposal) ?? { files: [], operation: { type: "" } };
+		return {
+			...common,
+			hunkCount: normalized.files.length,
+			added: 0,
+			removed: 0,
+			fileCount: normalized.files.length,
+			operationType: normalized.operation.type,
+		};
+	}
 	if (proposal.kind === DOC_EDIT_KIND_PPTX) {
 		const edits = normalizePptxEdits(proposal) ?? [];
 		const count = Math.max(1, edits.length);
@@ -762,6 +820,20 @@ function parseProposal(raw) {
 	if (typeof raw.path !== "string" || raw.path === "") return undefined;
 	if (typeof raw.baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(raw.baseSha256)) return undefined;
 	if (typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt)) return undefined;
+	if (raw.kind === DOC_EDIT_KIND_OFFICE_BATCH) {
+		const normalized = normalizeOfficeBatch(raw);
+		if (normalized === undefined) return undefined;
+		return {
+			id: raw.id,
+			kind: DOC_EDIT_KIND_OFFICE_BATCH,
+			...normalized,
+			path: normalized.files[0].path,
+			baseSha256: normalized.files[0].baseSha256,
+			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
+			createdAt: raw.createdAt,
+			toolName: typeof raw.toolName === "string" ? raw.toolName : "",
+		};
+	}
 	if (raw.kind === DOC_EDIT_KIND_PPTX) {
 		const edits = normalizePptxEdits(raw);
 		if (edits === undefined) return undefined;
@@ -1136,6 +1208,25 @@ function checkFreshness(proposal, options = {}) {
 		typeof proposal.baseSha256 !== "string"
 	) {
 		return { stale: true, currentSha256: null, missing: false, reason: "invalid" };
+	}
+	if (proposal.kind === DOC_EDIT_KIND_OFFICE_BATCH) {
+		const normalized = normalizeOfficeBatch(proposal);
+		if (normalized === undefined) return { stale: true, currentSha256: null, missing: false, reason: "invalid" };
+		for (const file of normalized.files) {
+			let state;
+			try {
+				state = typeof options.readBytes === "function"
+					? { exists: true, bytes: options.readBytes(file.path) }
+					: readCurrentBytes(file.path);
+			} catch {
+				return { stale: true, currentSha256: null, missing: false, reason: "unreadable", stalePath: file.path };
+			}
+			if (!state.exists) return { stale: true, currentSha256: null, missing: true, reason: "missing", stalePath: file.path };
+			if (sha256Bytes(state.bytes) !== file.baseSha256) {
+				return { stale: true, currentSha256: null, missing: false, reason: "changed", stalePath: file.path };
+			}
+		}
+		return { stale: false, currentSha256: null, missing: false };
 	}
 	if (
 		proposal.kind === DOC_EDIT_KIND_DOCX ||
@@ -1997,6 +2088,7 @@ export {
 	DOC_EDIT_EXTENSIONS,
 	DOC_EDIT_ID_RE,
 	DOC_EDIT_KIND_DOCX,
+	DOC_EDIT_KIND_OFFICE_BATCH,
 	DOC_EDIT_KIND_PPTX,
 	DOC_EDIT_KIND_TEXT,
 	DOC_EDIT_KIND_XLSX,
@@ -2015,6 +2107,7 @@ export {
 	applyProposal,
 	applyToolInput,
 	buildDocxProposal,
+	buildOfficeBatchProposal,
 	buildPptxProposal,
 	buildProposal,
 	buildXlsxProposal,
@@ -2031,6 +2124,7 @@ export {
 	mergeSelectedHunks,
 	normalizeDocxContext,
 	normalizeDocxEdits,
+	normalizeOfficeBatch,
 	normalizePptxContext,
 	normalizePptxEdits,
 	normalizeXlsxCells,
