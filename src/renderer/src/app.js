@@ -78336,6 +78336,18 @@ function AutomationsView({
    * WatchRulesField 内部按「未知」处理；**不猜也不默认**成宽松档。
    */
   const [globalSandbox, setGlobalSandbox] = reactExports.useState(void 0);
+  /* #597 第四十一轮 F7：自动化导出（JSON，Blob 下载）。 */
+  const exportAutomations = reactExports.useCallback((all2) => {
+    const payload = JSON.stringify((all2 ?? []).map((t) => ({ name: t.name, prompt: t.prompt, schedule: t.schedule, enabled: t.status === "active" })), null, 2);
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "zerowork-automations.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast(`已导出 ${(all2 ?? []).length} 个自动化`, "success");
+  }, [onToast]);
   reactExports.useEffect(() => {
     let alive = true;
     void window.kami.getPermissions().then((info2) => {
@@ -78440,6 +78452,51 @@ function AutomationsView({
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 17 }) }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "定时任务" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "bar-spacer" }),
+      /* #597 第四十一轮 F7/F8：导出 / 导入。 */
+      jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => exportAutomations(tasks), children: "导出" }),
+      jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "application/json,.json";
+        input.onchange = () => {
+          const file = input.files?.[0];
+          if (file === void 0) return;
+          void file.text().then((text2) => {
+            let parsed;
+            try {
+              parsed = JSON.parse(text2);
+            } catch {
+              onToast("导入失败：不是合法的 JSON", "error");
+              return;
+            }
+            if (!Array.isArray(parsed)) {
+              onToast("导入失败：需要 JSON 数组", "error");
+              return;
+            }
+            const bad = parsed.find((t) => typeof t?.name !== "string" || t.name === "" || typeof t?.prompt !== "string" || t.prompt === "");
+            if (bad !== void 0) {
+              onToast("导入失败：每条都需要 name 与 prompt", "error");
+              return;
+            }
+            let imported = 0;
+            for (const t of parsed) {
+              void window.kami.createAutomation({
+                name: t.name,
+                prompt: t.prompt,
+                schedule: typeof t.schedule === "object" && t.schedule !== null ? t.schedule : { kind: "daily", time: "09:00" },
+                enabled: t.enabled === true
+              }).then(() => {
+                imported += 1;
+                if (imported === parsed.length) {
+                  onToast(`已导入 ${imported} 个自动化`, "success");
+                  void load();
+                }
+              }).catch((e) => onToast(`导入「${t.name}」失败：${errorText(e)}`, "error"));
+            }
+          });
+        };
+        input.click();
+      }, children: "导入" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setTplOpen(true), children: "从模板" }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "mini-btn", onClick: openCreate, children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(IconPlus, { size: 13 }),
@@ -78585,8 +78642,14 @@ function AutomationRow({
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           scheduleSummary(task.schedule),
           " · 下次运行 ",
-          task.nextRunAt === void 0 ? "—" : formatMessageTime(task.nextRunAt, now)
-        ] })
+          task.nextRunAt === void 0 ? "—" : formatMessageTime(task.nextRunAt, now),
+          runs.length > 0 && [
+            " · 上次运行 ",
+            formatMessageTime(runs[0].startedAt, now)
+          ]
+        ] }),
+        /* #597 第四十一轮 F4：展开时显示提示词前 100 字（预览）。 */
+        expanded && jsxRuntimeExports.jsx("p", { className: "auto-row-prompt", children: task.prompt.length > 100 ? `${task.prompt.slice(0, 100)}…` : task.prompt })
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-ops", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy, onClick: onToggle, children: task.status === "active" ? "暂停" : "启用" }),
