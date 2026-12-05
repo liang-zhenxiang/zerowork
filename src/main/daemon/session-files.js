@@ -283,6 +283,7 @@ import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
+import { applyOfficeBatch } from "./office-batch.js";
 import {
 	applyDocxProposal,
 	applyPptxProposal,
@@ -6237,6 +6238,57 @@ const handlers = {
       throw new Error("要应用的选择必须是数组 —— 文本建议传 hunk id（形如 h1），docx 建议传替换条目下标。");
     }
     const proposal = readProposal(id);
+    if (proposal?.kind === "office-batch") {
+      const engineDirs = {
+        docx: join(getResourcesDir(), "docx-engine"),
+        xlsx: join(getResourcesDir(), "xlsx-engine"),
+        pptx: join(getResourcesDir(), "pptx-engine"),
+      };
+      let env;
+      try {
+        env = await ensurePythonRuntime(
+          defaultPythonRuntimeOptions({ engineDir: engineDirs.docx, homeDir: homedir() }),
+          defaultSpawn,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        writeAuditRecord({
+          category: "runtime",
+          outcome: "failed",
+          detail: clipAuditDetail(`接受批量建议 ${id} 前运行时检查异常：${message}`),
+        });
+        throw new Error(`批量修改环境检查失败（${message}）。请到「设置 → 内置运行时」检查后重试。所有文件未修改。`);
+      }
+      if (env?.status !== "ready") {
+        writeAuditRecord({
+          category: "runtime",
+          outcome: "failed",
+          detail: clipAuditDetail(
+            `接受批量建议 ${id} 前运行时未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}`,
+          ),
+        });
+        throw new Error(
+          `批量修改环境未就绪（${env?.phase ?? "unknown"}）：${env?.error ?? "未知原因"}\n请到「设置 → 内置运行时」安装后再试。所有文件未修改。`,
+        );
+      }
+      const result = await applyOfficeBatch({
+        trustedPaths: true,
+        cwd: dirname(proposal.files[0].path),
+        paths: proposal.files.map((file) => file.path),
+        operation: proposal.operation,
+        python: env.python,
+        engineDirs,
+        expectedSha256: Object.fromEntries(proposal.files.map((file) => [file.path, file.baseSha256])),
+        sessionId: proposal.sessionId,
+      });
+      const deleted = deleteProposal(id).deleted;
+      return {
+        path: proposal.files[0].path,
+        count: result.count,
+        files: result.files,
+        proposalDeleted: deleted,
+      };
+    }
     if (proposal?.kind === "xlsx") {
       const xlsxEngineDir = join(getResourcesDir(), "xlsx-engine");
       let env;

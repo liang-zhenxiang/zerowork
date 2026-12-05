@@ -18,7 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { resolveInsideWorkspace } from "./doc-edits.js";
 import {
@@ -35,7 +35,7 @@ import {
 } from "./office-batch-spec.js";
 import { recordBinaryVersion } from "./version-store.js";
 
-function resolveTargets(cwd, paths, type) {
+function resolveTargets(cwd, paths, type, { trustedPaths = false } = {}) {
 	if (!Array.isArray(paths)) throw new OfficeBatchError("bad-request", "批量修改的 paths 必须是数组");
 	if (paths.length < OFFICE_BATCH_MIN_FILES || paths.length > OFFICE_BATCH_MAX_FILES) {
 		throw new OfficeBatchError(
@@ -51,7 +51,10 @@ function resolveTargets(cwd, paths, type) {
 		if (typeof raw !== "string" || raw === "") {
 			throw new OfficeBatchError("bad-request", `paths[${index}] 必须是非空字符串`, { fileIndex: index });
 		}
-		const absPath = resolveInsideWorkspace(cwd, raw);
+		const absPath = trustedPaths ? raw : resolveInsideWorkspace(cwd, raw);
+		if (trustedPaths && !isAbsolute(absPath)) {
+			throw new OfficeBatchError("bad-request", `paths[${index}] 必须是绝对路径：${raw}`, { fileIndex: index });
+		}
 		if (absPath === undefined) {
 			throw new OfficeBatchError(
 				"bad-request",
@@ -178,7 +181,9 @@ async function applyOfficeBatch(request) {
 	if (!isPlainObject(request)) throw new OfficeBatchError("bad-request", "批量修改的请求必须是对象");
 	const options = request;
 	const operation = normalizeOperation(options.operation);
-	const targets = resolveTargets(options.cwd, options.paths, operation.type);
+	const targets = resolveTargets(options.cwd, options.paths, operation.type, {
+		trustedPaths: options.trustedPaths === true,
+	});
 	const runner = RUNNERS[operation.type];
 	if (typeof runner !== "function" || typeof options.python !== "string" || options.python === "") {
 		throw new OfficeBatchError("bad-request", "批量修改缺少 Python 运行时或执行函数");
