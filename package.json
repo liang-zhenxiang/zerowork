@@ -156,7 +156,7 @@
     "pdfjs-dist": "6.5.438",
     "turndown": "^7.2.5",
     "typebox": "^1.4.7",
-    "undici": "8.13.1"
+    "undici": "8.14.0"
   },
   "devDependencies": {
     "@corbe30/fortune-excel": "^2.3.3",
