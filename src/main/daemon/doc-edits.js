@@ -459,12 +459,26 @@ function normalizeDocxContext(raw) {
 	if (!Number.isInteger(raw.length) || raw.length <= 0) return undefined;
 	if (raw.offset + raw.length > raw.text.length) return undefined;
 	if (raw.heading !== null && typeof raw.heading !== "string") return undefined;
+	let table;
+	if (raw.table !== void 0) {
+		const value = raw.table;
+		if (!isPlainObject(value)) return undefined;
+		if (!Number.isInteger(value.index) || value.index < 1) return undefined;
+		if (!Number.isInteger(value.row) || value.row < 1) return undefined;
+		if (!Number.isInteger(value.column) || value.column < 1) return undefined;
+		if (value.gridSpan !== void 0 && (!Number.isInteger(value.gridSpan) || value.gridSpan < 1)) {
+			return undefined;
+		}
+		table = { index: value.index, row: value.row, column: value.column };
+		if (value.gridSpan !== void 0) table.gridSpan = value.gridSpan;
+	}
 	return {
 		paragraph: raw.paragraph,
 		heading: raw.heading,
 		text: raw.text,
 		offset: raw.offset,
 		length: raw.length,
+		...(table === void 0 ? {} : { table }),
 	};
 }
 

@@ -640,13 +640,24 @@ describe("Proposal 模型扩展 —— kind:docx 与旧文本建议兼容", () =
 		expect(() => buildDocxProposal(docxProposalInput({ location: "page1" }))).toThrow(/location/);
 	});
 
-	it("context：合法则保留并往返；非法则丢弃、建议本身仍可读", () => {
+	it("context：合法则保留并往返（含表格坐标）；非法则丢弃、建议本身仍可读", () => {
 		const proposal = buildDocxProposal(
 			docxProposalInput({
-				context: { paragraph: 2, heading: "季度报告", text: "…旧文字…", offset: 1, length: 3 },
+				context: {
+					paragraph: 2,
+					heading: "季度报告",
+					text: "…旧文字…",
+					offset: 1,
+					length: 3,
+					table: { index: 1, row: 2, column: 1, gridSpan: 2 },
+				},
 			}),
 		);
-		expect(proposal.context).toMatchObject({ paragraph: 2, heading: "季度报告" });
+		expect(proposal.context).toMatchObject({
+			paragraph: 2,
+			heading: "季度报告",
+			table: { index: 1, row: 2, column: 1, gridSpan: 2 },
+		});
 		const parsed = parseProposal(JSON.parse(JSON.stringify(proposal)));
 		expect(parsed.context).toEqual(proposal.context);
 
@@ -656,6 +667,13 @@ describe("Proposal 模型扩展 —— kind:docx 与旧文本建议兼容", () =
 		});
 		expect(bad).not.toBeUndefined();
 		expect(bad.context).toBeUndefined();
+
+		const badTable = buildDocxProposal(
+			docxProposalInput({
+				context: { paragraph: 1, heading: null, text: "x", offset: 0, length: 1, table: { index: 0, row: 1, column: 1 } },
+			}),
+		);
+		expect(badTable.context).toBeUndefined();
 	});
 
 	it("旧 docx 建议（只有 find/replace）读取时归一化为一条 edits", () => {
