@@ -326,7 +326,7 @@ function parseInspectSuccess(stdout) {
 	if (typeof context !== "object" || context === null) {
 		throw contractError("context 字段缺失或不是对象");
 	}
-	const { paragraph, heading, text, offset, length } = context;
+	const { paragraph, heading, text, offset, length, table } = context;
 	if (!Number.isInteger(paragraph) || paragraph < 1) {
 		throw contractError(`context.paragraph 不是正整数（收到 ${String(paragraph)}）`);
 	}
@@ -345,7 +345,21 @@ function parseInspectSuccess(stdout) {
 	if (heading !== null && typeof heading !== "string") {
 		throw contractError("context.heading 既不是字符串也不是 null");
 	}
-	return { part, location, context: { paragraph, heading, text, offset, length } };
+	let parsedTable;
+	if (table !== void 0) {
+		if (typeof table !== "object" || table === null) throw contractError("context.table 不是对象");
+		if (!Number.isInteger(table.index) || table.index < 1) throw contractError("context.table.index 不是正整数");
+		if (!Number.isInteger(table.row) || table.row < 1) throw contractError("context.table.row 不是正整数");
+		if (!Number.isInteger(table.column) || table.column < 1) throw contractError("context.table.column 不是正整数");
+		if (table.gridSpan !== void 0 && (!Number.isInteger(table.gridSpan) || table.gridSpan < 1)) {
+			throw contractError("context.table.gridSpan 不是正整数");
+		}
+		parsedTable = { index: table.index, row: table.row, column: table.column };
+		if (table.gridSpan !== void 0) parsedTable.gridSpan = table.gridSpan;
+	}
+	const result = { part, location, context: { paragraph, heading, text, offset, length } };
+	if (parsedTable !== void 0) result.context.table = parsedTable;
+	return result;
 }
 
 /**
