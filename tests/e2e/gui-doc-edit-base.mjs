@@ -1032,7 +1032,7 @@ await h.check("docx 建议：显示替换前/后与目标部件，没有逐段�
 	assert.equal(view.cardName, DOCX_NAME, "右区应显示 docx 文件名");
 	assert.equal(view.tabs[0]?.text, "待修订 1", "docx 建议应计入待修订");
 	assert.deepEqual(view.rowStats, ["1 处替换"], "左列对 docx 应显示「1 处替换」，而不是「1 段 · +1 −1」");
-	assert.equal(view.docxPart, `目标部件：${DOCX_PART_DEFAULT}`, "应显示目标部件");
+	assert.equal(view.docxPart, "目标部件：正文", "应把 body 显示成人类可读的「正文」");
 	assert.ok(view.docxBefore.includes(DOCX_FIND), `「替换前」没有旧文字：${JSON.stringify(view.docxBefore)}`);
 	assert.ok(view.docxAfter.includes(DOCX_REPLACE), `「替换后」没有新文字：${JSON.stringify(view.docxAfter)}`);
 	/* 前后不只靠底色：符号与读屏前缀是第二、第三通道。 */
