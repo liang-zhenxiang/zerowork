@@ -208,6 +208,24 @@ export function isXlsxProposal(proposal) {
 	return proposal?.kind === "xlsx";
 }
 
+/** docx 目标部件的人类可读标签：正文 / 页眉 1 / 页脚 2。 */
+export function docxLocationLabel(location, part) {
+	if (location === "header" || location === "footer") {
+		const label = location === "header" ? "页眉" : "页脚";
+		const match = typeof part === "string" ? part.match(/(?:header|footer)(\d+)\.xml$/) : null;
+		return match === null ? label : `${label} ${Number(match[1])}`;
+	}
+	return "正文";
+}
+
+/** 表格位置徽标：第 N 张表 · R 行 C 列；不在表格内返回空串。 */
+export function docxTableContextLabel(context) {
+	const table = context?.table;
+	if (table === null || typeof table !== "object") return "";
+	if (!Number.isInteger(table.index) || !Number.isInteger(table.row) || !Number.isInteger(table.column)) return "";
+	return `第 ${table.index} 张表 · ${table.row} 行 ${table.column} 列`;
+}
+
 /** 这条建议是不是跨文件批量修改（#588 生成的 `kind:"office-batch"`）。 */
 export function isOfficeBatchProposal(proposal) {
 	return proposal?.kind === "office-batch";

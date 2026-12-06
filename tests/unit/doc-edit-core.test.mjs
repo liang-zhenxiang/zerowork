@@ -19,6 +19,8 @@ import {
 	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
 	acceptOfficeBatchSuccessText,
+	docxLocationLabel,
+	docxTableContextLabel,
 	isOfficeBatchProposal,
 	isPptxProposal,
 	officeBatchFilesOf,
@@ -253,6 +255,17 @@ describe("文案（同一件事同一句话）", () => {
 			"已删除「表格.xlsx」的「数据」第 3 行（行数 5 → 4）"
 		);
 		expect(acceptXlsxOpSuccessText("", "", "insert-row", 3)).toBe("已在「这份表格」第 3 行前插入一行");
+	});
+
+	it("docx 部件标签与表格徽标", () => {
+		expect(docxLocationLabel(undefined, undefined)).toBe("正文");
+		expect(docxLocationLabel("body", "word/document.xml")).toBe("正文");
+		expect(docxLocationLabel("header", "word/header1.xml")).toBe("页眉 1");
+		expect(docxLocationLabel("footer", "word/footer2.xml")).toBe("页脚 2");
+		expect(docxLocationLabel("header", "word/header.xml")).toBe("页眉");
+		expect(docxTableContextLabel({ table: { index: 1, row: 2, column: 1 } })).toBe("第 1 张表 · 2 行 1 列");
+		expect(docxTableContextLabel({})).toBe("");
+		expect(docxTableContextLabel(undefined)).toBe("");
 	});
 
 	it("批量建议：文件数统计、操作摘要与接受文案", () => {

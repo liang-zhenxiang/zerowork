@@ -481,7 +481,7 @@ function normalizeDocxContext(raw) {
  * 落盘时同时写 `edits` 与首条的 `find` / `replace`：旧版本读回时仍能工作，
  * 新版本读取时优先 `edits`。
  */
-function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context, part, sessionId, toolName, at } = {}) {
+function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context, part, location, sessionId, toolName, at } = {}) {
 	if (typeof absPath !== "string" || absPath === "") throw new Error("缺少目标文件的绝对路径，无法生成待审建议");
 	if (typeof baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(baseSha256)) {
 		throw new Error("缺少目标文件的基准哈希（sha256），无法生成待审建议");
@@ -490,6 +490,10 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 	if (normalized === undefined) {
 		throw new Error(`缺少有效的替换条目（find / replace 或 1–${DOCX_MAX_EDITS} 条 edits），无法生成待审建议`);
 	}
+	const normalizedLocation = location === void 0 ? "body" : location;
+	if (normalizedLocation !== "body" && normalizedLocation !== "header" && normalizedLocation !== "footer") {
+		throw new Error(`缺少有效的定位范围（location 只能是 body / header / footer，收到 ${String(location)}）`);
+	}
 	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
 	return {
 		id: makeId(createdAt),
@@ -497,6 +501,7 @@ function buildDocxProposal({ absPath, baseSha256, find, replace, edits, context,
 		path: absPath,
 		baseSha256,
 		part: typeof part === "string" && part !== "" ? part : DOCX_PART_DEFAULT,
+		location: normalizedLocation,
 		edits: normalized,
 		find: normalized[0].find,
 		replace: normalized[0].replace,
@@ -854,6 +859,9 @@ function parseProposal(raw) {
 	}
 	if (raw.kind === DOC_EDIT_KIND_DOCX) {
 		if (typeof raw.part !== "string" || raw.part === "") return undefined;
+		if (raw.location !== void 0 && raw.location !== "body" && raw.location !== "header" && raw.location !== "footer") {
+			return undefined;
+		}
 		const edits = normalizeDocxEdits(raw);
 		if (edits === undefined) return undefined;
 		return {
@@ -862,6 +870,7 @@ function parseProposal(raw) {
 			path: raw.path,
 			baseSha256: raw.baseSha256,
 			part: raw.part,
+			location: raw.location === void 0 ? "body" : raw.location,
 			edits,
 			find: edits[0].find,
 			replace: edits[0].replace,
@@ -1687,7 +1696,7 @@ function normalizeSelectedEdits(value, total) {
  * `bytesBefore` / `bytesAfter` 是**各条 find / replace 文字长度之和**（与单条
  * 路径的口径一致），不是文件大小。
  */
-async function applyDocxEditsToFile({ path, bytes, edits, python, engineDir, part, patch = patchDocx, run }) {
+async function applyDocxEditsToFile({ path, bytes, edits, python, engineDir, part, location = "body", patch = patchDocx, run }) {
 	const tempPath = join(
 		dirname(path),
 		`.${basename(path)}.${randomBytes(6).toString("hex")}${TMP_SUFFIX}`,
@@ -1696,6 +1705,9 @@ async function applyDocxEditsToFile({ path, bytes, edits, python, engineDir, par
 	let bytesBefore = 0;
 	let bytesAfter = 0;
 	let crossRunMerged = false;
+	/* 页眉 / 页脚的实际部件号由引擎返回（header1.xml / footer2.xml……）；
+	 * 没返回时沿用调用方给的 part。 */
+	let patchedPart = part;
 	try {
 		writeFileSync(tempPath, bytes, { mode });
 		for (let index = 0; index < edits.length; index += 1) {
@@ -1708,6 +1720,7 @@ async function applyDocxEditsToFile({ path, bytes, edits, python, engineDir, par
 						inputPath: tempPath,
 						outputPath: tempPath,
 						part,
+						location,
 						find: edits[index].find,
 						replace: edits[index].replace,
 					},
@@ -1720,10 +1733,11 @@ async function applyDocxEditsToFile({ path, bytes, edits, python, engineDir, par
 			}
 			bytesBefore += result.bytesBefore;
 			bytesAfter += result.bytesAfter;
+			if (typeof result.part === "string" && result.part !== "") patchedPart = result.part;
 			if (result.crossRunMerged === true) crossRunMerged = true;
 		}
 		renameSync(tempPath, path);
-		return { replaced: edits.length, bytesBefore, bytesAfter, crossRunMerged };
+		return { replaced: edits.length, bytesBefore, bytesAfter, crossRunMerged, part: patchedPart };
 	} finally {
 		rmSync(tempPath, { force: true });
 	}
@@ -1798,6 +1812,7 @@ async function applyDocxProposal(id, options = {}) {
 			python: options.python,
 			engineDir: options.engineDir,
 			part: proposal.part,
+			location: proposal.location,
 			patch: options.patch,
 			run: options.run,
 		});
@@ -1815,7 +1830,7 @@ async function applyDocxProposal(id, options = {}) {
 
 	writeFileAudit(
 		"allowed",
-		`接受 docx 修订建议 ${id}：替换 ${name} 正文中的 ${result.replaced} 处（共 ${result.bytesBefore} → ${result.bytesAfter} 字节）`,
+		`接受 docx 修订建议 ${id}：替换 ${name} ${proposal.location === "header" ? "页眉" : proposal.location === "footer" ? "页脚" : "正文"}中的 ${result.replaced} 处（共 ${result.bytesBefore} → ${result.bytesAfter} 字节）`,
 		options.auditDir,
 	);
 
@@ -1834,7 +1849,7 @@ async function applyDocxProposal(id, options = {}) {
 
 	return {
 		path: proposal.path,
-		part: proposal.part,
+		part: typeof result.part === "string" && result.part !== "" ? result.part : proposal.part,
 		replaced: result.replaced,
 		bytesBefore: result.bytesBefore,
 		bytesAfter: result.bytesAfter,
