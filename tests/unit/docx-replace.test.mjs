@@ -207,6 +207,17 @@ describe("参数与目标校验 —— 拒绝面", () => {
 		await expect(run(tool, { path: txt, find: FIND, replace: REPLACE })).rejects.toThrow(/只接受 \.docx/);
 	});
 
+	it("location 只接受 body / header / footer（其他值在碰文件之前拒绝）", async () => {
+		const ctx = setup();
+		const absPath = seedDocx(ctx);
+		const { tool, calls } = makeTool(ctx);
+		await expect(
+			run(tool, { path: absPath, find: FIND, replace: REPLACE, location: "page1" }),
+		).rejects.toThrow(/location/);
+		expect(calls.ensure).toBe(0);
+		expect(proposalsIn(ctx.store)).toEqual([]);
+	});
+
 	it("不存在的文件与目录被拒绝", async () => {
 		const ctx = setup();
 		const { tool } = makeTool(ctx);
@@ -299,6 +310,18 @@ describe("修订模式开启 —— 只生成建议，不写盘、不启动 Pyth
 		expect(proposal.hunks).toBeUndefined();
 	});
 
+	it("location 存进回执与建议（header / footer 不再落到正文）", async () => {
+		const { ctx, absPath, before, tool } = revisionCtx();
+		const receipt = await run(tool, { path: absPath, location: "header", find: FIND, replace: REPLACE });
+		expect(receipt.location).toBe("header");
+		const proposal = readProposal(receipt.id, { dir: ctx.store });
+		expect(proposal.location).toBe("header");
+		expect(bytesOf(absPath)).toEqual(before);
+
+		const footer = await run(tool, { path: absPath, location: "footer", find: FIND, replace: REPLACE });
+		expect(readProposal(footer.id, { dir: ctx.store }).location).toBe("footer");
+	});
+
 	it("列表里是 kind:docx、一处替换；新鲜度按文件字节判定", async () => {
 		const { ctx, absPath, tool } = revisionCtx();
 		const receipt = await run(tool, { path: absPath, find: FIND, replace: REPLACE });
@@ -342,6 +365,26 @@ describe("建议的上下文（#500）", () => {
 		expect(seen).toHaveLength(1);
 		expect(seen[0]).toMatchObject({ python: "/venv/python", inputPath: absPath, find: FIND });
 		expect(readProposal(receipt.id, { dir: ctx.store }).context).toEqual(CONTEXT);
+	});
+
+	it("location=header 时 inspect 按页眉定位，context 仍写回建议", async () => {
+		const seen = [];
+		const { ctx, absPath, tool } = revisionCtx({
+			getPythonStatus: () => ({ ready: true, python: "/venv/python" }),
+			inspect: async (req) => {
+				seen.push(req);
+				return { part: "word/header1.xml", location: "header", context: CONTEXT };
+			},
+		});
+		const receipt = await run(tool, { path: absPath, location: "header", find: FIND, replace: REPLACE });
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({ inputPath: absPath, location: "header", find: FIND });
+		expect(readProposal(receipt.id, { dir: ctx.store })).toMatchObject({
+			location: "header",
+			part: "word/header1.xml",
+			context: CONTEXT,
+		});
+		expect(receipt.part).toBe("word/header1.xml");
 	});
 
 	it("运行时未就绪 / inspect 抛错：建议照常生成，只是没有上下文", async () => {
@@ -452,6 +495,18 @@ describe("修订模式关闭 —— 直接写回", () => {
 		// 审计不含文档正文
 		expect(audit[0].detail).not.toContain(FIND);
 		expect(audit[0].detail).not.toContain(REPLACE);
+	});
+
+	it("location=header：引擎收到 location，审计写明目标部件；回执仍按 body 的 part 字段", async () => {
+		const ctx = setup();
+		const absPath = seedDocx(ctx);
+		const { tool, calls } = makeTool(ctx);
+		const receipt = await run(tool, { path: absPath, location: "header", find: FIND, replace: REPLACE });
+		expect(receipt.type).toBe("docx_replace_result");
+		expect(calls.patch[0]).toMatchObject({ location: "header", find: FIND, replace: REPLACE });
+		const audit = readAudit(ctx.audit);
+		expect(audit[0].detail).toContain("页眉");
+		expect(audit[0].detail).not.toContain("正文");
 	});
 
 	it("真 recordBinaryVersion：旧字节可从文件历史逐字节读回", async () => {
@@ -582,6 +637,7 @@ describe("Proposal 模型扩展 —— kind:docx 与旧文本建议兼容", () =
 		expect(() => buildDocxProposal(docxProposalInput({ find: "" }))).toThrow(/替换条目/);
 		expect(() => buildDocxProposal(docxProposalInput({ replace: "" }))).toThrow(/替换条目/);
 		expect(() => buildDocxProposal(docxProposalInput({ replace: FIND }))).toThrow(/替换条目/);
+		expect(() => buildDocxProposal(docxProposalInput({ location: "page1" }))).toThrow(/location/);
 	});
 
 	it("context：合法则保留并往返；非法则丢弃、建议本身仍可读", () => {
@@ -622,12 +678,15 @@ describe("Proposal 模型扩展 —— kind:docx 与旧文本建议兼容", () =
 		});
 	});
 
-	it("parseProposal：docx 往返 / 未知 kind 当损坏 / 缺 part 当损坏", () => {
-		const proposal = buildDocxProposal(docxProposalInput());
+	it("parseProposal：docx 往返 / 未知 kind / 缺 part / 非法 location 当损坏；旧建议默认正文", () => {
+		const proposal = buildDocxProposal(docxProposalInput({ location: "footer" }));
 		expect(parseProposal(JSON.parse(JSON.stringify(proposal)))).toEqual(proposal);
 		expect(parseProposal({ ...proposal, kind: "spreadsheet" })).toBeUndefined();
+		expect(parseProposal({ ...proposal, location: "page1" })).toBeUndefined();
 		const { part: _dropped, ...withoutPart } = proposal;
 		expect(parseProposal(withoutPart)).toBeUndefined();
+		const { location: _legacy, ...withoutLocation } = proposal;
+		expect(parseProposal(withoutLocation)).toMatchObject({ location: "body" });
 	});
 
 	it("旧文本建议（没有 kind 字段）仍按 text 解析，写入时带 kind:text", () => {
@@ -757,6 +816,35 @@ describe("applyDocxProposal —— 接受 docx 建议", () => {
 		expect(audit).toHaveLength(1);
 		expect(audit[0]).toMatchObject({ category: "file", outcome: "allowed" });
 		expect(audit[0].detail).not.toContain(FIND);
+	});
+
+	it("建议里的 location 一并交给引擎（页眉建议不会落到正文）", async () => {
+		const ctx = setup();
+		const absPath = seedDocx(ctx);
+		const bytes = bytesOf(absPath);
+		const proposal = buildDocxProposal({
+			absPath,
+			baseSha256: sha256Bytes(bytes),
+			find: FIND,
+			replace: REPLACE,
+			part: DOCX_PART_DEFAULT,
+			location: "header",
+			sessionId: "sess-accept",
+			toolName: "docx_replace",
+			at: 1_700_000_000_000,
+		});
+		saveProposal(proposal, { dir: ctx.store });
+		const seen = [];
+		await applyDocxProposal(
+			proposal.id,
+			acceptOptions(ctx, {
+				patch: async (req) => {
+					seen.push(req);
+					return fakePatch(req);
+				},
+			}),
+		);
+		expect(seen[0].location).toBe("header");
 	});
 
 	it("原文已变化 → 拒绝，不记版本、不调引擎、建议仍在", async () => {

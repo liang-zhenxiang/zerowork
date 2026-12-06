@@ -19,6 +19,8 @@ import {
 	acceptXlsxOpSuccessText,
 	acceptXlsxSuccessText,
 	acceptOfficeBatchSuccessText,
+	docxLocationLabel,
+	docxTableContextLabel,
 	isOfficeBatchProposal,
 	isPptxProposal,
 	officeBatchFilesOf,
@@ -255,6 +257,17 @@ describe("文案（同一件事同一句话）", () => {
 		expect(acceptXlsxOpSuccessText("", "", "insert-row", 3)).toBe("已在「这份表格」第 3 行前插入一行");
 	});
 
+	it("docx 部件标签与表格徽标", () => {
+		expect(docxLocationLabel(undefined, undefined)).toBe("正文");
+		expect(docxLocationLabel("body", "word/document.xml")).toBe("正文");
+		expect(docxLocationLabel("header", "word/header1.xml")).toBe("页眉 1");
+		expect(docxLocationLabel("footer", "word/footer2.xml")).toBe("页脚 2");
+		expect(docxLocationLabel("header", "word/header.xml")).toBe("页眉");
+		expect(docxTableContextLabel({ table: { index: 1, row: 2, column: 1 } })).toBe("第 1 张表 · 2 行 1 列");
+		expect(docxTableContextLabel({})).toBe("");
+		expect(docxTableContextLabel(undefined)).toBe("");
+	});
+
 	it("批量建议：文件数统计、操作摘要与接受文案", () => {
 		const proposal = {
 			kind: "office-batch",
@@ -306,9 +319,15 @@ describe("文案（同一件事同一句话）", () => {
 		expect(splitDocxContext({ text: "abc", offset: 0, length: 0 })).toBeUndefined();
 	});
 
-	it("docx 接受结果只报「1 处文字」，不套段 / 行口径", () => {
+	it("docx 接受结果只报「1 处文字」，不套段 / 行口径；页眉页脚按部件说清", () => {
 		expect(acceptDocxSuccessText("季度报告.docx")).toBe("已替换「季度报告.docx」正文中的 1 处文字");
 		expect(acceptDocxSuccessText("")).toBe("已替换「这份文档」正文中的 1 处文字");
+		expect(acceptDocxSuccessText("季度报告.docx", 1, "header", "word/header1.xml")).toBe(
+			"已替换「季度报告.docx」页眉 1中的 1 处文字"
+		);
+		expect(acceptDocxSuccessText("季度报告.docx", 2, "footer", "word/footer2.xml")).toBe(
+			"已替换「季度报告.docx」页脚 2中的 2 处文字"
+		);
 		expect(acceptDocxSuccessText("季度报告.docx")).not.toContain("段");
 	});
 });
