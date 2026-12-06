@@ -352,6 +352,49 @@ def _context_window(text: str, start: int, end: int, width: int = 60) -> dict[st
     }
 
 
+def _table_position(root: ET.Element, paragraph: ET.Element) -> dict[str, int] | None:
+    """命中段落在表格内时返回表序号 / 行 / 列（1 起，按 XML 单元格计）。"""
+    parent = {child: node for node in root.iter() for child in node}
+
+    def ancestor(element: ET.Element, tag: str) -> ET.Element | None:
+        node: ET.Element | None = element
+        while node is not None:
+            if node.tag == tag:
+                return node
+            node = parent.get(node)
+        return None
+
+    table = ancestor(paragraph, f"{{{WORD_NS}}}tbl")
+    if table is None:
+        return None
+    row = ancestor(paragraph, f"{{{WORD_NS}}}tr")
+    if row is None or parent.get(row) is not table:
+        return None
+    cell = ancestor(paragraph, f"{{{WORD_NS}}}tc")
+    if cell is None or parent.get(cell) is not row:
+        return None
+    table_index = next(
+        (index for index, node in enumerate(root.iter(f"{{{WORD_NS}}}tbl"), 1) if node is table),
+        0,
+    )
+    rows = [child for child in table if child.tag == f"{{{WORD_NS}}}tr"]
+    cells = [child for child in row if child.tag == f"{{{WORD_NS}}}tc"]
+    if table_index == 0 or row not in rows or cell not in cells:
+        return None
+    position = {
+        "index": table_index,
+        "row": rows.index(row) + 1,
+        "column": cells.index(cell) + 1,
+    }
+    grid_span = cell.find(f"{{{WORD_NS}}}tcPr/{{{WORD_NS}}}gridSpan")
+    if grid_span is not None:
+        try:
+            position["gridSpan"] = int(grid_span.get(f"{{{WORD_NS}}}val") or "1")
+        except ValueError:
+            pass
+    return position
+
+
 def _paragraph_context(root: ET.Element, location: dict[str, object]) -> dict[str, object]:
     groups = _paragraph_groups(root)
     group_index = int(location["group_index"])  # type: ignore[arg-type]
@@ -372,13 +415,19 @@ def _paragraph_context(root: ET.Element, location: dict[str, object]) -> dict[st
         int(location["hit_start"]),  # type: ignore[arg-type]
         int(location["hit_end"]),  # type: ignore[arg-type]
     )
-    return {
+    context: dict[str, object] = {
         "paragraph": paragraph_number,
         "heading": heading,
         "text": window["text"],
         "offset": window["offset"],
         "length": window["length"],
     }
+    paragraph_element = groups[group_index][0]
+    if paragraph_element is not None:
+        table = _table_position(root, paragraph_element)
+        if table is not None:
+            context["table"] = table
+    return context
 
 
 def inspect_part(part_bytes: bytes, find: str, part: str) -> dict[str, object]:

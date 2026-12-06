@@ -229,6 +229,14 @@ describe("inspectDocx：只读定位", () => {
 		]);
 	});
 
+	it("context.table 不合约时判为契约外", async () => {
+		for (const table of [{ index: 0, row: 1, column: 1 }, { index: 1, row: 0, column: 1 }, { index: 1, row: 1, column: 1.5 }]) {
+			const { run } = fakeRun(successOutcome({ ...OK, context: { ...OK.context, table } }));
+			const error = await capture(inspectDocx(req(), run));
+			expect(error.code).toBe("engine-output-invalid");
+		}
+	});
+
 	it("参数不合法 → bad-request，且不启动进程", async () => {
 		for (const overrides of [{ python: "" }, { engineDir: "" }, { inputPath: "" }, { find: "" }]) {
 			const { run, calls } = fakeRun(okOutcome());
@@ -1065,6 +1073,17 @@ describeEngine("真跑引擎：location=header / footer（#600）", () => {
 		const missing = runEngine([`--in=${DOCX_A}`, "--location=header", "--find=任意", "--replace=新"]);
 		expect(missing.status).toBe(1);
 		expect(JSON.parse(missing.stderr.trim()).code).toBe("missing-part");
+	});
+
+	it("表格内命中：inspect 返回表序号 / 行 / 列；正文命中不返回 table", () => {
+		const inTable = runEngine([`--in=${DOCX_B}`, "--find=营业收入", "--inspect"]);
+		expect(inTable.status, inTable.stderr).toBe(0);
+		const tableContext = JSON.parse(inTable.stdout.trim()).context;
+		expect(tableContext.table).toEqual({ index: 1, row: 2, column: 1 });
+
+		const plain = runEngine([`--in=${DOCX_B}`, "--find=数据汇总", "--inspect"]);
+		expect(plain.status, plain.stderr).toBe(0);
+		expect(JSON.parse(plain.stdout.trim()).context.table).toBeUndefined();
 	});
 
 	it("两份页眉都命中同一文字 → multiple-matches，且不产出文件", async () => {
