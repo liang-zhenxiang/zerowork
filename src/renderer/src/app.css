@@ -21951,3 +21951,51 @@ html[data-sidebar-density='compact'] .space-group-header {
 	color: var(--text-secondary);
 	line-height: 1.6;
 }
+
+/* ── §69 第四十二轮十连（#608 诊断页深度与健康档案） ─────────────── */
+/* F2 健康趋势条 */
+.health-history {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--space-1);
+	margin: var(--space-3) 0;
+	min-height: 78px;
+}
+.health-history-col {
+	flex: 1;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+}
+.health-history-bar {
+	width: 100%;
+	max-width: 26px;
+	border-radius: 3px 3px 0 0;
+}
+/* F8 检查项分组 */
+.health-groups {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin-top: var(--space-3);
+}
+.health-group-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	font-size: var(--text-sm);
+	padding: var(--space-1) 0;
+}
+.health-group-label {
+	color: var(--text-secondary);
+	min-width: 100px;
+}
+.health-group-state {
+	color: var(--accent);
+}
+.health-group-state-warn {
+	color: var(--text-faint);
+}
+.health-last-failed {
+	margin-top: var(--space-2);
+}

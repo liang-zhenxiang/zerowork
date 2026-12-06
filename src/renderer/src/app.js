@@ -74227,6 +74227,61 @@ function GlobalShortcutRow() {
  * 无法判断」）。
  */
 const HEALTH_RING_RADIUS = 52;
+/* #608 第四十二轮：健康档案面板——历史趋势条、最近失败详情、检查项分组说明
+   与「复制诊断报告」。历史存 localStorage（zw:health-history，最近 50 条）。 */
+const HEALTH_GROUP_LABELS = { model: "模型配置", runtimes: "内置运行时", runs: "运行记录", shortcut: "全局快捷键" };
+function HealthArchivePanel({ history, health }) {
+  const [copied, setCopied] = reactExports.useState(false);
+  const recent = history.slice(-20);
+  const lastFailed = [...history].reverse().find((entry) => entry.okItems < 4);
+  const copyReport = () => {
+    const lines2 = [
+      "ZeroWork 诊断报告",
+      `生成时间：${new Date().toLocaleString("zh-CN")}`,
+      health === void 0 ? "健康评分：读取中" : `健康评分：${health.total} / 100`,
+      "",
+      "检查项：",
+      ...(health === void 0 ? [] : Object.entries(HEALTH_GROUP_LABELS).map(([key, label]) => {
+        const item = health[key];
+        return `- ${label}：${item === void 0 || item === null ? "无法判断" : item.kind ?? (item.master === false ? "master 未运行" : "正常")}`;
+      })),
+      "",
+      `历史记录：${history.length} 条（保留最近 50 条）`,
+      ...(lastFailed !== void 0 ? [`最近失败：${new Date(lastFailed.at).toLocaleString("zh-CN")}（${lastFailed.okItems}/4 项正常，${lastFailed.total} 分）`] : ["最近失败：无"])
+    ];
+    navigator.clipboard.writeText(lines2.join("\n")).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    }).catch(() => {
+    });
+  };
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "settings-section", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-section-head", children: [
+      jsxRuntimeExports.jsx("h2", { children: "健康档案" }),
+      jsxRuntimeExports.jsx("span", { className: "stat-hint", children: "检查项按触发时机：打开诊断页、会话事件驱动刷新、手动刷新" }),
+      jsxRuntimeExports.jsx("span", { className: "bar-spacer" }),
+      jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: copyReport, children: copied ? "已复制" : "复制诊断报告" })
+    ] }),
+    /* F2：近 20 次成功率条形。 */
+    recent.length > 0 && jsxRuntimeExports.jsx("div", { className: "health-history", role: "img", "aria-label": `近 ${recent.length} 次健康检查得分趋势`, children: recent.map((entry, i) => jsxRuntimeExports.jsx("div", { className: "health-history-col", title: `${new Date(entry.at).toLocaleString("zh-CN")} · ${entry.total} 分（${entry.okItems}/4 项正常）`, children: jsxRuntimeExports.jsx("span", { className: "health-history-bar", style: { height: `${Math.max(6, Math.round(entry.total / 100 * 72))}px`, background: entry.okItems === 4 ? "var(--accent)" : "var(--error)" } }) }, `${entry.at}-${i}`)) }),
+    /* F3：最近失败详情。 */
+    lastFailed !== void 0 && jsxRuntimeExports.jsxs("p", { className: "stat-hint health-last-failed", children: [
+      "最近一次未满分：",
+      new Date(lastFailed.at).toLocaleString("zh-CN"),
+      `（${lastFailed.okItems}/4 项正常，${lastFailed.total} 分）`
+    ] }),
+    /* F8：检查项分组说明。 */
+    health !== void 0 && jsxRuntimeExports.jsx("div", { className: "health-groups", children: Object.entries(HEALTH_GROUP_LABELS).map(([key, label]) => {
+      const item = health[key];
+      const state = item === void 0 || item === null ? "无法判断" : item.kind ?? (item.master === false ? "master 未运行" : "正常");
+      return jsxRuntimeExports.jsxs("div", { className: "health-group-row", children: [
+        jsxRuntimeExports.jsx("span", { className: "health-group-label", children: label }),
+        jsxRuntimeExports.jsx("span", { className: `health-group-state${state === "正常" ? "" : " health-group-state-warn"}`, children: state })
+      ] }, key);
+    }) })
+  ] });
+}
+
 function HealthScoreView({ health }) {
 	if (health === void 0) {
 		return /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取健康状态…" });
@@ -74362,6 +74417,28 @@ function DiagnosticsView({
     () => healthInput === void 0 ? void 0 : computeHealth(healthInput),
     [healthInput]
   );
+  /* #608 第四十二轮 F1：健康检查历史（localStorage，最近 50 条）。
+     health 变化（每次诊断页刷新/事件驱动重算）时记一条 {at, total, ok项数}。 */
+  const [healthHistory, setHealthHistory] = reactExports.useState(() => {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem("zw:health-history") ?? "[]");
+      return Array.isArray(parsed) ? parsed.slice(0, 50) : [];
+    } catch {
+      return [];
+    }
+  });
+  reactExports.useEffect(() => {
+    if (health === void 0) return;
+    setHealthHistory((current) => {
+      const okItems = [health.model, health.runtimes, health.runs, health.shortcut].filter((item) => item?.kind === "ok").length;
+      const next = [...current, { at: Date.now(), total: health.total, okItems }].slice(-50);
+      try {
+        window.localStorage.setItem("zw:health-history", JSON.stringify(next));
+      } catch {
+      }
+      return next;
+    });
+  }, [health]);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("main", { className: "settings", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-head", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -74418,7 +74495,10 @@ function DiagnosticsView({
           /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "健康评分" }),
           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: "四项各 25 分 · 读不到的项按「无法判断」计" })
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(HealthScoreView, { health })
+        /* @__PURE__ */ jsxRuntimeExports.jsx(HealthScoreView, { health }),
+        /* #608 第四十二轮 F1/F2/F3/F8/F9：健康档案（历史趋势/最近失败/分组/说明）。 */
+        jsxRuntimeExports.jsx(HealthArchivePanel, { history: healthHistory, health })
+
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "settings-section", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("header", { className: "settings-section-head", children: /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "应用状态" }) }),
