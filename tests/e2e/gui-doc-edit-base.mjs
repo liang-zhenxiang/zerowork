@@ -61,6 +61,9 @@ function startWriteServer() {
 				if (
 					text.includes("docx 替换") ||
 					text.includes("docx 跨 run") ||
+					text.includes("docx 页眉") ||
+					text.includes("docx 双页眉") ||
+					text.includes("docx 表格") ||
 					text.includes("xlsx 修改") ||
 					text.includes("xlsx 公式") ||
 					text.includes("xlsx 批量") ||
@@ -107,6 +110,10 @@ function startWriteServer() {
 			const wantsDocxReplace = userText.includes("docx 替换");
 			const wantsDocxCrossRunMerged = userText.includes("docx 跨 run 成功");
 			const wantsDocxCrossRun = !wantsDocxCrossRunMerged && userText.includes("docx 跨 run");
+			/* #603：页眉 / 表格 / 双页眉三种定位场景。 */
+			const wantsDocxHeaderMultiple = userText.includes("docx 双页眉");
+			const wantsDocxHeader = !wantsDocxHeaderMultiple && userText.includes("docx 页眉");
+			const wantsDocxTable = userText.includes("docx 表格");
 			if (
 				!afterLastUser.some((message) => message.role === "tool") &&
 				(wantsOfficeBatch || wantsOfficeBatchFail || wantsOfficeBatchStale)
@@ -250,6 +257,51 @@ function startWriteServer() {
 												? { path: "表格公式.xlsx", sheet: "数据", cell: "D2", value: "x" }
 												: { path: "季度表格工具链.xlsx", sheet: "数据", cell: "B2", value: "工具链改后的值" },
 								),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				(wantsDocxHeader || wantsDocxHeaderMultiple)
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_docx_header_${requests.length}`,
+							type: "function",
+							function: {
+								name: "docx_replace",
+								arguments: JSON.stringify({
+									path: wantsDocxHeaderMultiple ? "双页眉.docx" : "页眉页脚表格.docx",
+									location: "header",
+									find: "内部资料 · 仅供评审",
+									replace: "内部资料（已修订）",
+								}),
+							},
+						},
+					],
+				});
+				send({}, "tool_calls");
+			} else if (
+				!afterLastUser.some((message) => message.role === "tool") &&
+				wantsDocxTable
+			) {
+				send({
+					tool_calls: [
+						{
+							index: 0,
+							id: `call_docx_table_${requests.length}`,
+							type: "function",
+							function: {
+								name: "docx_replace",
+								arguments: JSON.stringify({
+									path: "表格定位.docx",
+									find: "营业收入",
+									replace: "营业收入（调整后）",
+								}),
 							},
 						},
 					],
@@ -1682,6 +1734,237 @@ await h.check("docx 工具：跨 run 目标被拒绝、原文件不变", async (
 	assert.doesNotMatch(toolText, /not-found|找不到目标文字/, "跨 run 被误判成了「找不到」");
 	assert.match(toolText, /Word 里手动修改|Word 中手动修改/, "工具结果没有给出「在 Word 里手改」的逃生指引");
 	assert.deepEqual(readFileSync(target), beforeBytes, "跨 run 被拒绝时不该改动文件字节");
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+});
+
+/* ══════════════════════════════════════════════════════════════════════
+ * docx 页眉 / 表格定位（#603）：真实工具调用带 location，审阅台显示部件与
+ * 表格坐标，接受后只改目标部件；双页眉同文被拒绝。
+ *
+ * 夹具 b-table-header-footer.docx：页眉「内部资料 · 仅供评审」、页脚「第 1 页」、
+ * 正文表格第 2 行第 1 列「营业收入」。
+ * ══════════════════════════════════════════════════════════════════════ */
+const DOCX_PARTS_FIXTURE = join(ROOT, "tests/fixtures/docx-revision/b-table-header-footer.docx");
+const DOCX_HEADER_NAME = "页眉页脚表格.docx";
+const DOCX_HEADER_FIND = "内部资料 · 仅供评审";
+const DOCX_HEADER_REPLACE = "内部资料（已修订）";
+const DOCX_TABLE_NAME = "表格定位.docx";
+const DOCX_TABLE_FIND = "营业收入";
+const DOCX_TABLE_REPLACE = "营业收入（调整后）";
+let docxHeaderSeed;
+
+/** 在审阅台左栏按文件名选中一条 docx 建议，返回右区视图。 */
+async function selectDocxCard(name) {
+	await clickReviewRefresh();
+	await waitDocView(
+		(state) => state.groups.some((group) => group.name === name),
+		`左栏列出 ${name}`
+	);
+	const rowLabel = await win.evaluate((target) => {
+		const row = [...document.querySelectorAll("[data-doc-edit-entry]")].find((node) =>
+			(node.getAttribute("aria-label") ?? "").startsWith(`${target}，`)
+		);
+		if (row === undefined) return null;
+		row.click();
+		return row.getAttribute("aria-label") ?? "";
+	}, name);
+	assert.ok(rowLabel !== null, `左栏找不到 ${name}`);
+	return waitDocView(
+		(state) => state.docx === true && state.cardName === name,
+		`右区切到 ${name}`
+	);
+}
+
+await h.check("docx 页眉：真实工具调用带 location，审阅台显示页眉部件", async () => {
+	const cwd = await sessionCwd();
+	const target = join(cwd, DOCX_HEADER_NAME);
+	copyFileSync(DOCX_PARTS_FIXTURE, target);
+	const beforeBytes = readFileSync(target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "docx 页眉 替换：把页眉里的内部资料改掉");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "docx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "页眉建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), beforeBytes, "建议阶段不该写盘");
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.location, "header", `建议没有记录 location：${JSON.stringify(detail)}`);
+	assert.equal(detail.find, DOCX_HEADER_FIND);
+	assert.equal(detail.replace, DOCX_HEADER_REPLACE);
+
+	const view = await selectDocxCard(DOCX_HEADER_NAME);
+	assert.match(view.docxPart, /目标部件：页眉/, `部件标签不对：${JSON.stringify(view.docxPart)}`);
+	assert.doesNotMatch(view.docxPart, /正文/, "页眉建议不该显示成正文");
+	if (detail.part === "word/header1.xml") {
+		assert.equal(view.docxPart, "目标部件：页眉 1", "页眉部件号没有带到界面上");
+	}
+	if (detail.context !== undefined) {
+		assert.match(view.docxWhere, /第 \d+ 段/, `页眉位置徽标不对：${JSON.stringify(view.docxWhere)}`);
+	}
+	await h.waitForSettled();
+	await h.shoot("docx-header-proposal");
+
+	docxHeaderSeed = { proposal, target, beforeBytes };
+});
+
+await h.check("docx 页眉：接受只改页眉，正文与页脚不变，版本可还原", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(
+			"docx 页眉：接受只改页眉，正文与页脚不变，版本可还原",
+			"Python 运行时未就绪：接受与保真断言需要内置运行时"
+		);
+	}
+	const { proposal, target, beforeBytes } = docxHeaderSeed;
+	const accepted = await win.evaluate(
+		({ id }) => globalThis.kami.applyDocEdit(id, [0]),
+		{ id: proposal.id }
+	);
+	assert.equal(accepted?.replaced, 1, `接受结果不对：${JSON.stringify(accepted)}`);
+	assert.equal(accepted?.proposalDeleted, true, "接受后建议没有被删除");
+
+	const before = await inspectDocx(py, DOCX_PARTS_FIXTURE);
+	const after = await inspectDocx(py, target);
+	assert.equal(after.header_footer.headers[0].text, DOCX_HEADER_REPLACE, "页眉文字没有变化");
+	assert.equal(
+		after.header_footer.footers[0].text,
+		before.header_footer.footers[0].text,
+		"页脚被误改了"
+	);
+	assert.deepEqual(after.document.text, before.document.text, "正文被误改了");
+	const changedEntries = after.entries
+		.filter((entry, index) => entry.sha256 !== before.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changedEntries, ["word/header1.xml"], `不该被改动的条目：${changedEntries.join(", ")}`);
+
+	const history = await win.evaluate(() => globalThis.kami.listFileHistory());
+	const file = history.files.find((entry) => entry.path === target);
+	assert.ok(file, "文件历史里没有接受页眉建议之前的版本");
+	const historyDetail = await win.evaluate(
+		({ key }) => globalThis.kami.readFileHistory({ key }),
+		{ key: file.key }
+	);
+	const oldest = (historyDetail?.versions ?? [])[0];
+	assert.ok(oldest !== undefined, "接受前没有留下版本记录");
+	const restored = await win.evaluate(
+		({ key, id }) => globalThis.kami.restoreFileHistory({ key, id }),
+		{ key: file.key, id: oldest.id }
+	);
+	assert.equal(restored?.ok, true, `还原失败：${JSON.stringify(restored)}`);
+	assert.deepEqual(readFileSync(target), beforeBytes, "还原后字节不等于接受前");
+	const restoredList = await inspectDocx(py, target);
+	assert.equal(restoredList.header_footer.headers[0].text, DOCX_HEADER_FIND, "还原后页眉没有回到原文字");
+});
+
+await h.check("docx 表格：建议显示表格行列，接受只改目标单元格", async () => {
+	const cwd = await sessionCwd();
+	const target = join(cwd, DOCX_TABLE_NAME);
+	copyFileSync(DOCX_PARTS_FIXTURE, target);
+	const beforeBytes = readFileSync(target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "docx 表格 替换：把营业收入改成调整后的说法");
+
+	const proposal = await waitUntil(
+		async () => {
+			const list = await win.evaluate(() => globalThis.kami.listDocEdits());
+			return list.find((item) => item.kind === "docx" && item.path === target) ?? null;
+		},
+		{ timeout: 90_000, interval: 500, desc: "表格建议出现" }
+	);
+	assert.deepEqual(readFileSync(target), beforeBytes, "建议阶段不该写盘");
+	const detail = await win.evaluate((id) => globalThis.kami.readDocEdit(id), proposal.id);
+	assert.equal(detail.find, DOCX_TABLE_FIND);
+	if (detail.context?.table === undefined) {
+		h.skip(
+			"docx 表格：建议显示表格行列，接受只改目标单元格",
+			"Python 运行时未就绪：表格坐标与接受都需要引擎 inspect"
+		);
+	}
+	assert.deepEqual(
+		detail.context.table,
+		{ index: 1, row: 2, column: 1 },
+		`表格坐标不对：${JSON.stringify(detail.context.table)}`
+	);
+	const view = await selectDocxCard(DOCX_TABLE_NAME);
+	assert.match(
+		view.docxWhere,
+		/第 1 张表 · 2 行 1 列/,
+		`表格位置徽标不对：${JSON.stringify(view.docxWhere)}`
+	);
+	await h.waitForSettled();
+	await h.shoot("docx-table-proposal");
+
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(
+			"docx 表格：建议显示表格行列，接受只改目标单元格",
+			"Python 运行时未就绪：接受与保真断言需要内置运行时"
+		);
+	}
+	const accepted = await win.evaluate(
+		({ id }) => globalThis.kami.applyDocEdit(id, [0]),
+		{ id: proposal.id }
+	);
+	assert.equal(accepted?.replaced, 1, `接受结果不对：${JSON.stringify(accepted)}`);
+
+	const before = await inspectDocx(py, DOCX_PARTS_FIXTURE);
+	const after = await inspectDocx(py, target);
+	assert.equal(after.document.table_text[1][0], DOCX_TABLE_REPLACE, "目标单元格文字没有变化");
+	assert.deepEqual(
+		after.document.table_text.map((row) => row.length),
+		before.document.table_text.map((row) => row.length),
+		"表格行列结构变了"
+	);
+	assert.deepEqual(after.header_footer, before.header_footer, "页眉页脚被误改了");
+	const changedEntries = after.entries
+		.filter((entry, index) => entry.sha256 !== before.entries[index].sha256)
+		.map((entry) => entry.name);
+	assert.deepEqual(changedEntries, ["word/document.xml"], `不该被改动的条目：${changedEntries.join(", ")}`);
+});
+
+await h.check("docx 双页眉：同一句话命中两个页眉 → 拒绝且文件不变", async () => {
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(
+			"docx 双页眉：同一句话命中两个页眉 → 拒绝且文件不变",
+			"Python 运行时未就绪：直接写回路径需要引擎"
+		);
+	}
+	const cwd = await sessionCwd();
+	const target = join(cwd, "双页眉.docx");
+	const zip = await JSZip.loadAsync(readFileSync(DOCX_PARTS_FIXTURE));
+	const header = await zip.file("word/header1.xml").async("string");
+	zip.file("word/header2.xml", header, { createFolders: false });
+	const rels = await zip.file("word/_rels/document.xml.rels").async("string");
+	zip.file(
+		"word/_rels/document.xml.rels",
+		rels.replace(
+			"</Relationships>",
+			'<Relationship Id="rIdHdr2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/></Relationships>'
+		),
+		{ createFolders: false }
+	);
+	writeFileSync(target, await zip.generateAsync({ type: "nodebuffer" }));
+	const beforeBytes = readFileSync(target);
+	await win.evaluate(() => globalThis.kami.setDocEditMode(false));
+	const before = mock.requests.length;
+	await win.evaluate((text) => globalThis.kami.prompt({ text }), "docx 双页眉 试试");
+
+	const afterTool = await waitUntil(
+		() => (mock.requests.length >= before + 2 ? mock.requests[before + 1] : null),
+		{ timeout: 90_000, interval: 500, desc: "mock 收到带双页眉工具结果的第 2 轮" }
+	);
+	const toolMessage = (afterTool.body?.messages ?? [])
+		.filter((message) => message.role === "tool")
+		.at(-1);
+	assert.ok(toolMessage, "第 2 轮请求里没有工具结果");
+	const toolText = JSON.stringify(toolMessage);
+	assert.match(toolText, /multiple-matches|多个页眉/, `拒绝原因不对：${toolText.slice(0, 400)}`);
+	assert.deepEqual(readFileSync(target), beforeBytes, "双页眉被拒绝时不该改动文件");
 	await win.evaluate(() => globalThis.kami.setDocEditMode(true));
 });
 
