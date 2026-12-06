@@ -77159,7 +77159,7 @@ function DocEditDetail({ proposalId, proposalHint, sessions, onResumeSession, on
         } else if (isDocx) {
           /* 第二个参数是「要应用哪几条替换」的下标；单条时就是 [0]。 */
           await window.kami.applyDocEdit(detail.id, selectedDocx);
-          onToast(acceptDocxSuccessText(name, selectedDocx.length), "ok");
+          onToast(acceptDocxSuccessText(name, selectedDocx.length, detail.location, detail.part), "ok");
         } else {
           const res = await window.kami.applyDocEdit(detail.id, selected);
           const applied = Array.isArray(res?.appliedHunks) ? res.appliedHunks.length : summary.count;

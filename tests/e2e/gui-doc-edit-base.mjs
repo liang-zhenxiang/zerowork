@@ -1040,7 +1040,7 @@ await h.check("docx 建议：显示替换前/后与目标部件，没有逐段�
 	assert.equal(view.docxBeforeSr, "替换前：");
 	assert.equal(view.docxAfterSign, "+");
 	assert.equal(view.docxAfterSr, "替换后：");
-	assert.match(view.docxNote, /v1 只替换正文里这一处文字/);
+	assert.match(view.docxNote, /只替换目标部件（正文 \/ 页眉 \/ 页脚）里这一处文字/);
 	assert.match(view.docxNote, /不保留 Word 原生修订痕迹/);
 	assert.equal(view.hasCheckbox, false, "docx 建议不该出现逐段勾选框");
 	/* 种子建议没有上下文（旧版本形态）：如实说不可用，不编一个位置。 */

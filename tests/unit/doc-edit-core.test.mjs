@@ -319,9 +319,15 @@ describe("文案（同一件事同一句话）", () => {
 		expect(splitDocxContext({ text: "abc", offset: 0, length: 0 })).toBeUndefined();
 	});
 
-	it("docx 接受结果只报「1 处文字」，不套段 / 行口径", () => {
+	it("docx 接受结果只报「1 处文字」，不套段 / 行口径；页眉页脚按部件说清", () => {
 		expect(acceptDocxSuccessText("季度报告.docx")).toBe("已替换「季度报告.docx」正文中的 1 处文字");
 		expect(acceptDocxSuccessText("")).toBe("已替换「这份文档」正文中的 1 处文字");
+		expect(acceptDocxSuccessText("季度报告.docx", 1, "header", "word/header1.xml")).toBe(
+			"已替换「季度报告.docx」页眉 1中的 1 处文字"
+		);
+		expect(acceptDocxSuccessText("季度报告.docx", 2, "footer", "word/footer2.xml")).toBe(
+			"已替换「季度报告.docx」页脚 2中的 2 处文字"
+		);
 		expect(acceptDocxSuccessText("季度报告.docx")).not.toContain("段");
 	});
 });

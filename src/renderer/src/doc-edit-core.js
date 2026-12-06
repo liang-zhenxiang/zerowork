@@ -421,10 +421,10 @@ export function acceptPptxSuccessText(name, count = 1, slides = []) {
 	return `已替换「${file}」${page}的 1 处文字`;
 }
 
-export function acceptDocxSuccessText(name, count = 1) {
+export function acceptDocxSuccessText(name, count = 1, location, part) {
 	const file = typeof name === "string" && name !== "" ? name : "这份文档";
 	const total = Number.isInteger(count) && count > 0 ? count : 1;
-	return `已替换「${file}」正文中的 ${total} 处文字`;
+	return `已替换「${file}」${docxLocationLabel(location, part)}中的 ${total} 处文字`;
 }
 
 /** 拒绝成功后的 toast / 播报：必须说清「文件没有被改动」。 */
