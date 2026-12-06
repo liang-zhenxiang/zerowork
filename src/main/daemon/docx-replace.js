@@ -107,6 +107,10 @@ function normalizeParams(params) {
 		throw new Error("docx_replace 的参数必须是对象（path 与 edits，或 path + find + replace）");
 	}
 	const path = requireNonEmptyString(params.path, "path");
+	const location = params.location === void 0 ? "body" : params.location;
+	if (location !== "body" && location !== "header" && location !== "footer") {
+		throw new Error(`docx_replace 的 location 只能是 body / header / footer（收到 ${String(params.location)}）`);
+	}
 	const hasEdits = params.edits !== void 0;
 	const hasSingle = params.find !== void 0 || params.replace !== void 0;
 	if (hasEdits && hasSingle) {
@@ -130,14 +134,14 @@ function normalizeParams(params) {
 			}
 			return { find, replace };
 		});
-		return { path, edits };
+		return { path, location, edits };
 	}
 	const find = requireNonEmptyString(params.find, "find");
 	const replace = requireNonEmptyString(params.replace, "replace");
 	if (find === replace) {
 		throw new Error("docx_replace 的 find 与 replace 完全相同，这次调用不会产生任何改动");
 	}
-	return { path, edits: [{ find, replace }] };
+	return { path, location, edits: [{ find, replace }] };
 }
 
 /** 目标路径 → 工作区内的绝对路径；越界/逃逸一律给出可读拒绝，不静默降级。 */
@@ -218,7 +222,7 @@ async function ensureRuntime(options) {
  * 绝不 `ensure`（那会让工具调用卡几分钟）。任何失败都返回 undefined ——
  * 上下文是锦上添花，不能让它否决一条本来能生成的建议。
  */
-async function maybeDocxContext(options, { absPath, part, edits }) {
+async function maybeDocxContext(options, { absPath, part, location, edits }) {
 	if (edits.length !== 1) return undefined;
 	if (typeof options.getPythonStatus !== "function") return undefined;
 	let status;
@@ -238,11 +242,18 @@ async function maybeDocxContext(options, { absPath, part, edits }) {
 				engineDir: options.engineDir,
 				inputPath: absPath,
 				part,
+				location,
 				find: edits[0].find,
 			},
 			options.run,
 		);
-		return result.context;
+		/* 页眉 / 页脚的实际部件号只有引擎知道（header1.xml / footer2.xml……）：
+		 * 带回去，审阅台才能显示「页眉 1」而不是笼统的「页眉」。 */
+		const actualPart =
+			location !== "body" && typeof result.part === "string" && /^word\/(?:header|footer)\d+\.xml$/u.test(result.part)
+				? result.part
+				: part;
+		return { context: result.context, part: actualPart };
 	} catch {
 		return undefined;
 	}
@@ -255,7 +266,7 @@ function describePatchFailure(error, name) {
 		typeof error?.editIndex === "number" ? ` 第 ${error.editIndex + 1} 条替换` : "";
 	const where = `${name}${edit}${code === "unknown" ? "" : `（${code}）`}`;
 	if (SEMANTIC_ENGINE_CODES.has(code)) {
-		return `${message}\n只处理正文部件 word/document.xml 里**唯一命中**的纯文本（可以跨同格式的相邻 run）；找不到原文、多处命中、跨格式不同的 run，或中间夹着制表符/换行，请在 Word 里手动修改（${where}）。文件未修改。`;
+		return `${message}\n只处理目标部件（正文 / 页眉 / 页脚）里**唯一命中**的纯文本（可以跨同格式的相邻 run）；找不到原文、多处命中、跨格式不同的 run，或中间夹着制表符/换行，请在 Word 里手动修改（${where}）。文件未修改。`;
 	}
 	return `${message}\n文件未修改（${where}）。可重试一次；反复失败请检查目标文件是否被占用、运行时是否正常。`;
 }
@@ -303,6 +314,11 @@ function createDocxReplaceTool(options) {
 			],
 			parameters: Type.Object({
 				path: Type.String({ description: "要修改的 .docx 文件路径（必须位于工作区内）。" }),
+				location: Type.Optional(
+					Type.Union([Type.Literal("body"), Type.Literal("header"), Type.Literal("footer")], {
+						description: "定位范围：body（默认正文）/ header（全部页眉）/ footer（全部页脚）；页眉页脚内要求全局唯一。",
+					}),
+				),
 				edits: Type.Optional(
 					Type.Array(
 						Type.Object({
@@ -335,9 +351,10 @@ function createDocxReplaceTool(options) {
 				if (options.getDocEditMode?.() === true) {
 					let proposal;
 					let saved;
-					const context = await maybeDocxContext(options, {
+					const inspected = await maybeDocxContext(options, {
 						absPath,
 						part: DEFAULT_PATCH_PART,
+						location: input.location,
 						edits: input.edits,
 					});
 					try {
@@ -345,8 +362,9 @@ function createDocxReplaceTool(options) {
 							absPath,
 							baseSha256,
 							edits: input.edits,
-							context,
-							part: DEFAULT_PATCH_PART,
+							context: inspected?.context,
+							part: inspected?.part ?? DEFAULT_PATCH_PART,
+							location: input.location,
 							sessionId,
 							toolName: DOCX_REPLACE_TOOL_NAME,
 							at: nowOf(options),
@@ -361,6 +379,7 @@ function createDocxReplaceTool(options) {
 						id: saved.id,
 						path: absPath,
 						part: proposal.part,
+						location: proposal.location,
 						edits: proposal.edits,
 						message:
 							proposal.edits.length === 1
@@ -413,6 +432,7 @@ function createDocxReplaceTool(options) {
 						python: env.python,
 						engineDir: options.engineDir,
 						part: DEFAULT_PATCH_PART,
+						location: input.location,
 						patch: options.patch,
 						run: options.run,
 					});
@@ -427,12 +447,12 @@ function createDocxReplaceTool(options) {
 					options,
 					"file",
 					"allowed",
-					`docx_replace：替换 ${name} 正文中的 ${result.replaced} 处（共 ${result.bytesBefore} → ${result.bytesAfter} 字节${result.crossRunMerged === true ? "，跨 run 合并" : ""}）`,
+					`docx_replace：替换 ${name} ${input.location === "body" ? "正文" : input.location === "header" ? "页眉" : "页脚"}中的 ${result.replaced} 处（共 ${result.bytesBefore} → ${result.bytesAfter} 字节${result.crossRunMerged === true ? "，跨 run 合并" : ""}）`,
 				);
 				return toolResult({
 					type: "docx_replace_result",
 					path: absPath,
-					part: DEFAULT_PATCH_PART,
+					part: typeof result.part === "string" && result.part !== "" ? result.part : DEFAULT_PATCH_PART,
 					replaced: result.replaced,
 					mergedRuns: result.crossRunMerged === true,
 					bytesBefore: result.bytesBefore,
