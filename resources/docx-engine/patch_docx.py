@@ -57,6 +57,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -69,6 +70,8 @@ from xml.sax.saxutils import escape
 WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 CONTENT_TYPES_ENTRY = "[Content_Types].xml"
 DEFAULT_PART = "word/document.xml"
+DOCUMENT_RELS = "word/_rels/document.xml.rels"
+NS_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 EXIT_OK = 0
 EXIT_FAILED = 1
 
@@ -816,6 +819,59 @@ def _fail(exc: PatchError) -> int:
     return EXIT_FAILED
 
 
+def _location_label(location: str) -> str:
+    return "页眉" if location == "header" else "页脚"
+
+
+def _related_parts(archive: zipfile.ZipFile, location: str) -> list[str]:
+    """从 document.xml.rels 发现 header / footer 部件（按关系出现顺序）。"""
+    if DOCUMENT_RELS not in archive.namelist():
+        return []
+    try:
+        rels = ET.fromstring(archive.read(DOCUMENT_RELS))
+    except ET.ParseError as exc:
+        raise PatchError("bad-xml", f"{DOCUMENT_RELS} 不是合法 XML：{exc}") from None
+    suffix = "/" + location
+    parts: list[str] = []
+    for rel in rels.iter(f"{{{NS_PKG_REL}}}Relationship"):
+        rel_type = rel.get("Type") or ""
+        target = rel.get("Target") or ""
+        if not rel_type.endswith(suffix) or not target:
+            continue
+        path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("word", target))
+        if path not in parts:
+            parts.append(path)
+    return parts
+
+
+def _locate_in_parts(archive: zipfile.ZipFile, parts: list[str], find: str, location: str) -> tuple[str, bytes, dict[str, object]]:
+    """在所有候选部件里定位，要求全局唯一；返回命中的部件与只读上下文。"""
+    label = _location_label(location)
+    hits: list[tuple[str, bytes, dict[str, object]]] = []
+    for part in parts:
+        if part not in archive.namelist():
+            raise PatchError("missing-part", f"{label}部件 {part} 不存在（关系指向缺失的部件）")
+        data = archive.read(part)
+        try:
+            report = inspect_part(data, find, part)
+        except PatchError as exc:
+            if exc.code == "not-found":
+                continue
+            if exc.code == "multiple-matches":
+                raise PatchError("multiple-matches", f"在{label} {part} 中：{exc.message}") from None
+            raise
+        hits.append((part, data, report))
+    if not hits:
+        raise PatchError("not-found", f"在{label}里找不到目标文字：{find!r}（未做任何改动）")
+    if len(hits) > 1:
+        names = "、".join(item[0] for item in hits)
+        raise PatchError(
+            "multiple-matches",
+            f"目标文字在多个{label}部件中都命中（{names}），无法确定改哪一处。",
+        )
+    return hits[0]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(
         description="docx 包内 run 级文本替换（只改目标 w:t，其余条目逐字节保留）",
@@ -827,6 +883,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--part",
         default=DEFAULT_PART,
         help=f"要修补的部件（默认 {DEFAULT_PART}；页眉页脚用 word/header1.xml 等）",
+    )
+    parser.add_argument(
+        "--location",
+        choices=("body", "header", "footer"),
+        default="body",
+        help="定位范围：body（默认）/ header / footer；页眉页脚在该类全部部件内要求唯一",
     )
     parser.add_argument("--find", required=True, help="要替换 / 定位的原文（必须唯一命中）")
     parser.add_argument("--replace", help="替换后的文字（允许为空字符串；--inspect 时不需要）")
@@ -841,25 +903,59 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
-        part = args.part
-        if not isinstance(part, str) or part.strip() == "":
+        if args.location == "body":
+            part = args.part
+        else:
+            if args.part != DEFAULT_PART:
+                raise PatchError("bad-input", "--location=header/footer 时不能同时指定非默认 --part")
+            part = ""
+        if not isinstance(part, str) or (args.location == "body" and part.strip() == ""):
             raise PatchError("bad-input", "部件名不能为空")
 
         source = Path(args.source)
-        part_bytes = _read_source_part(source, part)
-        if args.inspect:
-            report = inspect_part(part_bytes, args.find, part)
-            _write_json_line(sys.stdout, {"ok": True, **report})
-            return EXIT_OK
-        if not isinstance(args.target, str) or args.target.strip() == "":
-            raise PatchError("bad-input", "缺少 --out（除非使用 --inspect）")
-        if args.replace is None:
-            raise PatchError("bad-input", "缺少 --replace（除非使用 --inspect）")
-        target = Path(args.target)
-        patched, stats, expected_texts, cross_run_merged = patch_part(
-            part_bytes, args.find, args.replace, part
-        )
-        entries = write_patched(source, target, part, patched, expected_texts)
+        if args.location == "body":
+            part_bytes = _read_source_part(source, part)
+            if args.inspect:
+                report = inspect_part(part_bytes, args.find, part)
+                _write_json_line(sys.stdout, {"ok": True, "location": "body", **report})
+                return EXIT_OK
+            if not isinstance(args.target, str) or args.target.strip() == "":
+                raise PatchError("bad-input", "缺少 --out（除非使用 --inspect）")
+            if args.replace is None:
+                raise PatchError("bad-input", "缺少 --replace（除非使用 --inspect）")
+            target = Path(args.target)
+            patched, stats, expected_texts, cross_run_merged = patch_part(
+                part_bytes, args.find, args.replace, part
+            )
+            entries = write_patched(source, target, part, patched, expected_texts)
+        else:
+            try:
+                archive_handle = zipfile.ZipFile(source, "r")
+            except zipfile.BadZipFile as exc:
+                raise PatchError("not-docx", f"{source} 不是有效的 .docx 包：{exc}") from None
+            with archive_handle as archive:
+                parts = _related_parts(archive, args.location)
+                if not parts:
+                    raise PatchError(
+                        "missing-part",
+                        f"文档里没有{_location_label(args.location)}（document.xml.rels 中没有对应关系）。",
+                    )
+                part, part_bytes, report = _locate_in_parts(archive, parts, args.find, args.location)
+                if args.inspect:
+                    _write_json_line(
+                        sys.stdout,
+                        {"ok": True, "location": args.location, "part": part, **report},
+                    )
+                    return EXIT_OK
+                if not isinstance(args.target, str) or args.target.strip() == "":
+                    raise PatchError("bad-input", "缺少 --out（除非使用 --inspect）")
+                if args.replace is None:
+                    raise PatchError("bad-input", "缺少 --replace（除非使用 --inspect）")
+                target = Path(args.target)
+                patched, stats, expected_texts, cross_run_merged = patch_part(
+                    part_bytes, args.find, args.replace, part
+                )
+            entries = write_patched(source, target, part, patched, expected_texts)
     except PatchError as exc:
         return _fail(exc)
     except OSError as exc:
@@ -876,6 +972,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout,
         {
             "ok": True,
+            "location": args.location,
             "part": part,
             "entries": entries,
             "changed": 1,

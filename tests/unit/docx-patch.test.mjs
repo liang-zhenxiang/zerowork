@@ -73,6 +73,7 @@ function makeReq(overrides = {}) {
 
 const OK_REPORT = {
 	ok: true,
+	location: "body",
 	part: "word/document.xml",
 	entries: 8,
 	changed: 1,
@@ -115,6 +116,7 @@ describe("patchDocx：请求与参数", () => {
 
 		expect(result).toEqual({
 			part: "word/document.xml",
+			location: "body",
 			entries: 8,
 			changed: 1,
 			bytesBefore: 15,
@@ -134,10 +136,21 @@ describe("patchDocx：请求与参数", () => {
 			join(ROOT, "resources", "docx-engine", "patch_docx.py"),
 			"--in=/tmp/in.docx",
 			"--out=/tmp/out.docx",
+			"--location=body",
 			`--part=${DEFAULT_PATCH_PART}`,
 			"--find=本季度营收",
 			"--replace=本季度营业收入",
 		]);
+	});
+
+	it("location=header 时不传 --part，回执保留 location 与部件", async () => {
+		const { run, calls } = fakeRun(
+			successOutcome({ ...OK_REPORT, location: "header", part: "word/header1.xml" }),
+		);
+		const result = await patchDocx(makeReq({ location: "header" }), run);
+		expect(result).toMatchObject({ location: "header", part: "word/header1.xml" });
+		expect(calls[0].args).toContain("--location=header");
+		expect(calls[0].args.some((arg) => arg.startsWith("--part="))).toBe(false);
 	});
 
 	it("允许指定部件、自定义超时，且不改变 replace 为空字符串的语义", async () => {
@@ -205,11 +218,12 @@ describe("inspectDocx：只读定位", () => {
 	it("成功 → part + context，并带 --inspect 与定位参数", async () => {
 		const { run, calls } = fakeRun(okOutcome());
 		const result = await inspectDocx(req(), run);
-		expect(result).toEqual({ part: "word/document.xml", context: OK.context });
+		expect(result).toEqual({ part: "word/document.xml", location: "body", context: OK.context });
 		expect(calls[0].args).toEqual([
 			join(ROOT, "resources", "docx-engine", "patch_docx.py"),
 			"--inspect",
 			"--in=/tmp/a.docx",
+			"--location=body",
 			`--part=${DEFAULT_PATCH_PART}`,
 			"--find=本季度营收",
 		]);
@@ -576,6 +590,7 @@ describeEngine("真跑引擎（需要 python3 / python / py -3；本机没有解
 		const report = JSON.parse(result.stdout.trim());
 		expect(report).toEqual({
 			ok: true,
+			location: "body",
 			part: "word/document.xml",
 			entries: 8,
 			changed: 1,
@@ -1013,5 +1028,75 @@ describeEngine("真跑引擎（需要 python3 / python / py -3；本机没有解
 		);
 		expect(result.status, result.stderr).toBe(0);
 		expect(JSON.parse(result.stdout.trim()).code).toBe("self-check-failed");
+	});
+});
+
+describeEngine("真跑引擎：location=header / footer（#600）", () => {
+	it("页眉替换：优先按 rels 发现部件，只改 word/header1.xml", async () => {
+		const dir = tempDir();
+		const out = join(dir, "header-location.docx");
+		const before = inspectZip(DOCX_B);
+		const result = runEngine([
+			`--in=${DOCX_B}`,
+			`--out=${out}`,
+			"--location=header",
+			"--find=内部资料 · 仅供评审",
+			"--replace=内部资料（已修订）",
+		]);
+		expect(result.status, result.stderr).toBe(0);
+		const report = JSON.parse(result.stdout.trim());
+		expect(report).toMatchObject({ ok: true, location: "header", part: "word/header1.xml", changed: 1 });
+		const after = inspectZip(out);
+		const changed = after.entries
+			.filter((entry, index) => entry.sha256 !== before.entries[index].sha256)
+			.map((entry) => entry.name);
+		expect(changed).toEqual(["word/header1.xml"]);
+		expect(zipEntryText(out, "word/header1.xml")).toContain("<w:t>内部资料（已修订）</w:t>");
+		expect(zipEntryText(out, "word/footer1.xml")).toBe(zipEntryText(DOCX_B, "word/footer1.xml"));
+		expect(zipEntryText(out, "word/document.xml")).toBe(zipEntryText(DOCX_B, "word/document.xml"));
+	});
+
+	it("页眉 inspect：返回 page 部件与段落上下文；没有页眉时 missing-part", () => {
+		const header = runEngine([`--in=${DOCX_B}`, "--location=header", "--find=内部资料 · 仅供评审", "--inspect"]);
+		expect(header.status, header.stderr).toBe(0);
+		const report = JSON.parse(header.stdout.trim());
+		expect(report.part).toBe("word/header1.xml");
+		expect(report.context.text).toContain("内部资料");
+		const missing = runEngine([`--in=${DOCX_A}`, "--location=header", "--find=任意", "--replace=新"]);
+		expect(missing.status).toBe(1);
+		expect(JSON.parse(missing.stderr.trim()).code).toBe("missing-part");
+	});
+
+	it("两份页眉都命中同一文字 → multiple-matches，且不产出文件", async () => {
+		const dir = tempDir();
+		const source = join(dir, "two-headers.docx");
+		const zip = await JSZip.loadAsync(readFileSync(DOCX_B));
+		const header = await zip.file("word/header1.xml").async("string");
+		zip.file("word/header2.xml", header, { createFolders: false });
+		const rels = await zip.file("word/_rels/document.xml.rels").async("string");
+		zip.file(
+			"word/_rels/document.xml.rels",
+			rels.replace(
+				"</Relationships>",
+				'<Relationship Id="rIdHdr2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/></Relationships>',
+			),
+			{ createFolders: false },
+		);
+		writeFileSync(source, await zip.generateAsync({ type: "nodebuffer" }));
+
+		const never = join(dir, "never.docx");
+		const result = runEngine([
+			`--in=${source}`,
+			`--out=${never}`,
+			"--location=header",
+			"--find=内部资料 · 仅供评审",
+			"--replace=新页眉",
+		]);
+		expect(result.status).toBe(1);
+		const error = JSON.parse(result.stderr.trim());
+		expect(error.code).toBe("multiple-matches");
+		expect(error.error).toContain("多个页眉");
+		expect(existsSync(never)).toBe(false);
+		expect(existsSync(source)).toBe(true);
 	});
 });

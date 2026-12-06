@@ -92,6 +92,10 @@ function normalizeRequest(req) {
 		throw new DocxPatchError("bad-request", "patchDocx 的参数 replace 含 NUL 字符");
 	}
 	const part = req.part === void 0 ? DEFAULT_PATCH_PART : requireNonEmptyString(req.part, "part");
+	const location = req.location === void 0 ? "body" : req.location;
+	if (location !== "body" && location !== "header" && location !== "footer") {
+		throw new DocxPatchError("bad-request", `patchDocx 的 location 只能是 body / header / footer（收到 ${String(location)}）`);
+	}
 	return {
 		python,
 		engineDir,
@@ -99,6 +103,7 @@ function normalizeRequest(req) {
 		inputPath,
 		outputPath,
 		part,
+		location,
 		find,
 		replace: req.replace,
 		timeoutMs: optionalPositiveNumber(req.timeoutMs, "timeoutMs", DEFAULT_PATCH_TIMEOUT_MS),
@@ -115,14 +120,15 @@ function normalizeRequest(req) {
  * `--find -x` 会被 argparse 当成另一个选项而报「缺少参数」。
  */
 function buildPatchArgs(options) {
-	return [
+	const args = [
 		options.scriptPath,
 		`--in=${options.inputPath}`,
 		`--out=${options.outputPath}`,
-		`--part=${options.part}`,
-		`--find=${options.find}`,
-		`--replace=${options.replace}`,
+		`--location=${options.location}`,
 	];
+	if (options.location === "body") args.push(`--part=${options.part}`);
+	args.push(`--find=${options.find}`, `--replace=${options.replace}`);
+	return args;
 }
 
 function contractError(detail) {
@@ -139,9 +145,12 @@ function parsePatchSuccess(stdout) {
 	if (typeof parsed !== "object" || parsed === null || parsed.ok !== true) {
 		throw contractError(`stdout 缺少 ok:true：${excerpt(stdout)}`);
 	}
-	const { part, entries, changed, bytes_before: bytesBefore, bytes_after: bytesAfter } = parsed;
+	const { part, location = "body", entries, changed, bytes_before: bytesBefore, bytes_after: bytesAfter } = parsed;
 	if (typeof part !== "string" || part === "") {
 		throw contractError("part 字段缺失或不是非空字符串");
+	}
+	if (location !== "body" && location !== "header" && location !== "footer") {
+		throw contractError(`location 字段不合约（收到 ${String(location)}）`);
 	}
 	if (!Number.isInteger(entries) || entries < 1) {
 		throw contractError(`entries 字段不是正整数（收到 ${String(entries)}）`);
@@ -168,6 +177,7 @@ function parsePatchSuccess(stdout) {
 	}
 	return {
 		part,
+		location,
 		entries,
 		changed,
 		bytesBefore,
@@ -274,12 +284,17 @@ function normalizeInspectRequest(req) {
 	const inputPath = requireNonEmptyString(req.inputPath, "inputPath");
 	const find = requireNonEmptyString(req.find, "find");
 	const part = req.part === void 0 ? DEFAULT_PATCH_PART : requireNonEmptyString(req.part, "part");
+	const location = req.location === void 0 ? "body" : req.location;
+	if (location !== "body" && location !== "header" && location !== "footer") {
+		throw new DocxPatchError("bad-request", `inspectDocx 的 location 只能是 body / header / footer（收到 ${String(location)}）`);
+	}
 	return {
 		python,
 		engineDir,
 		scriptPath: join(engineDir, DEFAULT_PATCH_SCRIPT),
 		inputPath,
 		part,
+		location,
 		find,
 		timeoutMs: optionalPositiveNumber(req.timeoutMs, "timeoutMs", DEFAULT_PATCH_TIMEOUT_MS),
 		maxOutputBytes: optionalPositiveNumber(
@@ -301,9 +316,12 @@ function parseInspectSuccess(stdout) {
 	if (typeof parsed !== "object" || parsed === null || parsed.ok !== true) {
 		throw contractError(`stdout 缺少 ok:true：${excerpt(stdout)}`);
 	}
-	const { part, context } = parsed;
+	const { part, location = "body", context } = parsed;
 	if (typeof part !== "string" || part === "") {
 		throw contractError("part 字段缺失或不是非空字符串");
+	}
+	if (location !== "body" && location !== "header" && location !== "footer") {
+		throw contractError(`location 字段不合约（收到 ${String(location)}）`);
 	}
 	if (typeof context !== "object" || context === null) {
 		throw contractError("context 字段缺失或不是对象");
@@ -327,7 +345,7 @@ function parseInspectSuccess(stdout) {
 	if (heading !== null && typeof heading !== "string") {
 		throw contractError("context.heading 既不是字符串也不是 null");
 	}
-	return { part, context: { paragraph, heading, text, offset, length } };
+	return { part, location, context: { paragraph, heading, text, offset, length } };
 }
 
 /**
@@ -339,15 +357,17 @@ async function inspectDocx(req, run = defaultRun) {
 	if (typeof run !== "function") {
 		throw new DocxPatchError("bad-request", "inspectDocx 的 run 参数必须是函数");
 	}
+	const args = [
+		options.scriptPath,
+		"--inspect",
+		`--in=${options.inputPath}`,
+		`--location=${options.location}`,
+	];
+	if (options.location === "body") args.push(`--part=${options.part}`);
+	args.push(`--find=${options.find}`);
 	const outcome = await run({
 		command: options.python,
-		args: [
-			options.scriptPath,
-			"--inspect",
-			`--in=${options.inputPath}`,
-			`--part=${options.part}`,
-			`--find=${options.find}`,
-		],
+		args,
 		cwd: options.engineDir,
 		env: { PYTHONPATH: options.engineDir },
 		timeoutMs: options.timeoutMs,
