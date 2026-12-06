@@ -261,6 +261,25 @@ docx 不能当文本改。ADR-0001 决定了 v1 只做「一个 `w:t` 内的文�
 docx 写回前要用 `recordBinaryVersion`（20 MiB 上限、`.bin`、meta `binary:true`），
 否则「版本先行」不成立、写回不可回退。旧 meta 没有 `binary` 字段一律按文本读。
 
+## 十三、引擎契约新增字段必须穿透所有归一化层（2026-12-07，#601/#603）
+
+引擎 `--inspect` 从 #601 起在 `context.table` 里返回表格坐标（`index` / `row` /
+`column` / 可选 `gridSpan`）。但 `doc-edits.js` 的 `normalizeDocxContext` 是把上下文
+**逐字段重建**的：它只复制了 `paragraph` / `heading` / `text` / `offset` / `length`，
+新字段 `table` 被静默丢掉，建议落盘后工作台永远显示不到表格位置 —— 单测只测
+`docx-patch` 的契约解析，所以全绿；直到 e2e 断言「第 1 张表 · 2 行 1 列」才暴露。
+
+**规则**：给引擎契约加字段时，把同一字段在这条链上的**每一层**都找出来改，并各补
+一条往返断言：
+
+```
+引擎脚本输出 → docx-patch.js 解析 → docx-replace.js 组装 → doc-edits.js 归一化
+→ 建议 JSON 落盘 → readDocEdit → 渲染层
+```
+
+归一化层是默认的丢字段点（它通常只挑选已知字段）。加字段后至少测：
+「合法值往返一致」「非法值使整个可选对象按缺失处理、建议本身仍可读」。
+
 ## 相关
 
 - `docs/ARCHITECTURE.md` —— 进程模型、模块划分、**设计决策与已否决方案**
