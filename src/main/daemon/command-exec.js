@@ -95,6 +95,7 @@ import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
+import { createReportDraftTool } from "./report-draft-tool.js";
 import {
 	CONFIG_EXECUTABLE_SUBDIRS,
 	canonicalizePath,
@@ -2393,6 +2394,11 @@ function buildSubagentExtensions(deps, agent, cwd, getHost2, hooksRoot) {
       getDocEditMode: () => false,
       getSessionId: () => getHost2()?.state.sessionId ?? "",
       onAudit: writeAuditRecord
+    }),
+    /* 成稿大纲（#616）：子代理也能产草稿，用户会话的成稿工作台统一读取。 */
+    createReportDraftTool({
+      cwd,
+      getSessionId: () => getHost2()?.state.sessionId ?? ""
     })
     // 不注册 visualizer（read_me / show_widget）：子代理的输出只以文本回传
     // 主代理，widget 没有渲染通道 —— 注册了只会白占上下文
