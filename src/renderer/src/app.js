@@ -75798,6 +75798,7 @@ function LibraryCard({ artifact, now, onOpen, selectedMode = false, selected = f
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
     className: `${artifact.exists === false ? "lib-card lib-card-missed" : "lib-card"}${selected ? " lib-card-selected" : ""}`,
     "data-type": type,
+    onClick: () => onOpen(artifact),
     children: [
       /* #623 第四十三轮 F4：选择入口 checkbox（点击不冒泡到卡片打开详情）。 */
       jsxRuntimeExports.jsx("input", {
