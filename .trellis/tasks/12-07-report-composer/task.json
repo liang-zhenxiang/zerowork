@@ -1,0 +1,28 @@
+{
+  "id": "report-composer",
+  "name": "report-composer",
+  "title": "资料成稿工作台",
+  "description": "从 1–5 份本地资料生成带来源大纲并产出 docx（#615–#618）",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-07",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-07-report-sources"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
