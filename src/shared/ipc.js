@@ -343,6 +343,10 @@ const INVOKE = {
    * 而不是 main，是因为「已知工作空间」的知识只在 daemon（会话文件集合）。
    */
   workspaceReveal: "workspace:reveal",
+  /** #623 第四十三轮：交付物删除（路径须在交付物目录内）。 */
+  artifactDelete: "artifact:delete",
+  /** #623 第四十三轮：交付物重命名（同目录内改名）。 */
+  artifactRename: "artifact:rename",
   /** #520 第三十三轮 B F7：工作区磁盘占用统计（异步 du）。 */
   workspaceDiskUsage: "workspace:disk-usage",
   /** 应答 daemon 发来的 UI 请求（确认框/选择框/输入框）。 */

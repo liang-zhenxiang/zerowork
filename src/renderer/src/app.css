@@ -21999,3 +21999,74 @@ html[data-sidebar-density='compact'] .space-group-header {
 .health-last-failed {
 	margin-top: var(--space-2);
 }
+
+/* ── §70 第四十三轮十连（#623 资料库与片段库操作补全） ───────────── */
+/* F10 大文件角标 */
+.lib-card-large-badge {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	background: var(--accent);
+	color: var(--accent-contrast);
+	font-size: 10px;
+	font-weight: 700;
+	padding: 2px 6px;
+	border-radius: 999px;
+	z-index: 1;
+}
+.lib-card-selected {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.lib-card-select-box {
+	position: absolute;
+	top: 8px;
+	left: 8px;
+	z-index: 2;
+	accent-color: var(--accent);
+	width: 15px;
+	height: 15px;
+	cursor: pointer;
+}
+.lib-card {
+	position: relative;
+}
+.lib-card-body {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	border: none;
+	background: transparent;
+	padding: 0;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+	text-align: left;
+}
+/* 片段管理列表 */
+.snippet-manage-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-2) 0;
+	border-bottom: 1px solid var(--border);
+}
+.snippet-manage-text {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--text-sm);
+	color: var(--text);
+}
+.snippet-manage-input {
+	flex: 1;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg);
+	color: var(--text);
+	padding: 4px 8px;
+	font: inherit;
+	font-size: var(--text-sm);
+}

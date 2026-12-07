@@ -71057,6 +71057,24 @@ function DataOpsCard() {
   const [busy, setBusy] = reactExports.useState("");
   const [result, setResult] = reactExports.useState(void 0);
   const [confirmingRestore, setConfirmingRestore] = reactExports.useState(void 0);
+  /* #623 第四十三轮 F2/F3：片段管理（删除/编辑，zw:snippets localStorage）。 */
+  const [snippets, setSnippets] = reactExports.useState(() => {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem("zw:snippets") ?? "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [editingSnippet, setEditingSnippet] = reactExports.useState(void 0);
+  const persistSnippets = (next) => {
+    setSnippets(next);
+    try {
+      window.localStorage.setItem("zw:snippets", JSON.stringify(next));
+    } catch {
+      /* 配额满：静默 */
+    }
+  };
   const load = reactExports.useCallback(() => {
     window.kami.listBackups?.().then((items) => setBackups(items)).catch(() => setBackups([]));
     window.kami.sessionsDir?.().then((d) => setDir(d)).catch(() => {
@@ -71168,6 +71186,36 @@ function DataOpsCard() {
       },
       children: "导出片段库"
     }),
+    /* #623 第四十三轮 F2/F3：片段管理列表（删除/编辑）。 */
+    snippets.length > 0 && jsxRuntimeExports.jsxs("div", { className: "data-ops-row", children: [
+      jsxRuntimeExports.jsxs("div", { className: "snippet-manage-list", children: [
+        jsxRuntimeExports.jsxs("div", { className: "help-group-title", children: [
+          "片段管理（",
+          snippets.length,
+          "）"
+        ] }),
+        snippets.map((entry, i) => editingSnippet === i ? jsxRuntimeExports.jsxs("div", { className: "snippet-manage-row", children: [
+          jsxRuntimeExports.jsx("input", { className: "snippet-manage-input", value: typeof entry === "string" ? entry : entry.text, onChange: (e) => {
+            const next = [...snippets];
+            next[i] = typeof entry === "string" ? e.target.value : { ...entry, text: e.target.value };
+            setSnippets(next);
+          } }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+            persistSnippets(snippets);
+            setEditingSnippet(void 0);
+            window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: "片段已保存" }] }));
+          }, children: "保存" }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setEditingSnippet(void 0), children: "取消" })
+        ] }, `edit-${i}`) : jsxRuntimeExports.jsxs("div", { className: "snippet-manage-row", children: [
+          jsxRuntimeExports.jsx("span", { className: "snippet-manage-text", children: typeof entry === "string" ? entry : entry.text }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setEditingSnippet(i), children: "编辑" }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+            persistSnippets(snippets.filter((_, j) => j !== i));
+            window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: "片段已删除" }] }));
+          }, children: "删除" })
+        ] }, `row-${i}`))
+      ] })
+    ] }),
     result !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "settings-foot", children: result })
   ] });
 }
@@ -75734,25 +75782,42 @@ function LibraryCover({ artifact, type, className, showType }) {
   });
 }
 /** 网格里的一张产物卡：整卡是一个按钮（回车 / 空格打开详情）。 */
-function LibraryCard({ artifact, now, onOpen }) {
+function LibraryCard({ artifact, now, onOpen, selectedMode = false, selected = false, onToggleSelect }) {
   const type = artifactType(artifact);
   const sessions = Array.isArray(artifact.sessions) ? artifact.sessions : [];
   const latest = sessions[0];
   const deliveredAt = Date.parse(artifact.deliveredAt ?? "");
+  /* #623 第四十三轮 F10：>1MB 角标。 */
+  const isLarge = (artifact.size ?? 0) > 1048576;
   // 卡片 meta 只留「大小 / 时间」：类型已由封面的类型标签与扩展名角标承担。
   // <1 KB 的文件不显示大小 —— 「46 B」读不出量级，只是噪声（设计评审 2026-11-19）。
   const meta = [
     artifact.size >= 1024 ? formatSize(artifact.size) : void 0,
     Number.isFinite(deliveredAt) ? formatMessageTime(deliveredAt, now) : void 0
   ].filter((part) => part !== void 0 && part !== "").join(" · ");
-  return /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
-    type: "button",
-    className: artifact.exists === false ? "lib-card lib-card-missed" : "lib-card",
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+    className: `${artifact.exists === false ? "lib-card lib-card-missed" : "lib-card"}${selected ? " lib-card-selected" : ""}`,
     "data-type": type,
-    title: artifact.path,
     onClick: () => onOpen(artifact),
     children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCover, { artifact, type, showType: true }),
+      /* #623 第四十三轮 F4：选择入口 checkbox（点击不冒泡到卡片打开详情）。 */
+      jsxRuntimeExports.jsx("input", {
+        type: "checkbox",
+        className: "lib-card-select-box",
+        "aria-label": `选择交付物：${artifact.name}`,
+        checked: selected,
+        onClick: (e) => e.stopPropagation(),
+        onChange: () => onToggleSelect(artifact.path)
+      }),
+      jsxRuntimeExports.jsx("button", {
+        type: "button",
+        className: "lib-card-body",
+        "data-type": type,
+        title: artifact.path,
+        onClick: () => onOpen(artifact),
+        children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCover, { artifact, type, showType: true }),
+        isLarge && jsxRuntimeExports.jsx("span", { className: "lib-card-large-badge", children: "大文件" }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "lib-card-title", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "lib-card-name", children: artifact.name }),
         artifact.exists === false && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "auto-badge auto-badge-missed", title: "交付时这个文件在，现在磁盘上已找不到", children: [
@@ -75762,6 +75827,8 @@ function LibraryCard({ artifact, now, onOpen }) {
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "lib-card-meta", children: meta }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "lib-card-source", children: latest === void 0 ? "来源 · 来源会话已不在" : `来源 · ${latest.title ?? "未命名会话"}${sessions.length > 1 ? ` · 共 ${sessions.length} 个会话交付过` : ""}` })
+        ]
+      })
     ]
   });
 }
@@ -75960,10 +76027,43 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
   const visible = data === void 0 ? [] : filterArtifacts(data.artifacts, { type, sessionId, days, keyword, now });
   /* #568 第三十九轮 F7：排序切换（时间/大小）。 */
   const [libSort, setLibSort] = reactExports.useState("time");
+  /* #623 第四十三轮 F4：网格多选（path 集合）+ 删除确认。 */
+  const [libSelected, setLibSelected] = reactExports.useState(() => new Set());
+  const [libConfirmDelete, setLibConfirmDelete] = reactExports.useState(false);
   const sortedVisible = reactExports.useMemo(() => {
     if (libSort === "time") return visible;
     return [...visible].sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
   }, [visible, libSort]);
+  /* #623 第四十三轮 F8：统计行（总数/总大小）。 */
+  const libStats = reactExports.useMemo(() => {
+    const totalBytes = visible.reduce((sum, a) => sum + (a.size ?? 0), 0);
+    return { count: visible.length, sizeText: totalBytes >= 1048576 ? `${(totalBytes / 1048576).toFixed(1)} MB` : `${Math.round(totalBytes / 1024)} KB` };
+  }, [visible]);
+  /* F4：单卡切换选择。 */
+  const toggleSelectArtifact = reactExports.useCallback((path2) => {
+    setLibSelected((current) => {
+      const next = new Set(current);
+      if (next.has(path2)) next.delete(path2);
+      else next.add(path2);
+      return next;
+    });
+  }, []);
+  /* F4：批量删除（daemon + toast + 重载）。 */
+  const bulkDeleteArtifacts = reactExports.useCallback(async () => {
+    const paths = [...libSelected];
+    let done = 0;
+    for (const p of paths) {
+      try {
+        await window.kami.deleteArtifact(p);
+        done += 1;
+      } catch {
+      }
+    }
+    setLibSelected(new Set());
+    setLibConfirmDelete(false);
+    onToast(`已删除 ${done}/${paths.length} 个交付物`, done === paths.length ? "success" : "error");
+    void load();
+  }, [libSelected, onToast, load]);
   const resetFilters = () => {
     setType("all");
     setSessionId("all");
@@ -75986,6 +76086,23 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
         jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "time" ? " active" : ""}`, onClick: () => setLibSort("time"), children: "按时间" }),
         jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "size" ? " active" : ""}`, onClick: () => setLibSort("size"), children: "按大小" })
       ] }),
+      /* #623 第四十三轮 F4：批量操作条（选中 > 0 时出现）。 */
+      libSelected.size > 0 && jsxRuntimeExports.jsxs("div", { className: "ss-bulk-bar", children: [
+        jsxRuntimeExports.jsxs("span", { className: "ss-bulk-count", children: [
+          "已选 ",
+          libSelected.size,
+          " 个交付物"
+        ] }),
+        libConfirmDelete ? jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          jsxRuntimeExports.jsx("span", { className: "ss-bulk-count", children: "确认删除？文件将从磁盘移除。" }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => void bulkDeleteArtifacts(), children: "确认删除" }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setLibConfirmDelete(false), children: "取消" })
+        ] }) : jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setLibConfirmDelete(true), children: "批量删除" }),
+        jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+          setLibSelected(new Set());
+          setLibConfirmDelete(false);
+        }, children: "取消选择" })
+      ] }),
       /* 刷新改成图标按钮：与分段视图控件拉开距离，页头不再挤三个文字按钮。 */
       jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "刷新", title: "刷新", onClick: () => void load(), children: jsxRuntimeExports.jsx(IconRefresh, { size: 16 }) })
     ] }),
@@ -75994,7 +76111,7 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
        两个不存在的 token（--line-weak / --surface-raised），容器其实没渲染。 */
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "settings-body", children: error !== void 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: error, onRetry: () => void load() }) : data === void 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, {}) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "lib-summary", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "lib-summary-main", children: [String(data.artifacts.length), ` 份交付物 · 来自 ${Math.max(0, sessionOptions.length - 1)} 个会话`] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "lib-summary-main", children: [String(data.artifacts.length), ` 份交付物 · 来自 ${Math.max(0, sessionOptions.length - 1)} 个会话 · 共 ${libStats.sizeText}`] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "lib-summary-sub", children: [`${snippetCountForLibrary()} 片段 · ${templateCountForLibrary()} 模板`] })
       ] }),
       data.artifacts.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
@@ -76061,7 +76178,10 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
       }) : viewMode === "grid" ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "lib-grid", children: sortedVisible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCard, {
         artifact,
         now,
-        onOpen: setDetail
+        onOpen: setDetail,
+        selectedMode: libSelected.size > 0,
+        selected: libSelected.has(artifact.path),
+        onToggleSelect: toggleSelectArtifact
       }, artifact.path)) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auto-list", children: sortedVisible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryRow, {
         artifact,
         now,

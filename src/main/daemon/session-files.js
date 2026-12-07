@@ -1,5 +1,6 @@
 import { accessSync } from "node:fs";
 import { statfsSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import { appendFileSync } from "node:fs";
 import { basename } from "node:path";
 import { closeSync } from "node:fs";
@@ -7183,6 +7184,45 @@ const handlers = {
     if (!isRevealableCwd(cwd, known)) {
       throw new Error("不是已知的工作空间");
     }
+  },
+  /* #623 第四十三轮：交付物删除（unlink）。安全边界：文件必须在某个已知
+     工作区目录内（与 workspaceReveal 同一判据），防路径穿越。 */
+  [INVOKE.artifactDelete]: async ([path2]) => {
+    const known = [
+      ...(await listWorkspaceGroups()).map((g) => g.cwd),
+      ...(await listSessions()).map((s) => s.cwd)
+    ];
+    const target = resolve(path2);
+    const inside = known.some((dir) => {
+      const base = resolve(dir);
+      return target === base || target.startsWith(base + sep);
+    });
+    if (!inside) {
+      throw new Error("文件不在任何已知工作区内，拒绝删除");
+    }
+    unlinkSync(target);
+    return { ok: true };
+  },
+  /* #623 第四十三轮：交付物重命名（rename，同目录内改名，防穿越）。 */
+  [INVOKE.artifactRename]: async ([path2, newName]) => {
+    if (typeof newName !== "string" || newName.trim() === "" || newName.includes("/") || newName.includes("\\")) {
+      throw new Error("新文件名不合法");
+    }
+    const known = [
+      ...(await listWorkspaceGroups()).map((g) => g.cwd),
+      ...(await listSessions()).map((s) => s.cwd)
+    ];
+    const target = resolve(path2);
+    const inside = known.some((dir) => {
+      const base = resolve(dir);
+      return target.startsWith(base + sep);
+    });
+    if (!inside) {
+      throw new Error("文件不在任何已知工作区内，拒绝重命名");
+    }
+    const next = join(dirname(target), newName.trim());
+    renameSync(target, next);
+    return { ok: true, path: next };
   },
   /* #520 第三十三轮 B F7：工作区磁盘占用（递归统计，限深 6 层、上限 20000
      个文件防 node_modules 炸弹）。返回人读的大小文本。 */

@@ -165,6 +165,9 @@ const MAIN_HANDLED = [
   INVOKE.workspaceReveal,
   /* #520 第三十三轮 B F7：工作区磁盘占用（daemon 统计，转发）。 */
   INVOKE.workspaceDiskUsage,
+  /* #623 第四十三轮：交付物删除 / 重命名（daemon 校验路径边界，转发）。 */
+  INVOKE.artifactDelete,
+  INVOKE.artifactRename,
   // 主题档位：落盘（daemon）+ 生效（themeSource）要在同一次 invoke 里完成，
   // 不能走批量转发（那只落盘），所以拆到这里单独注册。
   INVOKE.setThemePreference,
@@ -911,6 +914,13 @@ function registerIpc() {
   /* #520 第三十三轮 B F7：工作区磁盘占用（daemon 统计，转发）。 */
   ipcMain.handle(INVOKE.workspaceDiskUsage, async (_event, cwd) => {
     return callDaemon(INVOKE.workspaceDiskUsage, [cwd]);
+  });
+  /* #623 第四十三轮：交付物删除 / 重命名（daemon 校验路径边界，转发）。 */
+  ipcMain.handle(INVOKE.artifactDelete, async (_event, path2) => {
+    return callDaemon(INVOKE.artifactDelete, [path2]);
+  });
+  ipcMain.handle(INVOKE.artifactRename, async (_event, path2, newName) => {
+    return callDaemon(INVOKE.artifactRename, [path2, newName]);
   });
   ipcMain.handle(INVOKE.saveArtifactAs, async (_event, request) => {
     if (window === void 0) return void 0;

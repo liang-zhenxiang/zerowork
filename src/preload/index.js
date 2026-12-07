@@ -260,6 +260,8 @@ const INVOKE = {
    * 而不是 main，是因为「已知工作空间」的知识只在 daemon（会话文件集合）。
    */
   workspaceReveal: "workspace:reveal",
+  artifactDelete: "artifact:delete",
+  artifactRename: "artifact:rename",
   workspaceDiskUsage: "workspace:disk-usage",
   /** 应答 daemon 发来的 UI 请求（确认框/选择框/输入框）。 */
   uiResponse: "ui:response",
@@ -829,6 +831,9 @@ const bridge = {
   renameWorkspace: (cwd, name) => ipcRenderer.invoke(INVOKE.workspaceRename, cwd, name),
   removeWorkspace: (cwd) => ipcRenderer.invoke(INVOKE.workspaceRemove, cwd),
   revealWorkspace: (cwd) => ipcRenderer.invoke(INVOKE.workspaceReveal, cwd),
+  /** #623 第四十三轮：交付物删除 / 重命名。 */
+  deleteArtifact: (path2) => ipcRenderer.invoke(INVOKE.artifactDelete, path2),
+  renameArtifact: (path2, newName) => ipcRenderer.invoke(INVOKE.artifactRename, path2, newName),
   /** #520 第三十三轮 B F7：工作区磁盘占用。 */
   workspaceDiskUsage: (cwd) => ipcRenderer.invoke(INVOKE.workspaceDiskUsage, cwd),
   worktreeBranches: (cwd) => ipcRenderer.invoke(INVOKE.worktreeBranches, cwd),
