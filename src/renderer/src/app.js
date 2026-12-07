@@ -32746,6 +32746,7 @@ import {
 	composeSuccessText,
 	draftMatchesRequest,
 	draftSections,
+	fileNameOf,
 	formatBytes,
 	moveSection,
 	outlineReadiness,
@@ -77076,7 +77077,7 @@ function ReportComposerView({ cwd, onClose, onToast }) {
               children: composing ? "正在生成文档…" : "生成 Word 文档"
             }),
             warnings.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-action-reason", children: "先处理上面的提醒" }),
-            composedPath !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-composed-path", children: ["已生成：", composedPath] })
+            composedPath !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-composed-path", title: composedPath, children: [/* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-composed-label", children: "已生成：" }), /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-composed-name", children: fileNameOf(composedPath) }), /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => window.kami.revealWorkspace(cwd), children: "打开文件夹" })] })
           ] })
         ] })
       ] })

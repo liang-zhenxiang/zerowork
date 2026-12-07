@@ -287,6 +287,7 @@ import { createBatchEditTool } from "./batch-edit.js";
 import { createReportDraftTool } from "./report-draft-tool.js";
 import { collectReportSources } from "./report-sources.js";
 import { listReportDrafts, readReportDraft, updateReportDraft } from "./report-drafts.js";
+import { composeReportDraft } from "./report-compose.js";
 import { applyOfficeBatch } from "./office-batch.js";
 import {
 	applyDocxProposal,
@@ -6437,6 +6438,13 @@ const handlers = {
     return draft;
   },
   [INVOKE.updateReportDraft]: async ([id, patch]) => updateReportDraft(id, patch),
+  [INVOKE.composeReportDraft]: async ([id]) =>
+    composeReportDraft(id, {
+      cwd: currentBucket.cwd,
+      engineDir: join(getResourcesDir(), "docx-engine"),
+      homeDir: homedir(),
+      onAudit: writeAuditRecord
+    }),
   /* ── 联网搜索配置 ───────────────────────────────────────────────── */
   [INVOKE.getWebSearchConfig]: async () => {
     const webSearch = readPreferences().webSearch;

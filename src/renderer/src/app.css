@@ -22382,9 +22382,24 @@ html[data-sidebar-density='compact'] .space-group-header {
 	padding-left: 1.2em;
 }
 .report-composed-path {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
 	color: var(--text-secondary);
 	font-size: var(--text-meta);
-	overflow-wrap: anywhere;
+	min-width: 0;
+}
+.report-composed-label {
+	flex: none;
+}
+.report-composed-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.report-composed-path .mini-btn {
+	flex: none;
 }
 @media (max-width: 1120px) {
 	.report-composer-body {

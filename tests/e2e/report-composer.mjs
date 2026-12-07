@@ -6,10 +6,11 @@
  * 的 e2e 里验证。
  */
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildReportDraft, saveReportDraft } from "../../src/main/daemon/report-drafts.js";
 import { collectReportSources } from "../../src/main/daemon/report-sources.js";
+import JSZip from "jszip";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 
 const h = createHarness({ name: "report-composer" });
@@ -118,6 +119,25 @@ function readView() {
 	});
 }
 
+async function readyPython() {
+	const info = await win.evaluate(async () => {
+		const snapshot = await globalThis.kami.runtimesSnapshot();
+		const item = (snapshot?.items ?? []).find((entry) => entry.id === "python");
+		return { kind: item?.status?.kind, exe: item?.executable };
+	});
+	return info.kind === "ready" && info.exe ? info : null;
+}
+
+async function clickCompose() {
+	const clicked = await win.evaluate(() => {
+		const button = document.querySelector(".report-compose-action .primary-btn");
+		if (button === null || button.disabled) return false;
+		button.click();
+		return true;
+	});
+	assert.equal(clicked, true, "生成按钮不可点");
+}
+
 await h.check("成稿：侧栏入口、草稿回显与三步式布局", async () => {
 	await openReport();
 	await h.waitForSettled();
@@ -177,6 +197,45 @@ await h.check("成稿：编辑章节后自动保存回草稿", async () => {
 	);
 	assert.equal(full.sections[0].heading, "本周结论", "编辑没有保存回草稿");
 	assert.equal(full.sections[1].heading, "下一步", "其它章节被误改");
+});
+
+await h.check("成稿：生成 Word、来源附录与重名不覆盖", async () => {
+	const label = "成稿：生成 Word、来源附录与重名不覆盖";
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(label, "Python 运行时未就绪：成稿生成需要内置运行时");
+	}
+	await clickCompose();
+	const first = join(cwd, "整理 Q4 销售复盘，给管理层一页结论.docx");
+	await waitUntil(() => (existsSync(first) ? true : null), {
+		timeout: 90_000,
+		interval: 500,
+		desc: "第一份成稿写入工作区",
+	});
+	const bytes = readFileSync(first);
+	const zip = await JSZip.loadAsync(bytes);
+	const xml = await zip.file("word/document.xml").async("string");
+	/* docx 会把一句话拆进多个 w:t；先拼回纯文本再断言。 */
+	const text = [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/gu)].map((match) => match[1]).join("");
+	assert.match(text, /本周结论/, "编辑后的章节标题没有进成稿");
+	assert.match(text, /资料来源/, "成稿缺少来源附录");
+	assert.match(text, /Q4 销售\.md/, "来源附录没有列出原文");
+	const composedName = await waitUntil(
+		() => win.evaluate(() => document.querySelector(".report-composed-name")?.textContent ?? "").then((value) => (value === "" ? null : value)),
+		{ timeout: 15_000, interval: 300, desc: "界面显示已生成的文档名" },
+	);
+	assert.match(composedName, /整理 Q4 销售复盘，给管理层一页结论\.docx/);
+	await h.shoot("report-composer-composed");
+
+	/* 再点一次：不覆盖旧文件，追加「（成稿 2）」。 */
+	await clickCompose();
+	const second = join(cwd, "整理 Q4 销售复盘，给管理层一页结论（成稿 2）.docx");
+	await waitUntil(() => (existsSync(second) ? true : null), {
+		timeout: 90_000,
+		interval: 500,
+		desc: "第二次生成追加新文件",
+	});
+	assert.equal(existsSync(first), true, "第二次生成覆盖/删除了旧文件");
 });
 
 await h.finish();
