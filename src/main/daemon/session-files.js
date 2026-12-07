@@ -283,6 +283,7 @@ import { createXlsxSetCellTool } from "./xlsx-set-cell-tool.js";
 import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
+import { createReportDraftTool } from "./report-draft-tool.js";
 import { applyOfficeBatch } from "./office-batch.js";
 import {
 	applyDocxProposal,
@@ -3824,6 +3825,11 @@ async function createHost(bucket, sessionManager) {
         getDocEditMode: () => bucket.conversation.state.docEditMode === true,
         getSessionId: () => adoptedSessionId(bucket),
         onAudit: writeAuditRecord
+      }),
+      /* 成稿大纲（#616）：只读资料、只写配置目录里的草稿，不碰用户文件。 */
+      createReportDraftTool({
+        cwd,
+        getSessionId: () => adoptedSessionId(bucket)
       }),
       // 内联可视化（read_me + show_widget）：无副作用、无用户交互，
       // 所有用户会话注册（run 会话的 widget 随历史可见）。
