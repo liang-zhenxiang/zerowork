@@ -145,6 +145,19 @@ const INVOKE = {
   /** 删除一条建议。入参 id；不存在时报可读错误（与读同一条口径）。 */
   deleteDocEdit: "session:delete-doc-edit",
   /**
+   * 成稿工作台（#617）：读 1–5 份工作区资料为来源包。
+   * 只回来源元数据与 warnings，**全文不跨 IPC**。
+   */
+  collectReportSources: "reports:collect-sources",
+  /** 成稿草稿列表（元数据，按创建时间倒序）。 */
+  listReportDrafts: "reports:list",
+  /** 读一份完整草稿。入参 id。 */
+  readReportDraft: "reports:read",
+  /** 更新草稿的目标/模板/章节。payload `[id, patch]`。 */
+  updateReportDraft: "reports:update",
+  /** 按草稿生成 .docx。入参 id；由 #618 提供实现。 */
+  composeReportDraft: "reports:compose",
+  /**
    * 历史会话列表（全部工作目录，含临时任务）。
    * title / isTempTask 等展示字段由 daemon 组装好，UI 不再推导。
    */

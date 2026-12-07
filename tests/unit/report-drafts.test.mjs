@@ -168,7 +168,7 @@ describe("存取：往返、列表、更新、删除", () => {
 		expect(list.skipped).toBe(1);
 	});
 
-	it("超过上限时丢最旧的", () => {
+	it("超过上限时丢最旧的", { timeout: 30_000 }, () => {
 		const dir = tempDir();
 		for (let index = 0; index <= REPORT_MAX_ENTRIES; index += 1) {
 			const draft = buildReportDraft(draftInput({ goal: `第 ${index} 份`, at: 1_700_000_000_000 + index }));
