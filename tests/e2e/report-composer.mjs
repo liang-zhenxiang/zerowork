@@ -6,6 +6,7 @@
  * 的 e2e 里验证。
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildReportDraft, reviseReportDraft, saveReportDraft } from "../../src/main/daemon/report-drafts.js";
@@ -13,6 +14,81 @@ import { collectReportSources } from "../../src/main/daemon/report-sources.js";
 import JSZip from "jszip";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 
+/** 只为了「打磨」这条 e2e：收到含打磨指令的消息时返回 report_revise 工具调用。 */
+function startPolishServer() {
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (chunk) => (body += chunk));
+		req.on("end", () => {
+			if (req.method === "GET" && (req.url ?? "").endsWith("/models")) {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ object: "list", data: [{ id: "mock-model", object: "model" }] }));
+				return;
+			}
+			const parsed = (() => {
+				try {
+					return JSON.parse(body);
+				} catch {
+					return undefined;
+				}
+			})();
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+			const base = { id: `chatcmpl-report-${Date.now()}`, object: "chat.completion.chunk", created: 0, model: "mock-model" };
+			const send = (delta, finish = null) => {
+				res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+			};
+			const messages = parsed?.messages ?? [];
+			send({ role: "assistant", content: "" });
+			let intentIndex = -1;
+			messages.forEach((message, index) => {
+				if (message.role === "user" && JSON.stringify(message.content ?? "").includes("打磨指令：")) intentIndex = index;
+			});
+			const afterIntent = intentIndex === -1 ? [] : messages.slice(intentIndex + 1);
+			const rawContent = intentIndex === -1 ? "" : messages[intentIndex].content;
+			const text = Array.isArray(rawContent)
+				? rawContent.map((part) => part?.text ?? "").join("\n")
+				: String(rawContent ?? "");
+			if (afterIntent.some((message) => message.role === "tool")) {
+				send({ content: "已打磨并保存为新版本。" }, "stop");
+				res.end();
+				return;
+			}
+			const id = /草稿 id：(report-[a-z0-9-]+)/u.exec(text)?.[1] ?? "";
+			const instruction =
+				text.split("\n").find((line) => line.startsWith("打磨指令："))?.slice("打磨指令：".length) ?? "打磨";
+			const jsonAt = text.indexOf('{"goal"');
+			let sections = [];
+			if (jsonAt >= 0) {
+				try {
+					const payload = JSON.parse(text.slice(jsonAt).trim());
+					sections = payload.sections ?? [];
+				} catch {
+					sections = [];
+				}
+			}
+			if (sections.length > 0) sections[0].heading = `${sections[0].heading}（已打磨）`;
+			send({
+				tool_calls: [
+					{
+						index: 0,
+						id: "call_report_revise_1",
+						type: "function",
+						function: {
+							name: "report_revise",
+							arguments: JSON.stringify({ id, instruction, sections }),
+						},
+					},
+				],
+			}, "tool_calls");
+			res.end();
+		});
+	});
+	return new Promise((resolve) => {
+		server.listen(0, "127.0.0.1", () => resolve({ server, baseUrl: `http://127.0.0.1:${server.address().port}` }));
+	});
+}
+
+const polishMock = await startPolishServer();
 const h = createHarness({ name: "report-composer" });
 mkdirSync(h.WORKSPACE_DIR, { recursive: true });
 
@@ -21,6 +97,20 @@ const win = h.window();
 await h.dismissWhatsNew();
 
 /* 显式指定一个工作区内的目录：启动默认 cwd 为空，成稿需要真实的工作区文件。 */
+await win.evaluate(async ({ baseUrl }) => {
+	await window.kami.saveCustomProvider(
+		{
+			id: "e2e-report",
+			name: "E2E Report",
+			baseUrl,
+			api: "openai-completions",
+			models: [{ id: "mock-model", name: "Mock Model", reasoning: false, vision: false, contextWindow: 128000, maxTokens: 4096 }],
+		},
+		"sk-e2e-dummy",
+	);
+	await window.kami.setModel("e2e-report/mock-model");
+}, { baseUrl: polishMock.baseUrl });
+
 const cwd = join(h.WORKSPACE_DIR, "成稿工作区");
 mkdirSync(cwd, { recursive: true });
 await win.evaluate((target) => window.kami.newTask(target), cwd);
@@ -242,6 +332,33 @@ await h.check("成稿：历史版本只读预览与恢复", async () => {
 	assert.equal(full.sections[0].heading, "结论", "恢复版本没有写回章节");
 });
 
+await h.check("成稿：一句指令打磨并保存新版本", async () => {
+	const typed = await win.evaluate(() => {
+		const input = document.querySelector(".report-polish-input");
+		if (input === null) return false;
+		const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+		setter.call(input, "把结论压缩成两条");
+		input.dispatchEvent(new window.Event("input", { bubbles: true }));
+		const button = [...document.querySelectorAll(".report-polish button")].find(
+			(node) => (node.textContent ?? "").trim() === "打磨",
+		);
+		if (button === undefined || button.disabled) return false;
+		button.click();
+		return true;
+	});
+	assert.equal(typed, true, "打磨按钮不可用");
+	const polished = await waitUntil(
+		() =>
+			readView().then((state) =>
+				state !== null && state.versionOptions[0] === "版本 3（当前）" ? state : null,
+			),
+		{ timeout: 90_000, interval: 500, desc: "打磨后出现版本 3" },
+	);
+	assert.equal(polished.sectionCards[0].heading, "结论（已打磨）", "打磨后的章节没有刷新");
+	assert.equal(polished.evidenceCount, 3, "打磨后证据不应丢失");
+	assert.deepEqual(polished.versionOptions.slice(0, 2), ["版本 3（当前）", "版本 2 · 初始校准"]);
+});
+
 await h.check("成稿：编辑章节后自动保存回草稿", async () => {
 	await h.waitForSettled();
 	const typed = await win.evaluate(() => {
@@ -288,6 +405,8 @@ await h.check("成稿：生成 Word、来源附录与重名不覆盖", async () 
 	assert.match(text, /本周结论/, "编辑后的章节标题没有进成稿");
 	assert.match(text, /资料来源/, "成稿缺少来源附录");
 	assert.match(text, /Q4 销售\.md/, "来源附录没有列出原文");
+	assert.match(text, /附：证据摘录/, "成稿缺少证据摘录附录");
+	assert.match(text, /“Q4 营收 1280 万，环比增长 12%。”/, "证据摘录没有列出原文引文");
 	const composedName = await waitUntil(
 		() => win.evaluate(() => document.querySelector(".report-composed-name")?.textContent ?? "").then((value) => (value === "" ? null : value)),
 		{ timeout: 15_000, interval: 300, desc: "界面显示已生成的文档名" },

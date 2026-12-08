@@ -73,6 +73,10 @@ function templateStyles(template) {
 		.appendix { margin-top: 24pt; border-top: 1px solid #d1d5db; padding-top: 10pt; }
 		.appendix h2 { font-size: 12pt; }
 		.appendix li { color: #4b5563; font-size: 10pt; }
+		.evidence { margin-top: 18pt; border-top: 1px solid #d1d5db; padding-top: 10pt; }
+		.evidence h2 { font-size: 12pt; }
+		.evidence h3 { font-size: 10.5pt; margin: 10pt 0 4pt; color: #374151; }
+		.evidence li { color: #4b5563; font-size: 10pt; }
 	`;
 	if (template === "weekly") {
 		return `${shared}\n\t\th1 { color: #0f766e; }\n\t\th2 { border-left: 3pt solid #0f766e; padding-left: 8pt; }`;
@@ -81,6 +85,32 @@ function templateStyles(template) {
 		return `${shared}\n\t\th1 { color: #1f2933; }\n\t\th2 { color: #0f766e; }\n\t\tli { margin: 6pt 0; }`;
 	}
 	return `${shared}\n\t\th1 { color: #111827; }\n\t\th2 { color: #374151; font-size: 13pt; }`;
+}
+
+/** 引文在成稿里最多展示多少字（超出截断）。 */
+const EVIDENCE_APPENDIX_MAX_CHARS = 200;
+
+function evidenceAppendixHtml(draft) {
+	const sourceName = (id) => draft.sources.find((source) => source.id === id)?.name ?? id;
+	const blocks = draft.sections
+		.map((section) => {
+			const items = section.points.flatMap((point) =>
+				Array.isArray(point.evidence)
+					? point.evidence.map((item) => {
+							const quote =
+								item.quote.length > EVIDENCE_APPENDIX_MAX_CHARS
+									? `${item.quote.slice(0, EVIDENCE_APPENDIX_MAX_CHARS)}…`
+									: item.quote;
+							return `<li>“${escapeHtml(quote)}” —— ${escapeHtml(sourceName(item.sourceId))}</li>`;
+						})
+					: [],
+			);
+			if (items.length === 0) return "";
+			return `<h3>${escapeHtml(section.heading)}</h3>\n<ul>\n${items.join("\n")}\n</ul>`;
+		})
+		.filter((block) => block !== "");
+	if (blocks.length === 0) return "";
+	return `<div class="evidence">\n<h2>附：证据摘录</h2>\n${blocks.join("\n")}\n</div>`;
 }
 
 /**
@@ -130,6 +160,7 @@ ${sections}
 ${appendix}
 </ol>
 </div>
+${evidenceAppendixHtml(draft)}
 </body>
 </html>
 `;
@@ -239,6 +270,7 @@ export {
 	REPORT_TITLE_MAX_CHARS,
 	composeReportDraft,
 	escapeHtml,
+	evidenceAppendixHtml,
 	renderReportHtml,
 	safeTitle,
 	templateStyles,

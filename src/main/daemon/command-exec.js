@@ -137,6 +137,13 @@ function declareReadOnlyTools(toolNames) {
 }
 
 /*
+ * 成稿工具（#616 / #629）只读工作区资料、只写配置目录里的草稿；不碰用户文件，
+ * 因此在权限门里与修订建议同档：不需要逐次审批。ONLY 明确登记，避免落入
+ * "未知工具 → ask" 分支导致模型调用悬停在审批上。
+ */
+declareReadOnlyTools(["report_draft", "report_revise"]);
+
+/*
  * 「会写文件 / 改文件」的工具集合，按 `path` 判定档位。
  *
  * docx_replace（#481）改的是**已有文件**（与 edit 同类），不是产出新文件 ——
