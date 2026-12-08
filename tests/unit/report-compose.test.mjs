@@ -50,8 +50,26 @@ function makeDraft(overrides = {}) {
 		template: "analysis",
 		sources: [source("s1", "Q4.md"), source("s2", "客户.txt")],
 		sections: [
-			{ heading: "结论", points: [{ text: "营收 <b>增长</b> 12%", sourceIds: ["s1"] }] },
-			{ heading: "下一步", points: [{ text: "提升交付速度", sourceIds: ["s2", "s1"] }] },
+			{
+				heading: "结论",
+				points: [
+					{
+						text: "营收 <b>增长</b> 12%",
+						sourceIds: ["s1"],
+						evidence: [{ sourceId: "s1", quote: "Q4 营收增长 12%" }],
+					},
+				],
+			},
+			{
+				heading: "下一步",
+				points: [
+					{
+						text: "提升交付速度",
+						sourceIds: ["s2", "s1"],
+						evidence: [{ sourceId: "s2", quote: "客户最关心交付速度" }],
+					},
+				],
+			},
 		],
 		sessionId: "sess-compose",
 		at: 1_700_000_000_000,
@@ -116,6 +134,27 @@ describe("HTML 渲染", () => {
 			expect(html).toContain("<!DOCTYPE html>");
 			expect(html).toContain("资料来源");
 		}
+	});
+
+	it("证据摘录：按章节列引文与来源；无证据不生成", () => {
+		const withEvidence = renderReportHtml({ draft: makeDraft(), cwd: "/ws" });
+		expect(withEvidence).toContain("附：证据摘录");
+		expect(withEvidence).toContain("“Q4 营收增长 12%” —— Q4.md");
+		expect(withEvidence).toContain("“客户最关心交付速度” —— 客户.txt");
+		const without = makeDraft({
+			sections: [{ heading: "结论", points: [{ text: "x", sourceIds: ["s1"], evidence: [] }] }],
+		});
+		expect(renderReportHtml({ draft: without, cwd: "/ws" })).not.toContain("附：证据摘录");
+	});
+
+	it("证据引文过长截断到 200 字", () => {
+		const quote = "长".repeat(250);
+		const draft = makeDraft({
+			sections: [{ heading: "结论", points: [{ text: "x", sourceIds: ["s1"], evidence: [{ sourceId: "s1", quote }] }] }],
+		});
+		const html = renderReportHtml({ draft, cwd: "/ws" });
+		expect(html).toContain(`${"长".repeat(200)}…`);
+		expect(html).not.toContain("长".repeat(250));
 	});
 
 	it("escapeHtml 覆盖五个字符", () => {

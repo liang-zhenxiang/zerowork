@@ -21,7 +21,8 @@
   "children": [
     "12-08-report-evidence-model",
     "12-09-report-revise-tool",
-    "12-09-report-evidence-ui"
+    "12-09-report-evidence-ui",
+    "12-09-report-evidence-compose"
   ],
   "parent": null,
   "relatedFiles": [],
