@@ -21,6 +21,19 @@ import { basename, join } from "node:path";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { getSessionsDir } from "./config-paths.js";
 import { deriveSessionTitle } from "./session-state.js";
+
+/* #636 第四十四轮 F9：标题派生缓存。deriveSessionTitle 内含
+   splitSkillBlocks/正则替换，同一段 firstUserText 反复派生是浪费——
+   按 firstUserText 键 memo（无界 Map 的键是会话首条用户文本，天然有限）。 */
+const titleMemo = new Map();
+function deriveSessionTitleCached(firstUserText) {
+  if (typeof firstUserText !== "string") return deriveSessionTitle(undefined, firstUserText);
+  const memoed = titleMemo.get(firstUserText);
+  if (memoed !== undefined) return memoed;
+  const title = deriveSessionTitle(undefined, firstUserText);
+  titleMemo.set(firstUserText, title);
+  return title;
+}
 import { textOf } from "./session-view.js";
 
 /**
@@ -220,7 +233,7 @@ function readLibraryArtifacts(options = {}) {
     sessions.push({
       id: parsed.id,
       path: filePath,
-      title: deriveSessionTitle(undefined, parsed.firstUserText),
+      title: deriveSessionTitleCached(parsed.firstUserText),
       cwd: parsed.cwd,
       modifiedAt,
       artifacts: parsed.artifacts,

@@ -71085,6 +71085,10 @@ function errorText$3(e) {
 /* #390 第二十三轮：数据链路卡。备份（含上次备份时间与提醒）/ 从备份恢复 /
    导入外部 jsonl / 全量 Markdown 导出 / 数据体检 / sessions/ 路径与打开。
    每个动作都有明确的完成反馈；恢复带确认摘要（数量）。 */
+/* #636 第四十四轮 F3：片段管理列表的显示上限（管理是低频操作，
+   超出部分用「导出片段库」查看全量）。 */
+const SNIPPET_MANAGE_MAX = 50;
+
 function DataOpsCard() {
   const [backups, setBackups] = reactExports.useState(void 0);
   const [dir, setDir] = reactExports.useState("");
@@ -71229,7 +71233,9 @@ function DataOpsCard() {
           snippets.length,
           "）"
         ] }),
-        snippets.map((entry, i) => editingSnippet === i ? jsxRuntimeExports.jsxs("div", { className: "snippet-manage-row", children: [
+          /* #636 第四十四轮 F3：>50 条截断（管理列表是低频操作，虚拟化前哨）。 */
+          snippets.length > SNIPPET_MANAGE_MAX && jsxRuntimeExports.jsx("p", { className: "stat-hint", children: `已显示前 ${SNIPPET_MANAGE_MAX} 条（共 ${snippets.length} 条）——导出片段库可查看全部。` }, "snippet-truncated"),
+        snippets.slice(0, SNIPPET_MANAGE_MAX).map((entry, i) => editingSnippet === i ? jsxRuntimeExports.jsxs("div", { className: "snippet-manage-row", children: [
           jsxRuntimeExports.jsx("input", { className: "snippet-manage-input", value: typeof entry === "string" ? entry : entry.text, onChange: (e) => {
             const next = [...snippets];
             next[i] = typeof entry === "string" ? e.target.value : { ...entry, text: e.target.value };
@@ -74446,7 +74452,22 @@ function DiagnosticsView({
    */
   const [healthInput, setHealthInput] = reactExports.useState(void 0);
   const healthSeq = reactExports.useRef(0);
-  const loadHealth = reactExports.useCallback(() => {
+  /* #636 第四十四轮 F8：健康快照短 TTL 缓存（60s 内复用上次结果，不重发
+     四个 IPC）。诊断页是低频页面，缓存只影响「连续打开两次」的场景。 */
+  const loadHealth = reactExports.useCallback((options = {}) => {
+    if (options.force !== true) {
+      try {
+        const raw = window.localStorage.getItem("zw:health-cache");
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          if (typeof parsed.at === "number" && Date.now() - parsed.at < 60000 && parsed.input !== void 0) {
+            setHealthInput(parsed.input);
+            return;
+          }
+        }
+      } catch {
+      }
+    }
     const seq = ++healthSeq.current;
     const settle = (promise) => promise.then((value) => ({ ok: true, value }), () => ({ ok: false }));
     Promise.all([
@@ -74456,6 +74477,15 @@ function DiagnosticsView({
       settle(window.kami.globalShortcutStatus())
     ]).then(([model, runtimes, stats, shortcut]) => {
       if (seq !== healthSeq.current) return;
+      try {
+        window.localStorage.setItem("zw:health-cache", JSON.stringify({ at: Date.now(), input: {
+          model: model.ok && Array.isArray(model.value?.models) ? { kind: judgeModelReadiness(model.value.activeModelId, model.value.models).kind } : null,
+          runtimes: runtimes.ok && runtimes.value !== void 0 && typeof runtimes.value.master === "boolean" ? { master: runtimes.value.master, items: Array.isArray(runtimes.value.items) ? runtimes.value.items : [] } : null,
+          runs: stats.ok && Array.isArray(stats.value?.runs) ? stats.value.runs : null,
+          shortcut: shortcut.ok && shortcut.value !== void 0 ? { kind: shortcut.value?.kind } : null
+        } }));
+      } catch {
+      }
       setHealthInput({
         model: model.ok && Array.isArray(model.value?.models) ? { kind: judgeModelReadiness(model.value.activeModelId, model.value.models).kind } : null,
         // master 必须是布尔值才算读成功：拿不到形状正确的快照时如实标「无法判断」，
@@ -80877,6 +80907,20 @@ function App() {
     }).catch((error) => {
       setExpertsError(error instanceof Error ? error.message : String(error));
     });
+  }, []);
+  /* #636 第四十四轮 F10：首屏可交互打点（首条会话行或骨架出现即算）。
+     与 perf-overlay 同族出口，供启动性能回归对照。 */
+  reactExports.useEffect(() => {
+    const mark = () => {
+      const perf = window.performance;
+      if (perf.mark) perf.mark("zerowork:first-list");
+      // eslint-disable-next-line no-console
+      console.info(`[perf] 首屏列表可渲染 @ ${Math.round(perf.now())}ms（进程内）`);
+    };
+    const raf = requestAnimationFrame(() => {
+      mark();
+    });
+    return () => cancelAnimationFrame(raf);
   }, []);
   reactExports.useEffect(() => {
     let disposed = false;
