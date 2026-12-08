@@ -54,7 +54,16 @@ function params(overrides = {}) {
 		template: "analysis",
 		sources: ["资料.md"],
 		sections: [
-			{ heading: "结论", points: [{ text: "Q4 营收 100 万。", sourceIds: ["s1"] }] },
+			{
+				heading: "结论",
+				points: [
+					{
+						text: "Q4 营收 100 万。",
+						sourceIds: ["s1"],
+						evidence: [{ sourceId: "s1", quote: "Q4 营收 100 万。" }],
+					},
+				],
+			},
 		],
 		...overrides,
 	};
@@ -118,7 +127,16 @@ describe("执行：成功", () => {
 				sections: [
 					{
 						heading: "结论",
-						points: [{ text: "根据两份资料。", sourceIds: ["s2", "s1"] }],
+						points: [
+							{
+								text: "根据两份资料。",
+								sourceIds: ["s2", "s1"],
+								evidence: [
+									{ sourceId: "s2", quote: "Q4 营收 100 万。" },
+									{ sourceId: "s1", quote: "字".repeat(20) },
+								],
+							},
+						],
 					},
 				],
 			}),
@@ -161,6 +179,35 @@ describe("执行：拒绝面", () => {
 			run(tool, params({ sections: [{ heading: "结论", points: [{ text: "x", sourceIds: [] }] }] })),
 		);
 		expect(noSource.message).toContain("至少需要一个来源");
+	});
+
+	it("缺原文证据 / 引文不在来源 → 拒绝且不落草稿", async () => {
+		const ctx = setup();
+		const tool = makeTool(ctx);
+		const noEvidence = await capture(
+			run(tool, params({ sections: [{ heading: "结论", points: [{ text: "x", sourceIds: ["s1"] }] }] })),
+		);
+		expect(noEvidence.message).toContain("缺少原文证据");
+		const wrongQuote = await capture(
+			run(
+				tool,
+				params({
+					sections: [
+						{
+							heading: "结论",
+							points: [
+								{
+									text: "x",
+									sourceIds: ["s1"],
+									evidence: [{ sourceId: "s1", quote: "资料里没有这句话" }],
+								},
+							],
+						},
+					],
+				}),
+			),
+		);
+		expect(wrongQuote.message).toContain("不在来源");
 	});
 
 	it("超过 5 份来源 / 未知模板被拒绝", async () => {

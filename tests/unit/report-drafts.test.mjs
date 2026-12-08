@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	REPORT_MAX_ENTRIES,
+	REPORT_MAX_VERSIONS,
 	ReportDraftError,
 	buildReportDraft,
 	deleteReportDraft,
@@ -16,6 +17,7 @@ import {
 	markReportDraftComposed,
 	normalizeReportDraft,
 	readReportDraft,
+	reviseReportDraft,
 	saveReportDraft,
 	updateReportDraft,
 } from "../../src/main/daemon/report-drafts.js";
@@ -201,5 +203,48 @@ describe("错误类型", () => {
 	it("save 非法草稿抛 ReportDraftError", () => {
 		const error = capture(() => saveReportDraft({ id: "bad" }, { dir: tempDir() }));
 		expect(error).toBeInstanceOf(ReportDraftError);
+	});
+});
+
+describe("版本：打磨", () => {
+	it("每次打磨版本 +1，历史快照带指令，最多保留 5 个", () => {
+		const dir = tempDir();
+		const draft = buildReportDraft(draftInput());
+		saveReportDraft(draft, { dir });
+		let current = draft;
+		for (let index = 1; index <= REPORT_MAX_VERSIONS + 2; index += 1) {
+			current = reviseReportDraft(
+				draft.id,
+				{
+					instruction: `第 ${index} 次打磨`,
+					sections: [{ heading: `结论 ${index}`, points: [{ text: "新要点", sourceIds: ["s1"] }] }],
+				},
+				{ dir },
+			);
+			expect(current.version).toBe(index + 1);
+			expect(current.status).toBe("draft");
+		}
+		expect(current.versions).toHaveLength(REPORT_MAX_VERSIONS);
+		expect(current.versions.at(-1).instruction).toBe(`第 ${REPORT_MAX_VERSIONS + 1} 次打磨`);
+		expect(current.versions[0].version).toBe(current.version - REPORT_MAX_VERSIONS);
+		expect(readReportDraft(draft.id, { dir }).version).toBe(current.version);
+	});
+
+	it("旧版草稿不能打磨", () => {
+		const dir = tempDir();
+		const legacy = {
+			id: "report-abc-123abc",
+			goal: "复盘",
+			template: "brief",
+			sources: [source()],
+			sections: [{ heading: "结论", points: [{ text: "x", sourceIds: ["s1"] }] }],
+			status: "draft",
+			sessionId: "",
+			createdAt: 1,
+		};
+		writeFileSync(join(dir, "report-abc-123abc.json"), JSON.stringify(legacy));
+		expect(capture(() => reviseReportDraft(legacy.id, { instruction: "改一下", sections: legacy.sections }, { dir })).code).toBe(
+			"legacy-draft",
+		);
 	});
 });

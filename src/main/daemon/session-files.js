@@ -285,6 +285,7 @@ import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
 import { createReportDraftTool } from "./report-draft-tool.js";
+import { createReportReviseTool } from "./report-revise-tool.js";
 import { collectReportSources } from "./report-sources.js";
 import { listReportDrafts, readReportDraft, updateReportDraft } from "./report-drafts.js";
 import { composeReportDraft } from "./report-compose.js";
@@ -3832,6 +3833,11 @@ async function createHost(bucket, sessionManager) {
       }),
       /* 成稿大纲（#616）：只读资料、只写配置目录里的草稿，不碰用户文件。 */
       createReportDraftTool({
+        cwd,
+        getSessionId: () => adoptedSessionId(bucket)
+      }),
+      /* 成稿打磨（#629）：来源固定、证据强制，每次保存新版本。 */
+      createReportReviseTool({
         cwd,
         getSessionId: () => adoptedSessionId(bucket)
       }),

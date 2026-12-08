@@ -96,6 +96,7 @@ import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
 import { createReportDraftTool } from "./report-draft-tool.js";
+import { createReportReviseTool } from "./report-revise-tool.js";
 import {
 	CONFIG_EXECUTABLE_SUBDIRS,
 	canonicalizePath,
@@ -2397,6 +2398,10 @@ function buildSubagentExtensions(deps, agent, cwd, getHost2, hooksRoot) {
     }),
     /* 成稿大纲（#616）：子代理也能产草稿，用户会话的成稿工作台统一读取。 */
     createReportDraftTool({
+      cwd,
+      getSessionId: () => getHost2()?.state.sessionId ?? ""
+    }),
+    createReportReviseTool({
       cwd,
       getSessionId: () => getHost2()?.state.sessionId ?? ""
     })
