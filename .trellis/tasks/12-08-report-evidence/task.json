@@ -20,7 +20,8 @@
   "subtasks": [],
   "children": [
     "12-08-report-evidence-model",
-    "12-09-report-revise-tool"
+    "12-09-report-revise-tool",
+    "12-09-report-evidence-ui"
   ],
   "parent": null,
   "relatedFiles": [],

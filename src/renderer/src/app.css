@@ -22466,3 +22466,89 @@ html[data-sidebar-density='compact'] .space-group-header {
    F5 首屏淡入降级：0.24s 透明度动画会被 gui-ui-audit 的像素断言
    截到半透明帧（画面亮度标准差 < 3 → 「不像渲染出来的界面」）。
    首屏可感知速度改由 F3/F8/F10（截断/缓存/打点）承担，动画撤回。 */
+/* #630 证据、打磨与版本 */
+.report-version-select {
+	margin-top: var(--space-1);
+	align-self: flex-start;
+	max-width: 100%;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-1);
+	color: var(--text);
+	padding: 4px var(--space-2);
+	font: inherit;
+	font-size: var(--text-meta);
+}
+.report-legacy-badge {
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+}
+.report-version-banner {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--accent);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+.report-evidence {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	margin-top: var(--space-1);
+}
+.report-evidence-quote {
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border-left: 2px solid var(--accent);
+	background: var(--surface-1);
+	border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+}
+.report-evidence-quote cite {
+	display: block;
+	margin-top: 2px;
+	color: var(--text-faint);
+	font-style: normal;
+}
+.report-evidence-verified {
+	margin-left: var(--space-1);
+	color: var(--accent);
+	font-size: 10px;
+}
+.report-evidence-legacy,
+.report-evidence-missing {
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+}
+.report-evidence-missing {
+	color: var(--text-secondary);
+	border-left: 2px solid var(--border);
+	padding-left: var(--space-2);
+}
+.report-polish {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	padding-top: var(--space-2);
+	border-top: 1px dashed var(--border);
+}
+.report-polish-input {
+	flex: 1;
+	min-width: 180px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised, var(--surface-1));
+	color: var(--text);
+	padding: var(--space-2) var(--space-3);
+	font: inherit;
+	font-size: var(--text-list);
+}

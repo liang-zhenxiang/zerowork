@@ -8,8 +8,13 @@ import {
 	addPoint,
 	addPointSource,
 	buildOutlinePrompt,
+	buildPolishPrompt,
 	composeSuccessText,
 	draftMatchesRequest,
+	evidenceStats,
+	polishReadiness,
+	revisionArrived,
+	versionChoices,
 	draftSections,
 	formatBytes,
 	moveSection,
@@ -122,7 +127,7 @@ describe("章节编辑是纯函数", () => {
 		const original = sections();
 		const added = addPoint(original, 0, "s2");
 		expect(added[0].points).toHaveLength(2);
-		expect(added[0].points[1]).toEqual({ text: "", sourceIds: ["s2"] });
+		expect(added[0].points[1]).toEqual({ text: "", sourceIds: ["s2"], evidence: [] });
 		expect(removePoint(added, 0, 1)[0].points).toHaveLength(1);
 		const withSource = addPointSource(original, 0, 0, "s2");
 		expect(withSource[0].points[0].sourceIds).toEqual(["s1", "s2"]);
@@ -158,5 +163,67 @@ describe("生成前提醒与成功文案", () => {
 	it("成功文案带文件名与节数", () => {
 		expect(composeSuccessText({ path: "/ws/复盘.docx", sectionCount: 3 })).toBe("已生成「复盘.docx」（3 节）");
 		expect(composeSuccessText({})).toBe("已生成「文档」");
+	});
+});
+
+describe("证据、打磨与版本", () => {
+	it("证据统计：总条数与缺证据位置", () => {
+		const stats = evidenceStats([
+			{ heading: "A", points: [{ text: "x", evidence: [{ sourceId: "s1", quote: "q" }] }] },
+			{ heading: "B", points: [{ text: "y", evidence: [] }, { text: "z" }] },
+		]);
+		expect(stats.total).toBe(1);
+		expect(stats.missing).toEqual([
+			{ sectionIndex: 1, pointIndex: 0 },
+			{ sectionIndex: 1, pointIndex: 1 },
+		]);
+	});
+
+	it("打磨可用性：旧草稿 / 空指令 / 打磨中逐项拒绝", () => {
+		const v2 = { schemaVersion: 2 };
+		expect(polishReadiness({ draft: void 0, instruction: "x" }).reason).toContain("先生成");
+		expect(polishReadiness({ draft: { schemaVersion: 1 }, instruction: "x" }).reason).toContain("旧版");
+		expect(polishReadiness({ draft: v2, instruction: "  " }).reason).toContain("写下");
+		expect(polishReadiness({ draft: v2, instruction: "x", polishing: true }).reason).toContain("正在");
+		expect(polishReadiness({ draft: v2, instruction: "x" })).toEqual({ ready: true, reason: "" });
+	});
+
+	it("打磨提示词带 id、版本、指令与当前大纲", () => {
+		const draft = {
+			id: "report-abc-123abc",
+			version: 2,
+			goal: "复盘",
+			template: "brief",
+			sections: [{ heading: "结论", points: [{ text: "x", sourceIds: ["s1"], evidence: [{ sourceId: "s1", quote: "q" }] }] }],
+		};
+		const prompt = buildPolishPrompt({ draft, instruction: "压缩结论" });
+		expect(prompt).toContain("report-abc-123abc");
+		expect(prompt).toContain("当前版本：2");
+		expect(prompt).toContain("打磨指令：压缩结论");
+		expect(prompt).toContain('"heading":"结论"');
+	});
+
+	it("轮询只认同一草稿的更高版本", () => {
+		expect(revisionArrived({ id: "a", version: 3 }, { id: "a", baseVersion: 2 })).toBe(true);
+		expect(revisionArrived({ id: "a", version: 2 }, { id: "a", baseVersion: 2 })).toBe(false);
+		expect(revisionArrived({ id: "b", version: 9 }, { id: "a", baseVersion: 2 })).toBe(false);
+	});
+
+	it("版本选择器：当前 + 历史（最新在前），带各自 sections", () => {
+		const draft = {
+			version: 3,
+			goal: "当前",
+			template: "brief",
+			sections: [{ heading: "当前", points: [] }],
+			versions: [
+				{ version: 1, goal: "一", template: "brief", sections: [{ heading: "一", points: [] }], instruction: "初始生成" },
+				{ version: 2, goal: "二", template: "brief", sections: [{ heading: "二", points: [] }], instruction: "压缩" },
+			],
+		};
+		const choices = versionChoices(draft);
+		expect(choices.map((item) => item.version)).toEqual([3, 2, 1]);
+		expect(choices[0].current).toBe(true);
+		expect(choices[1].label).toContain("压缩");
+		expect(choices[2].sections[0].heading).toBe("一");
 	});
 });
