@@ -13,6 +13,7 @@
  */
 import { Type } from "typebox";
 import { collectReportSources } from "./report-sources.js";
+import { formatEvidenceErrors, verifyEvidence } from "./report-evidence.js";
 import { buildReportDraft, saveReportDraft } from "./report-drafts.js";
 
 /** 工具名：会话注册、测试与提示词都读这一处。 */
@@ -91,6 +92,13 @@ function createReportDraftTool(options) {
 									minItems: 1,
 									description: "该要点引用的来源 id，如 [\"s1\"]。",
 								}),
+								evidence: Type.Array(
+									Type.Object({
+										sourceId: Type.String({ description: "引文所在来源 id，如 s1。" }),
+										quote: Type.String({ description: "从该来源逐字复制的一段原文（8–300 字）。" }),
+									}),
+									{ minItems: 1, maxItems: 3, description: "原文证据：每个要点至少一条。" },
+								),
 							}),
 							{ minItems: 1, description: "本章节的要点，至少一条。" },
 						),
@@ -117,6 +125,21 @@ function createReportDraftTool(options) {
 						sessionId: options.getSessionId?.() ?? "",
 						at: nowOf(options),
 					});
+					const missing = [];
+					draft.sections.forEach((section, sectionIndex) => {
+						section.points.forEach((point, pointIndex) => {
+							if (point.evidence.length === 0) {
+								missing.push(`第 ${sectionIndex + 1} 节第 ${pointIndex + 1} 点缺少原文证据`);
+							}
+						});
+					});
+					if (missing.length > 0) {
+						throw new Error(missing.join("；"));
+					}
+					const verified = verifyEvidence(draft.sections, collected.texts);
+					if (verified.ok !== true) {
+						throw new Error(formatEvidenceErrors(verified));
+					}
 					save(draft, { dir: options.reportsDir });
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
@@ -131,6 +154,10 @@ function createReportDraftTool(options) {
 								id: draft.id,
 								sourceCount: draft.sources.length,
 								sectionCount: draft.sections.length,
+								evidenceCount: draft.sections.reduce(
+									(sum, section) => sum + section.points.reduce((count, point) => count + point.evidence.length, 0),
+									0,
+								),
 								warnings: collected.warnings,
 								message:
 									"成稿大纲已保存为待确认草稿，**文件尚未生成**。请告知用户到「成稿」工作台确认结构与来源后再生成。",

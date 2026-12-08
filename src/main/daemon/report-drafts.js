@@ -29,6 +29,9 @@ const REPORT_TMP_SUFFIX = ".tmp";
 /** 同时保留的草稿条数。 */
 const REPORT_MAX_ENTRIES = 50;
 
+/** 历史版本上限。 */
+const REPORT_MAX_VERSIONS = 5;
+
 /** 单份草稿 JSON 的上限。 */
 const REPORT_MAX_BYTES = 512 * 1024;
 
@@ -220,6 +223,9 @@ function buildReportDraft({ goal, template, sources, sections, sessionId = "", a
 	const draft = {
 		id: makeId(createdAt),
 		schemaVersion: 2,
+		version: 1,
+		versions: [],
+		lastInstruction: "初始生成",
 		goal: normalizedGoal,
 		template,
 		sources: normalizedSources,
@@ -233,6 +239,27 @@ function buildReportDraft({ goal, template, sources, sections, sessionId = "", a
 		throw new ReportDraftError("too-large", "草稿超过 512 KiB，请减少章节或要点");
 	}
 	return draft;
+}
+
+function normalizeVersionSnapshot(raw, sourceIds, index) {
+	if (!isPlainObject(raw)) return undefined;
+	if (!Number.isInteger(raw.version) || raw.version < 1) return undefined;
+	if (!REPORT_TEMPLATES.has(raw.template)) return undefined;
+	if (typeof raw.goal !== "string" || raw.goal.trim() === "") return undefined;
+	let sections;
+	try {
+		sections = normalizeSections(raw.sections, sourceIds);
+	} catch {
+		return undefined;
+	}
+	return {
+		version: raw.version,
+		goal: raw.goal,
+		template: raw.template,
+		sections,
+		instruction: typeof raw.instruction === "string" ? raw.instruction.slice(0, 500) : `版本 ${index + 1}`,
+		at: typeof raw.at === "number" && Number.isFinite(raw.at) ? raw.at : 0,
+	};
 }
 
 /** 读回/更新时的归一化；不合约返回 `undefined`（坏记录按损坏处理）。 */
@@ -254,6 +281,16 @@ function normalizeReportDraft(raw) {
 	}
 	normalized.id = raw.id;
 	normalized.schemaVersion = raw.schemaVersion === 2 ? 2 : 1;
+	normalized.version = Number.isInteger(raw.version) && raw.version >= 1 ? raw.version : 1;
+	normalized.lastInstruction =
+		typeof raw.lastInstruction === "string" && raw.lastInstruction !== "" ? raw.lastInstruction : "初始生成";
+	const sourceIds = new Set(normalized.sources.map((source) => source.id));
+	normalized.versions = Array.isArray(raw.versions)
+		? raw.versions
+				.slice(-REPORT_MAX_VERSIONS)
+				.map((item, index) => normalizeVersionSnapshot(item, sourceIds, index))
+				.filter((item) => item !== undefined)
+		: [];
 	const composedPath = typeof raw.composedPath === "string" && raw.composedPath !== "" ? raw.composedPath : "";
 	normalized.status = raw.status === "composed" && composedPath !== "" ? "composed" : "draft";
 	if (normalized.status === "composed") normalized.composedPath = composedPath;
@@ -304,6 +341,9 @@ function summarize(draft) {
 		goal: draft.goal,
 		template: draft.template,
 		status: draft.status,
+		schemaVersion: draft.schemaVersion,
+		version: draft.version,
+		versionCount: draft.versions.length + 1,
 		sourceCount: draft.sources.length,
 		sectionCount: draft.sections.length,
 		createdAt: draft.createdAt,
@@ -396,6 +436,54 @@ function updateReportDraft(id, patch, options = {}) {
 	return normalized;
 }
 
+/**
+ * 打磨：把当前内容压入历史，替换为目标/模板/章节，版本 +1。
+ *
+ * 旧版草稿（schemaVersion 1）没有证据，打磨会重新引入无证据的要点；这里直接拒绝，
+ * 让用户重新生成一份 v2 草稿。
+ */
+function reviseReportDraft(id, patch, options = {}) {
+	const current = readReportDraft(id, options);
+	if (current === undefined) {
+		throw new ReportDraftError("not-found", `找不到草稿：${String(id)}`);
+	}
+	if (current.schemaVersion !== 2) {
+		throw new ReportDraftError(
+			"legacy-draft",
+			"这是旧版草稿（没有原文证据），无法打磨。请重新生成一份大纲后再试。",
+		);
+	}
+	if (!isPlainObject(patch)) throw new ReportDraftError("bad-request", "打磨内容必须是对象");
+	const instruction = requireText(patch.instruction, "打磨指令", 500);
+	const next = {
+		...current,
+		goal: patch.goal === void 0 ? current.goal : patch.goal,
+		template: patch.template === void 0 ? current.template : patch.template,
+		sections: patch.sections === void 0 ? current.sections : patch.sections,
+		status: "draft",
+		version: current.version + 1,
+		lastInstruction: instruction,
+		versions: [
+			...current.versions,
+			{
+				version: current.version,
+				goal: current.goal,
+				template: current.template,
+				sections: current.sections,
+				instruction: current.lastInstruction,
+				at: current.createdAt,
+			},
+		].slice(-REPORT_MAX_VERSIONS),
+	};
+	delete next.composedPath;
+	const normalized = normalizeReportDraft(next);
+	if (normalized === undefined) {
+		throw new ReportDraftError("bad-request", "打磨后的大纲不合法");
+	}
+	saveReportDraft(normalized, options);
+	return normalized;
+}
+
 /** 标记已生成；只允许从 draft → composed，且路径必须存在。 */
 function markReportDraftComposed(id, composedPath, options = {}) {
 	const current = readReportDraft(id, options);
@@ -428,6 +516,7 @@ export {
 	REPORT_MAX_HEADING_CHARS,
 	REPORT_MAX_POINTS,
 	REPORT_MAX_SECTIONS,
+	REPORT_MAX_VERSIONS,
 	REPORT_TEMPLATES,
 	ReportDraftError,
 	buildReportDraft,
@@ -438,6 +527,7 @@ export {
 	normalizeReportDraft,
 	readReportDraft,
 	reportsDir,
+	reviseReportDraft,
 	saveReportDraft,
 	updateReportDraft,
 };
