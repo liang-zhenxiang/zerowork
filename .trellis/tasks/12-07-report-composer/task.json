@@ -20,7 +20,8 @@
   "subtasks": [],
   "children": [
     "12-07-report-sources",
-    "12-07-report-draft-tool"
+    "12-07-report-draft-tool",
+    "12-07-report-composer-ui"
   ],
   "parent": null,
   "relatedFiles": [],

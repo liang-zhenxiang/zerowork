@@ -22070,3 +22070,379 @@ html[data-sidebar-density='compact'] .space-group-header {
 	font: inherit;
 	font-size: var(--text-sm);
 }
+
+/* ── 成稿工作台（#617） ─────────────────────────────────────────────── */
+.report-composer-view {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+	background: var(--bg);
+	color: var(--text);
+}
+.report-composer-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+	padding: var(--space-4) var(--space-6);
+	border-bottom: 1px solid var(--border);
+}
+.report-composer-head .icon-button {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+.report-composer-title {
+	flex: 1;
+	min-width: 0;
+}
+.report-composer-title h1 {
+	margin: 0;
+	font-size: var(--text-emphasis);
+}
+.report-composer-title p {
+	margin: var(--space-1) 0 0;
+	color: var(--text-secondary);
+	font-size: var(--text-list);
+}
+.report-composer-steps {
+	display: flex;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+.report-step {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-full);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	background: var(--surface-1);
+}
+.report-step.active {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+.report-step.done {
+	color: var(--text);
+}
+.report-composer-body {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	display: grid;
+	grid-template-columns: minmax(260px, 0.9fr) minmax(300px, 1.1fr) minmax(320px, 1.2fr);
+	gap: var(--space-5);
+	padding: var(--space-6);
+	align-items: start;
+}
+.report-composer-body > section {
+	min-width: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+	padding: var(--space-4);
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+.report-composer-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+.report-composer-section-head h2 {
+	margin: 0;
+	font-size: var(--text-body);
+}
+.report-composer-count,
+.report-saving {
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.report-source-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+.report-source-chip,
+.report-point-source {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	padding: 2px var(--space-2);
+	border-radius: var(--radius-full);
+	background: var(--surface-2);
+	border: 1px solid var(--border);
+	font-size: var(--text-meta);
+	max-width: 100%;
+}
+.report-source-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 180px;
+}
+.report-source-size {
+	color: var(--text-faint);
+}
+.report-source-chip button,
+.report-point-source button,
+.report-source-add {
+	border: 0;
+	background: transparent;
+	color: var(--text-secondary);
+	cursor: pointer;
+	padding: 0 var(--space-1);
+}
+.report-file-search,
+.report-goal-input,
+.report-heading-input,
+.report-point-text {
+	width: 100%;
+	box-sizing: border-box;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised, var(--surface-1));
+	color: var(--text);
+	padding: var(--space-2) var(--space-3);
+	font: inherit;
+}
+.report-file-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 380px;
+	overflow: auto;
+}
+.report-file-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	border: 0;
+	background: transparent;
+	color: var(--text);
+	text-align: left;
+	padding: var(--space-2);
+	border-radius: var(--radius-sm);
+	cursor: pointer;
+}
+.report-file-row:hover,
+.report-file-row.selected {
+	background: var(--surface-2);
+}
+.report-file-row.selected {
+	color: var(--accent);
+}
+.report-file-ext {
+	flex: none;
+	width: 34px;
+	font-size: 10px;
+	color: var(--text-faint);
+	letter-spacing: 0.02em;
+}
+.report-file-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 1;
+	font-size: var(--text-list);
+}
+.report-file-check {
+	color: var(--accent);
+}
+.report-composer-empty,
+.report-outline-empty p {
+	color: var(--text-faint);
+	font-size: var(--text-list);
+	margin: 0;
+}
+.report-template-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-2);
+}
+.report-template-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	text-align: left;
+	padding: var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-1);
+	color: var(--text);
+	cursor: pointer;
+}
+.report-template-card span {
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.report-template-card.selected {
+	border-color: var(--accent);
+	box-shadow: inset 0 0 0 1px var(--accent);
+}
+.report-outline-action,
+.report-compose-action {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+.report-action-reason {
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+}
+.report-outline-empty {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	padding: var(--space-4);
+	border: 1px dashed var(--border);
+	border-radius: var(--radius-sm);
+}
+.report-outline-meta {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-bottom: var(--space-2);
+	border-bottom: 1px solid var(--border);
+}
+.report-outline-meta span {
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.report-section-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+}
+.report-section-tools {
+	display: flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+.report-section-index {
+	width: 20px;
+	height: 20px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-full);
+	background: var(--accent);
+	color: var(--accent-contrast);
+	font-size: 11px;
+	flex: none;
+}
+.report-section-tools .mini-btn:nth-last-child(2) {
+	margin-left: auto;
+}
+.report-point {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	padding-top: var(--space-2);
+	border-top: 1px dashed var(--border);
+}
+.report-point-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.report-point-sources {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+}
+.report-source-add {
+	border: 1px dashed var(--border);
+	border-radius: var(--radius-full);
+	font-size: var(--text-meta);
+}
+.report-warnings {
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--accent);
+	border-radius: var(--radius-sm);
+	padding: var(--space-2) var(--space-3);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+.report-warnings ul {
+	margin: var(--space-1) 0 0;
+	padding-left: 1.2em;
+}
+.report-composed-path {
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	overflow-wrap: anywhere;
+}
+@media (max-width: 1120px) {
+	.report-composer-body {
+		grid-template-columns: minmax(240px, 0.9fr) minmax(300px, 1.1fr);
+	}
+	.report-composer-outline {
+		grid-column: 1 / -1;
+	}
+}
+@media (max-width: 900px) {
+	.report-composer-body {
+		grid-template-columns: minmax(0, 1fr);
+		padding: var(--space-4);
+	}
+	.report-composer-steps {
+		display: none;
+	}
+	.report-template-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+/* #617 评审迭代：左/中列随长大纲一起滚动时保持可见；生成动作用吸底条。 */
+.report-composer-sources,
+.report-composer-target {
+	position: sticky;
+	top: var(--space-6);
+}
+.report-target-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+}
+.report-target-preview-label {
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.report-target-preview span {
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.report-compose-action {
+	position: sticky;
+	bottom: 0;
+	background: var(--surface-1);
+	padding-top: var(--space-3);
+	border-top: 1px solid var(--border);
+	z-index: 1;
+}
+@media (max-width: 1120px) {
+	.report-composer-sources,
+	.report-composer-target {
+		position: static;
+	}
+}

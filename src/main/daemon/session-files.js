@@ -285,6 +285,8 @@ import { createXlsxEditRowsTool } from "./xlsx-edit-rows-tool.js";
 import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
 import { createReportDraftTool } from "./report-draft-tool.js";
+import { collectReportSources } from "./report-sources.js";
+import { listReportDrafts, readReportDraft, updateReportDraft } from "./report-drafts.js";
 import { applyOfficeBatch } from "./office-batch.js";
 import {
 	applyDocxProposal,
@@ -6417,6 +6419,24 @@ const handlers = {
     }
     return { deleted: true };
   },
+  /* ── 成稿工作台（#617） ─────────────────────────────────────────── */
+  /**
+   * 读来源包。**全文不跨 IPC**：`collectReportSources` 返回的 `texts` 只留给
+   * daemon 内部（后续工具会用），渲染层只需要元数据与 warnings。
+   */
+  [INVOKE.collectReportSources]: async ([paths]) => {
+    const collected = await collectReportSources({ cwd: currentBucket.cwd, paths });
+    return { sources: collected.sources, warnings: collected.warnings };
+  },
+  [INVOKE.listReportDrafts]: async () => listReportDrafts().entries,
+  [INVOKE.readReportDraft]: async ([id]) => {
+    const draft = readReportDraft(id);
+    if (draft === undefined) {
+      throw new Error(`找不到成稿草稿（或它的记录已损坏）：${String(id)}`);
+    }
+    return draft;
+  },
+  [INVOKE.updateReportDraft]: async ([id, patch]) => updateReportDraft(id, patch),
   /* ── 联网搜索配置 ───────────────────────────────────────────────── */
   [INVOKE.getWebSearchConfig]: async () => {
     const webSearch = readPreferences().webSearch;

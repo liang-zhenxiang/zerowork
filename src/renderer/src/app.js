@@ -13010,6 +13010,12 @@ const IconMore = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, chil
   /* @__PURE__ */ jsxRuntimeExports.jsx("circle", { cx: "12", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("circle", { cx: "19", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" })
 ] });
+/* 成稿：一页纸 + 三行正文（与资料库的书本、诊断的图表区分开）。 */
+const IconReport = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M6 3h8l4 4v14H6z" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M14 3v4h4" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M9 12h6M9 16h6" })
+] });
 // 放大镜：命令面板的侧栏入口图标（.new-task 尺寸 16 同档）。
 const IconSearch = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
   /* @__PURE__ */ jsxRuntimeExports.jsx("circle", { cx: "11", cy: "11", r: "7" }),
@@ -13522,6 +13528,7 @@ function Sidebar({
   onOpenReview,
   reviewPending,
   onOpenSearch,
+  onOpenReport,
   onOpenSkills,
   onOpenAutomations,
   onOpenLibrary,
@@ -14986,6 +14993,11 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
       /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: navClassName("search"), "aria-current": navAriaCurrent("search"), onClick: onOpenSearch, children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(IconChatSearch, { size: 16 }),
         "会话检索"
+      ] }),
+      /* 成稿：独立页面，与「文件历史」「诊断」同款；入口也在命令面板。 */
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: navClassName("report"), "aria-current": navAriaCurrent("report"), onClick: onOpenReport, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconReport, { size: 16 }),
+        "成稿"
       ] }),
       // 「文件历史」排在「资料库」之后（资料库是 NAV_ITEMS$1 里最后一项已就绪项）。
       // 它与「诊断」「统计」同款：独立页面、独立 .nav-item，不进 NAV_ITEMS$1 数组。
@@ -32725,6 +32737,28 @@ import {
 	summarizeSelection,
 	xlsxRowOpLabel
 } from "./doc-edit-core.js";
+import {
+	REPORT_COMPOSER_MAX_SOURCES,
+	REPORT_TEMPLATES,
+	addPoint,
+	addPointSource,
+	buildOutlinePrompt,
+	composeSuccessText,
+	draftMatchesRequest,
+	draftSections,
+	formatBytes,
+	moveSection,
+	outlineReadiness,
+	relativeSourcePaths,
+	removePoint,
+	removePointSource,
+	removeSection,
+	sectionWarnings,
+	selectableFiles,
+	setPointText,
+	setSectionHeading,
+	toggleSource,
+} from "./report-composer-core.js";
 import {
 	buildHighlightSegments,
 	describeSearchSummary,
@@ -76709,6 +76743,347 @@ function SearchView({ onClose, onOpenHit, onArchiveSession, workspaceCwd }) {
   ] });
 }
 
+/**
+ * 成稿工作台（#617）：选资料 → 目标与模板 → 大纲编辑与生成。
+ *
+ * 模型不在这个视图里直接调用：点「生成大纲」把结构化消息发给当前会话，
+ * 再轮询 `report_draft` 落下的草稿。这样复用现有的模型、权限、审计与会话恢复，
+ * 不新造第二套模型生命周期。生成 docx 由确定性的合成 IPC 完成（#618）。
+ */
+function ReportComposerView({ cwd, onClose, onToast }) {
+  const [files, setFiles] = reactExports.useState([]);
+  const [filesError, setFilesError] = reactExports.useState("");
+  const [query, setQuery] = reactExports.useState("");
+  const [sources, setSources] = reactExports.useState([]);
+  const [sourceInfo, setSourceInfo] = reactExports.useState([]);
+  const [goal, setGoal] = reactExports.useState("");
+  const [template, setTemplate] = reactExports.useState("brief");
+  const [generating, setGenerating] = reactExports.useState(false);
+  const [genError, setGenError] = reactExports.useState("");
+  const [draft, setDraft] = reactExports.useState();
+  const [sections, setSections] = reactExports.useState([]);
+  const [saving, setSaving] = reactExports.useState(false);
+  const [composing, setComposing] = reactExports.useState(false);
+  const [composedPath, setComposedPath] = reactExports.useState("");
+  const pollTimer = reactExports.useRef(void 0);
+  const dirtyRef = reactExports.useRef(false);
+
+  reactExports.useEffect(() => {
+    let cancelled = false;
+    window.kami.completions().then((data) => {
+      if (!cancelled) setFiles(selectableFiles(data.files));
+    }).catch((error) => {
+      if (!cancelled) setFilesError(error instanceof Error ? error.message : String(error));
+    });
+    return () => {
+      cancelled = true;
+      if (pollTimer.current !== void 0) clearTimeout(pollTimer.current);
+    };
+  }, []);
+
+  /* 重新进入工作台时接着上次的草稿：不能要求用户重新生成一遍大纲。 */
+  reactExports.useEffect(() => {
+    let cancelled = false;
+    window.kami.listReportDrafts().then(async (list) => {
+      if (cancelled || list.length === 0) return;
+      const full = await window.kami.readReportDraft(list[0].id);
+      if (cancelled || full === undefined) return;
+      setDraft(full);
+      setSections(draftSections(full));
+      setSources(relativeSourcePaths(cwd, full.sources));
+      setSourceInfo(full.sources);
+      setGoal(full.goal);
+      setTemplate(full.template);
+      setComposedPath(full.composedPath ?? "");
+    }).catch(() => {
+      /* 草稿读不出来不影响「新建一份」：空态 + 生成入口仍然可用。 */
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  reactExports.useEffect(() => {
+    if (draft === void 0 || dirtyRef.current !== true) return void 0;
+    const timer = setTimeout(() => {
+      dirtyRef.current = false;
+      setSaving(true);
+      window.kami.updateReportDraft(draft.id, { sections }).then((next) => {
+        setDraft(next);
+        setComposedPath("");
+      }).catch((error) => {
+        onToast(`大纲保存失败：${error instanceof Error ? error.message : String(error)}`, "warn");
+      }).finally(() => setSaving(false));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [sections, draft, onToast]);
+
+  const markDirty = (next) => {
+    dirtyRef.current = true;
+    setSections(next);
+  };
+  const filteredFiles = files.filter((file) => query.trim() === "" || file.path.toLowerCase().includes(query.trim().toLowerCase()));
+  const readiness = outlineReadiness({ sources, goal, template, generating });
+  const sourceMeta = draft?.sources ?? sourceInfo;
+  const nameOfSource = (id) => sourceMeta.find((source) => source.id === id)?.name ?? id;
+  const warnings = sectionWarnings(sections);
+
+  const stopPolling = () => {
+    if (pollTimer.current !== void 0) {
+      clearTimeout(pollTimer.current);
+      pollTimer.current = void 0;
+    }
+  };
+
+  const pollForDraft = (request, knownIds) => {
+    const startedAt = Date.now();
+    const tick = async () => {
+      try {
+        const list = await window.kami.listReportDrafts();
+        const hit = list.find((entry) => draftMatchesRequest(entry, { ...request, knownIds }));
+        if (hit !== void 0) {
+          const full = await window.kami.readReportDraft(hit.id);
+          setDraft(full);
+          setSections(draftSections(full));
+          dirtyRef.current = false;
+          setGenerating(false);
+          setComposedPath(full.composedPath ?? "");
+          return;
+        }
+        if (Date.now() - startedAt > 120_000) {
+          setGenerating(false);
+          setGenError("生成大纲超时。可以到对话里查看模型停在什么位置，或减少资料后重试。");
+          return;
+        }
+      } catch (error) {
+        setGenerating(false);
+        setGenError(`读取大纲失败：${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      pollTimer.current = setTimeout(tick, 1_000);
+    };
+    pollTimer.current = setTimeout(tick, 1_000);
+  };
+
+  const startOutline = async () => {
+    if (readiness.ready !== true) return;
+    setGenError("");
+    setGenerating(true);
+    try {
+      const collected = await window.kami.collectReportSources(sources);
+      setSourceInfo(collected.sources);
+      const known = (await window.kami.listReportDrafts()).map((entry) => entry.id);
+      await window.kami.prompt({ text: buildOutlinePrompt({ goal, template, sourcePaths: sources }) });
+      pollForDraft({ goal: goal.trim(), template }, known);
+      if (Array.isArray(collected.warnings) && collected.warnings.length > 0) {
+        onToast(collected.warnings[0], "info");
+      }
+    } catch (error) {
+      setGenerating(false);
+      setGenError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const compose = async () => {
+    if (draft === void 0 || warnings.length > 0 || composing) return;
+    setComposing(true);
+    try {
+      const receipt = await window.kami.composeReportDraft(draft.id);
+      setComposedPath(receipt?.path ?? "");
+      setDraft((current) => current === void 0 ? current : { ...current, status: "composed", composedPath: receipt?.path });
+      onToast(composeSuccessText(receipt), "ok");
+    } catch (error) {
+      onToast(`生成失败：${error instanceof Error ? error.message : String(error)}`, "warn");
+    } finally {
+      setComposing(false);
+    }
+  };
+
+  const addSection = () => {
+    const firstSource = sourceMeta[0]?.id;
+    markDirty([...sections, { heading: "新章节", points: [{ text: "", sourceIds: firstSource === void 0 ? [] : [firstSource] }] }]);
+  };
+
+  const step = draft === void 0 ? (sources.length === 0 ? 1 : 2) : 3;
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-view", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "report-composer-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "icon-button", onClick: onClose, "aria-label": "返回", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 16 }),
+        "返回"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-title", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "成稿" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "选几份本地资料，让 AI 先给你一份带来源的大纲；确认结构后再生成 Word。" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-steps", "aria-label": "步骤", children: [
+        ["选资料", "目标与模板", "大纲与生成"].map((label, index) => /* @__PURE__ */ jsxRuntimeExports.jsxs("span", {
+          className: `report-step${step === index + 1 ? " active" : ""}${step > index + 1 ? " done" : ""}`,
+          children: [`${index + 1}`, label]
+        }, label))
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-body", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "report-composer-sources", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-section-head", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "1. 选资料" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-composer-count", children: [sources.length, " / ", REPORT_COMPOSER_MAX_SOURCES] })
+        ] }),
+        sources.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "report-source-chips", children: sources.map((path) => {
+          const meta = sourceMeta.find((source) => source.path === path || source.path.endsWith(`/${path}`));
+          return /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-source-chip", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-source-name", children: meta?.name ?? path.split(/[\\/]/u).pop() }),
+            meta !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-source-size", children: formatBytes(meta.bytes) }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setSources(toggleSource(sources, path).sources), "aria-label": `移除 ${path}`, children: "×" })
+          ] }, path);
+        }) }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+          className: "report-file-search",
+          value: query,
+          onChange: (event) => setQuery(event.target.value),
+          placeholder: "搜索工作区文件",
+          "aria-label": "搜索工作区文件"
+        }),
+        filesError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: filesError }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-file-list", children: [
+          filteredFiles.length === 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "report-composer-empty", children: files.length === 0 ? "工作区里没有可用的资料文件。" : "没有匹配的文件。" }),
+          filteredFiles.map((file) => {
+            const selected = sources.includes(file.path);
+            return /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+              type: "button",
+              className: `report-file-row${selected ? " selected" : ""}`,
+              onClick: () => {
+                const next = toggleSource(sources, file.path);
+                if (next.error !== void 0) onToast(next.error, "warn");
+                setSources(next.sources);
+              },
+              "aria-pressed": selected,
+              children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-file-ext", children: file.ext.replace(".", "").toUpperCase() }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-file-name", children: file.path }),
+                selected && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-file-check", children: "✓" })
+              ]
+            }, file.path);
+          })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "report-composer-target", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "2. 目标与模板" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+          className: "report-goal-input",
+          value: goal,
+          maxLength: 500,
+          onChange: (event) => setGoal(event.target.value),
+          placeholder: "一句话说明要什么，例如「整理 Q4 销售复盘，给管理层一页结论」",
+          "aria-label": "成稿目标"
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-target-preview", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-target-preview-label", children: "将生成" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("strong", { children: [REPORT_TEMPLATES.find((item) => item.id === template)?.label ?? template, " · ", sections.length > 0 ? `${sections.length} 节` : "大纲待生成"] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [sources.length, " 份资料 · Word（.docx）"] })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "report-template-grid", children: REPORT_TEMPLATES.map((item) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+          type: "button",
+          className: `report-template-card${template === item.id ? " selected" : ""}`,
+          onClick: () => setTemplate(item.id),
+          "aria-pressed": template === item.id,
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: item.label }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: item.hint })
+          ]
+        }, item.id)) }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-outline-action", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+            type: "button",
+            className: draft === void 0 ? "primary-btn" : "mini-btn",
+            disabled: readiness.ready !== true,
+            onClick: startOutline,
+            children: [generating ? "正在生成大纲…" : draft === void 0 ? "生成大纲" : "重新生成大纲"]
+          }),
+          !readiness.ready && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-action-reason", children: readiness.reason }),
+          generating && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => { stopPolling(); setGenerating(false); }, children: "停止等待" })
+        ] }),
+        genError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: genError, onRetry: startOutline })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "report-composer-outline", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-section-head", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "3. 大纲与生成" }),
+          saving && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-saving", children: "保存中…" })
+        ] }),
+        draft === void 0 ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-outline-empty", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "还没有大纲。" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "选好资料与模板后点「生成大纲」，模型会先读资料，再把章节与来源交到这里。" })
+        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-outline-meta", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: draft.goal }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: ["来源 ", draft.sources.length, " 份 · 章节 ", sections.length, " 节"] })
+          ] }),
+          sections.map((section, sectionIndex) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-section-card", "data-report-section": sectionIndex, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-section-tools", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-section-index", children: sectionIndex + 1 }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: sectionIndex === 0, onClick: () => markDirty(moveSection(sections, sectionIndex, -1)), children: "↑" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: sectionIndex === sections.length - 1, onClick: () => markDirty(moveSection(sections, sectionIndex, 1)), children: "↓" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => markDirty(removeSection(sections, sectionIndex)), children: "删除" })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+              className: "report-heading-input",
+              value: section.heading,
+              onChange: (event) => markDirty(setSectionHeading(sections, sectionIndex, event.target.value)),
+              "aria-label": `第 ${sectionIndex + 1} 节标题`
+            }),
+            section.points.map((point, pointIndex) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-point", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-point-head", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: ["要点 ", pointIndex + 1] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => markDirty(removePoint(sections, sectionIndex, pointIndex)), children: "删除" })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
+                className: "report-point-text",
+                value: point.text,
+                rows: 2,
+                onChange: (event) => markDirty(setPointText(sections, sectionIndex, pointIndex, event.target.value)),
+                "aria-label": `第 ${sectionIndex + 1} 节第 ${pointIndex + 1} 点`
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-point-sources", children: [
+                point.sourceIds.map((sourceId) => /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-point-source", children: [
+                  nameOfSource(sourceId),
+                  point.sourceIds.length > 1 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => markDirty(removePointSource(sections, sectionIndex, pointIndex, sourceId)), "aria-label": `移除来源 ${sourceId}`, children: "×" })
+                ] }, sourceId)),
+                sourceMeta.filter((source) => !point.sourceIds.includes(source.id)).map((source) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                  type: "button",
+                  className: "report-source-add",
+                  onClick: () => markDirty(addPointSource(sections, sectionIndex, pointIndex, source.id)),
+                  children: `+ ${source.name}`
+                }, source.id))
+              ] })
+            ] }, pointIndex)),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "mini-btn",
+              onClick: () => markDirty(addPoint(sections, sectionIndex, sourceMeta[0]?.id)),
+              children: "＋ 添加要点"
+            })
+          ] }, sectionIndex)),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: addSection, children: "＋ 添加章节" }),
+          warnings.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-warnings", role: "status", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: "生成前还需要处理：" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { children: warnings.map((warning) => /* @__PURE__ */ jsxRuntimeExports.jsx("li", { children: warning }, warning)) })
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-compose-action", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "primary-btn",
+              disabled: composing || warnings.length > 0,
+              onClick: compose,
+              children: composing ? "正在生成文档…" : "生成 Word 文档"
+            }),
+            warnings.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-action-reason", children: "先处理上面的提醒" }),
+            composedPath !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-composed-path", children: ["已生成：", composedPath] })
+          ] })
+        ] })
+      ] })
+    ] })
+  ] });
+}
+
 function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPending, focusPath, onOpenArtifacts }) {
   const [list, setList] = reactExports.useState(void 0);
   const [listError, setListError] = reactExports.useState(void 0);
@@ -79418,6 +79793,7 @@ function paletteActionEntries(ctx) {
     { id: "action:file-history", title: "打开文件历史", keywords: ["文件", "历史", "版本", "还原", "时光机", "file", "history", "version"], run: ctx.openFileHistory },
     { id: "action:review", title: "打开变更审阅", subtitle: "AI 改过的文件，逐条确认或还原", keywords: ["变更", "审阅", "审阅台", "已阅", "待审阅", "review", "diff"], run: ctx.openReview },
     { id: "action:session-search", title: "会话检索", subtitle: "在最近 200 个会话的正文里找，可跳回原消息", keywords: ["检索", "搜索", "查找", "会话", "历史", "search", "find"], run: ctx.openSearch },
+    { id: "action:report", title: "打开成稿", subtitle: "选资料，先生成带来源的大纲，再产出 Word", keywords: ["成稿", "报告", "周报", "资料", "report", "compose", "docx"], run: ctx.openReport },
     { id: "action:plan-book", title: "打开计划书", subtitle: "可编辑、可查看版本、可执行", keywords: ["计划书", "计划", "步骤", "plan", "book"], run: ctx.openPlanBook },
     { id: "action:skills", title: "打开专家 · 技能 · 连接器", keywords: ["专家", "技能", "连接器", "mcp", "skills"], run: ctx.openSkills },
     { id: "action:automations", title: "打开自动化", keywords: ["自动化", "定时", "任务", "automation"], run: ctx.openAutomations },
@@ -82040,6 +82416,11 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("search");
   }, [view]);
+  /* 成稿工作台：侧栏与命令面板共用；返回时回到进入前的页面。 */
+  const openReport = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("report");
+  }, [view]);
   /*
    * 命中 → 打开会话 → 定位。顺序上先登记定位请求再 await resumeTask：
    * ChatView 切换过去时就能看到请求，不必等第二次 setState 才触发定位。
@@ -82187,6 +82568,7 @@ function App() {
       openFileHistory,
       openReview,
       openSearch,
+      openReport,
       openSkills: () => openSkillsAt("skills"),
       openAutomations,
       openCompare,
@@ -82298,7 +82680,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -82479,6 +82861,7 @@ function App() {
         onOpenReview: openReview,
         reviewPending,
         onOpenSearch: openSearch,
+        onOpenReport: openReport,
         onOpenSkills: () => setView("skills"),
         onOpenAutomations: openAutomations,
         onOpenLibrary: openLibrary,
@@ -82631,6 +83014,14 @@ function App() {
     ),
     view === "diagnostics" && /* @__PURE__ */ jsxRuntimeExports.jsx(DiagnosticsView, { onClose: () => setView(returnView) }),
     view === "stats" && /* @__PURE__ */ jsxRuntimeExports.jsx(StatsView, { onClose: () => setView(returnView) }),
+    view === "report" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      ReportComposerView,
+      {
+        cwd: conversation.state.cwd,
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
     view === "search" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       SearchView,
       {

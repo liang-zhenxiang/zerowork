@@ -103,6 +103,12 @@ const INVOKE = {
   rejectDocEdit: "session:reject-doc-edit",
   /** 删除一条建议。入参 id。 */
   deleteDocEdit: "session:delete-doc-edit",
+  /** 成稿工作台（#617）：来源包与草稿。全文不跨 IPC。 */
+  collectReportSources: "reports:collect-sources",
+  listReportDrafts: "reports:list",
+  readReportDraft: "reports:read",
+  updateReportDraft: "reports:update",
+  composeReportDraft: "reports:compose",
   /**
    * 历史会话列表（全部工作目录，含临时任务）。
    * title / isTempTask 等展示字段由 daemon 组装好，UI 不再推导。
@@ -776,6 +782,11 @@ const bridge = {
   applyDocEdit: (id, hunkIds) => ipcRenderer.invoke(INVOKE.applyDocEdit, id, hunkIds),
   rejectDocEdit: (id) => ipcRenderer.invoke(INVOKE.rejectDocEdit, id),
   deleteDocEdit: (id) => ipcRenderer.invoke(INVOKE.deleteDocEdit, id),
+  collectReportSources: (paths) => ipcRenderer.invoke(INVOKE.collectReportSources, paths),
+  listReportDrafts: () => ipcRenderer.invoke(INVOKE.listReportDrafts),
+  readReportDraft: (id) => ipcRenderer.invoke(INVOKE.readReportDraft, id),
+  updateReportDraft: (id, patch) => ipcRenderer.invoke(INVOKE.updateReportDraft, id, patch),
+  composeReportDraft: (id) => ipcRenderer.invoke(INVOKE.composeReportDraft, id),
   listSessions: () => ipcRenderer.invoke(INVOKE.sessionList),
   // 首页「继续推进」的交接摘要：paths 是 SessionSummary.path 数组（首页可见的几张卡）。
   sessionDigest: (paths) => ipcRenderer.invoke(INVOKE.sessionDigest, paths),
