@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { getConfigDir } from "./config-paths.js";
 import { publicSource } from "./report-sources.js";
+import { EVIDENCE_MAX_PER_POINT, isEvidenceQuoteLengthValid } from "./report-evidence.js";
 
 /** 草稿 id 前缀与格式。 */
 const REPORT_ID_PREFIX = "report-";
@@ -107,6 +108,31 @@ function normalizePublicSource(raw, index) {
 	return source;
 }
 
+function normalizeEvidence(raw, sourceIds, where) {
+	if (raw === void 0) return [];
+	if (!Array.isArray(raw)) {
+		throw new ReportDraftError("bad-request", `${where}的证据必须是数组`);
+	}
+	if (raw.length > EVIDENCE_MAX_PER_POINT) {
+		throw new ReportDraftError("bad-request", `${where}最多 ${EVIDENCE_MAX_PER_POINT} 条证据`);
+	}
+	const evidence = [];
+	for (const item of raw) {
+		if (!isPlainObject(item)) {
+			throw new ReportDraftError("bad-request", `${where}的证据形态不正确`);
+		}
+		const sourceId = item.sourceId;
+		if (typeof sourceId !== "string" || !sourceIds.has(sourceId)) {
+			throw new ReportDraftError("bad-request", `${where}的证据引用了不存在的来源：${String(sourceId)}`);
+		}
+		if (typeof item.quote !== "string" || !isEvidenceQuoteLengthValid(item.quote)) {
+			throw new ReportDraftError("bad-request", `${where}的证据引文长度不合法（需 8–300 字符）`);
+		}
+		evidence.push({ sourceId, quote: item.quote.trim() });
+	}
+	return evidence;
+}
+
 function normalizeSections(rawSections, sourceIds) {
 	if (!Array.isArray(rawSections) || rawSections.length === 0) {
 		throw new ReportDraftError("bad-request", "至少需要一个章节");
@@ -153,7 +179,8 @@ function normalizeSections(rawSections, sourceIds) {
 				}
 				if (!ids.includes(sourceId)) ids.push(sourceId);
 			}
-			points.push({ text, sourceIds: ids });
+			const evidence = normalizeEvidence(point.evidence, sourceIds, where);
+			points.push({ text, sourceIds: ids, evidence });
 		}
 		sections.push({ heading, points });
 	}
@@ -192,6 +219,7 @@ function buildReportDraft({ goal, template, sources, sections, sessionId = "", a
 	const createdAt = typeof at === "number" && Number.isFinite(at) ? at : Date.now();
 	const draft = {
 		id: makeId(createdAt),
+		schemaVersion: 2,
 		goal: normalizedGoal,
 		template,
 		sources: normalizedSources,
@@ -225,6 +253,7 @@ function normalizeReportDraft(raw) {
 		return undefined;
 	}
 	normalized.id = raw.id;
+	normalized.schemaVersion = raw.schemaVersion === 2 ? 2 : 1;
 	const composedPath = typeof raw.composedPath === "string" && raw.composedPath !== "" ? raw.composedPath : "";
 	normalized.status = raw.status === "composed" && composedPath !== "" ? "composed" : "draft";
 	if (normalized.status === "composed") normalized.composedPath = composedPath;
