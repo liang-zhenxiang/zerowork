@@ -21,7 +21,8 @@
   "children": [
     "12-07-report-sources",
     "12-07-report-draft-tool",
-    "12-07-report-composer-ui"
+    "12-07-report-composer-ui",
+    "12-08-report-compose-e2e"
   ],
   "parent": null,
   "relatedFiles": [],
