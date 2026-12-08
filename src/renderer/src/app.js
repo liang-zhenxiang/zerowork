@@ -32743,22 +32743,27 @@ import {
 	addPoint,
 	addPointSource,
 	buildOutlinePrompt,
+	buildPolishPrompt,
 	composeSuccessText,
 	draftMatchesRequest,
 	draftSections,
+	evidenceStats,
 	fileNameOf,
 	formatBytes,
 	moveSection,
 	outlineReadiness,
+	polishReadiness,
 	relativeSourcePaths,
 	removePoint,
 	removePointSource,
 	removeSection,
+	revisionArrived,
 	sectionWarnings,
 	selectableFiles,
 	setPointText,
 	setSectionHeading,
 	toggleSource,
+	versionChoices,
 } from "./report-composer-core.js";
 import {
 	buildHighlightSegments,
@@ -76796,7 +76801,12 @@ function ReportComposerView({ cwd, onClose, onToast }) {
   const [saving, setSaving] = reactExports.useState(false);
   const [composing, setComposing] = reactExports.useState(false);
   const [composedPath, setComposedPath] = reactExports.useState("");
+  const [polishing, setPolishing] = reactExports.useState(false);
+  const [polishInstruction, setPolishInstruction] = reactExports.useState("");
+  const [polishError, setPolishError] = reactExports.useState("");
+  const [viewVersion, setViewVersion] = reactExports.useState(null);
   const pollTimer = reactExports.useRef(void 0);
+  const polishTimer = reactExports.useRef(void 0);
   const dirtyRef = reactExports.useRef(false);
 
   reactExports.useEffect(() => {
@@ -76809,6 +76819,7 @@ function ReportComposerView({ cwd, onClose, onToast }) {
     return () => {
       cancelled = true;
       if (pollTimer.current !== void 0) clearTimeout(pollTimer.current);
+      if (polishTimer.current !== void 0) clearTimeout(polishTimer.current);
     };
   }, []);
 
@@ -76821,6 +76832,7 @@ function ReportComposerView({ cwd, onClose, onToast }) {
       if (cancelled || full === undefined) return;
       setDraft(full);
       setSections(draftSections(full));
+      setViewVersion(null);
       setSources(relativeSourcePaths(cwd, full.sources));
       setSourceInfo(full.sources);
       setGoal(full.goal);
@@ -76857,7 +76869,15 @@ function ReportComposerView({ cwd, onClose, onToast }) {
   const readiness = outlineReadiness({ sources, goal, template, generating });
   const sourceMeta = draft?.sources ?? sourceInfo;
   const nameOfSource = (id) => sourceMeta.find((source) => source.id === id)?.name ?? id;
-  const warnings = sectionWarnings(sections);
+  const displaySections = viewVersion === null ? sections : viewVersion.sections;
+  const evidence = evidenceStats(sections);
+  const warnings = [
+    ...sectionWarnings(sections),
+    ...(draft?.schemaVersion === 2
+      ? evidence.missing.map((item) => `第 ${item.sectionIndex + 1} 节第 ${item.pointIndex + 1} 点缺少原文证据`)
+      : [])
+  ];
+  const polish = polishReadiness({ draft, instruction: polishInstruction, polishing });
 
   const stopPolling = () => {
     if (pollTimer.current !== void 0) {
@@ -76935,6 +76955,78 @@ function ReportComposerView({ cwd, onClose, onToast }) {
     markDirty([...sections, { heading: "新章节", points: [{ text: "", sourceIds: firstSource === void 0 ? [] : [firstSource] }] }]);
   };
 
+  const stopPolish = () => {
+    if (polishTimer.current !== void 0) {
+      clearTimeout(polishTimer.current);
+      polishTimer.current = void 0;
+    }
+  };
+
+  const startPolish = async () => {
+    if (polish.ready !== true || draft === void 0) return;
+    setPolishError("");
+    setPolishing(true);
+    const baseVersion = draft.version;
+    try {
+      await window.kami.prompt({ text: buildPolishPrompt({ draft, instruction: polishInstruction }) });
+    } catch (error) {
+      setPolishing(false);
+      setPolishError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const startedAt = Date.now();
+    const tick = async () => {
+      try {
+        const list = await window.kami.listReportDrafts();
+        const hit = list.find((entry) => revisionArrived(entry, { id: draft.id, baseVersion }));
+        if (hit !== void 0) {
+          const full = await window.kami.readReportDraft(draft.id);
+          setDraft(full);
+          setSections(draftSections(full));
+          setGoal(full.goal);
+          setTemplate(full.template);
+          setSourceInfo(full.sources);
+          setViewVersion(null);
+          setPolishInstruction("");
+          setPolishing(false);
+          onToast(`已保存为版本 ${full.version}`, "ok");
+          return;
+        }
+        if (Date.now() - startedAt > 120_000) {
+          setPolishing(false);
+          setPolishError("打磨超时。可以到对话里查看模型停在什么位置，或直接手动改大纲。");
+          return;
+        }
+      } catch (error) {
+        setPolishing(false);
+        setPolishError(`读取打磨结果失败：${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      polishTimer.current = setTimeout(tick, 1_000);
+    };
+    polishTimer.current = setTimeout(tick, 1_000);
+  };
+
+  const restoreVersion = async () => {
+    if (viewVersion === null || draft === void 0) return;
+    try {
+      const next = await window.kami.updateReportDraft(draft.id, {
+        goal: viewVersion.goal,
+        template: viewVersion.template,
+        sections: viewVersion.sections
+      });
+      setDraft(next);
+      setSections(draftSections(next));
+      setGoal(next.goal);
+      setTemplate(next.template);
+      setViewVersion(null);
+      onToast(`已恢复版本 ${viewVersion.version}`, "ok");
+    } catch (error) {
+      onToast(`恢复失败：${error instanceof Error ? error.message : String(error)}`, "warn");
+    }
+  };
+
+  const readOnly = viewVersion !== null;
   const step = draft === void 0 ? (sources.length === 0 ? 1 : 2) : 3;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-composer-view", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "report-composer-head", children: [
@@ -77045,55 +77137,109 @@ function ReportComposerView({ cwd, onClose, onToast }) {
           /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "选好资料与模板后点「生成大纲」，模型会先读资料，再把章节与来源交到这里。" })
         ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-outline-meta", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: draft.goal }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: ["来源 ", draft.sources.length, " 份 · 章节 ", sections.length, " 节"] })
+            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: viewVersion === null ? draft.goal : viewVersion.goal }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: ["来源 ", draft.sources.length, " 份 · 章节 ", displaySections.length, " 节"] }),
+            versionChoices(draft).length > 1 && /* @__PURE__ */ jsxRuntimeExports.jsx("select", {
+              className: "report-version-select",
+              "aria-label": "大纲版本",
+              value: viewVersion === null ? draft.version : viewVersion.version,
+              onChange: (event) => {
+                const picked = versionChoices(draft).find((item) => item.version === Number(event.target.value));
+                if (picked !== void 0) setViewVersion(picked.current ? null : picked);
+              },
+              children: versionChoices(draft).map((item) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: item.version, children: item.label }, item.version))
+            }),
+            draft.schemaVersion !== 2 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-legacy-badge", children: "旧版草稿 · 无原文证据" })
           ] }),
-          sections.map((section, sectionIndex) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-section-card", "data-report-section": sectionIndex, children: [
+          readOnly && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-version-banner", role: "status", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: ["正在查看版本 ", viewVersion.version, "（只读）"] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: restoreVersion, children: "恢复此版本" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setViewVersion(null), children: "返回当前版本" })
+          ] }),
+          displaySections.map((section, sectionIndex) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-section-card", "data-report-section": sectionIndex, children: [
             /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-section-tools", children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-section-index", children: sectionIndex + 1 }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: sectionIndex === 0, onClick: () => markDirty(moveSection(sections, sectionIndex, -1)), children: "↑" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: sectionIndex === sections.length - 1, onClick: () => markDirty(moveSection(sections, sectionIndex, 1)), children: "↓" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => markDirty(removeSection(sections, sectionIndex)), children: "删除" })
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: readOnly || sectionIndex === 0, onClick: () => markDirty(moveSection(sections, sectionIndex, -1)), children: "↑" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: readOnly || sectionIndex === displaySections.length - 1, onClick: () => markDirty(moveSection(sections, sectionIndex, 1)), children: "↓" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: readOnly, onClick: () => markDirty(removeSection(sections, sectionIndex)), children: "删除" })
             ] }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
               className: "report-heading-input",
               value: section.heading,
+              disabled: readOnly,
               onChange: (event) => markDirty(setSectionHeading(sections, sectionIndex, event.target.value)),
               "aria-label": `第 ${sectionIndex + 1} 节标题`
             }),
             section.points.map((point, pointIndex) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-point", children: [
               /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-point-head", children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: ["要点 ", pointIndex + 1] }),
-                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => markDirty(removePoint(sections, sectionIndex, pointIndex)), children: "删除" })
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: readOnly, onClick: () => markDirty(removePoint(sections, sectionIndex, pointIndex)), children: "删除" })
               ] }),
               /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
                 className: "report-point-text",
                 value: point.text,
                 rows: 2,
+                disabled: readOnly,
                 onChange: (event) => markDirty(setPointText(sections, sectionIndex, pointIndex, event.target.value)),
                 "aria-label": `第 ${sectionIndex + 1} 节第 ${pointIndex + 1} 点`
               }),
               /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-point-sources", children: [
                 point.sourceIds.map((sourceId) => /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-point-source", children: [
                   nameOfSource(sourceId),
-                  point.sourceIds.length > 1 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => markDirty(removePointSource(sections, sectionIndex, pointIndex, sourceId)), "aria-label": `移除来源 ${sourceId}`, children: "×" })
+                  point.sourceIds.length > 1 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", disabled: readOnly, onClick: () => markDirty(removePointSource(sections, sectionIndex, pointIndex, sourceId)), "aria-label": `移除来源 ${sourceId}`, children: "×" })
                 ] }, sourceId)),
                 sourceMeta.filter((source) => !point.sourceIds.includes(source.id)).map((source) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
                   type: "button",
                   className: "report-source-add",
+                  disabled: readOnly,
                   onClick: () => markDirty(addPointSource(sections, sectionIndex, pointIndex, source.id)),
                   children: `+ ${source.name}`
                 }, source.id))
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-evidence", "data-report-evidence": pointIndex, children: [
+                draft.schemaVersion !== 2
+                  ? /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-evidence-legacy", children: "旧版草稿，无原文证据" })
+                  : point.evidence.length === 0
+                    ? /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-evidence-missing", children: "缺少原文证据" })
+                    : point.evidence.map((item, evidenceIndex) => /* @__PURE__ */ jsxRuntimeExports.jsxs("blockquote", { className: "report-evidence-quote", title: item.quote, children: [
+                        "“",
+                        item.quote,
+                        "”",
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("cite", { children: nameOfSource(item.sourceId) }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-evidence-verified", children: "已核对" })
+                      ] }, evidenceIndex))
               ] })
             ] }, pointIndex)),
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
               type: "button",
               className: "mini-btn",
+              disabled: readOnly,
               onClick: () => markDirty(addPoint(sections, sectionIndex, sourceMeta[0]?.id)),
               children: "＋ 添加要点"
             })
           ] }, sectionIndex)),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: addSection, children: "＋ 添加章节" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: readOnly, onClick: addSection, children: "＋ 添加章节" }),
+          !readOnly && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-polish", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+              className: "report-polish-input",
+              value: polishInstruction,
+              maxLength: 500,
+              disabled: polishing || draft.schemaVersion !== 2,
+              placeholder: "打磨大纲，例如「把结论压缩成两条」「语气更正式」",
+              onChange: (event) => setPolishInstruction(event.target.value),
+              "aria-label": "打磨指令"
+            }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "mini-btn",
+              disabled: polish.ready !== true,
+              onClick: startPolish,
+              children: polishing ? "打磨中…" : "打磨"
+            }),
+            polishing && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => { stopPolish(); setPolishing(false); }, children: "停止等待" }),
+            !polish.ready && !polishing && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-action-reason", children: polish.reason })
+          ] }),
+          polishError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: polishError }),
           warnings.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "report-warnings", role: "status", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: "生成前还需要处理：" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { children: warnings.map((warning) => /* @__PURE__ */ jsxRuntimeExports.jsx("li", { children: warning }, warning)) })
@@ -77102,7 +77248,7 @@ function ReportComposerView({ cwd, onClose, onToast }) {
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
               type: "button",
               className: "primary-btn",
-              disabled: composing || warnings.length > 0,
+              disabled: composing || readOnly || warnings.length > 0,
               onClick: compose,
               children: composing ? "正在生成文档…" : "生成 Word 文档"
             }),

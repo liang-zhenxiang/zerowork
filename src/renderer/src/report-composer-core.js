@@ -125,6 +125,10 @@ function cloneSections(sections) {
 		points: (section.points ?? []).map((point) => ({
 			text: point.text,
 			sourceIds: [...(point.sourceIds ?? [])],
+			evidence: (Array.isArray(point.evidence) ? point.evidence : []).map((item) => ({
+				sourceId: item.sourceId,
+				quote: item.quote,
+			})),
 		})),
 	}));
 }
@@ -161,7 +165,7 @@ function addPoint(sections, sectionIndex, sourceId) {
 	const list = cloneSections(sections);
 	const section = list[sectionIndex];
 	if (section === undefined) return list;
-	section.points.push({ text: "", sourceIds: sourceId === undefined ? [] : [sourceId] });
+	section.points.push({ text: "", sourceIds: sourceId === undefined ? [] : [sourceId], evidence: [] });
 	return list;
 }
 
@@ -237,6 +241,7 @@ export {
 	addPointSource,
 	buildOutlinePrompt,
 	cloneSections,
+	buildPolishPrompt,
 	composeSuccessText,
 	draftMatchesRequest,
 	draftSections,
@@ -244,8 +249,12 @@ export {
 	fileNameOf,
 	formatBytes,
 	isReportSourcePath,
+	evidenceCountOf,
+	evidenceStats,
 	moveSection,
 	outlineReadiness,
+	polishReadiness,
+	revisionArrived,
 	removePoint,
 	removePointSource,
 	relativePath,
@@ -256,4 +265,87 @@ export {
 	setPointText,
 	setSectionHeading,
 	toggleSource,
+	versionChoices,
 };
+
+/** 一个要点的证据条数。 */
+function evidenceCountOf(point) {
+	return Array.isArray(point?.evidence) ? point.evidence.length : 0;
+}
+
+/** 整个大纲的证据统计：总条数 + 缺证据的要点位置。 */
+function evidenceStats(sections) {
+	let total = 0;
+	const missing = [];
+	(Array.isArray(sections) ? sections : []).forEach((section, sectionIndex) => {
+		(Array.isArray(section?.points) ? section.points : []).forEach((point, pointIndex) => {
+			const count = evidenceCountOf(point);
+			total += count;
+			if (count === 0) missing.push({ sectionIndex, pointIndex });
+		});
+	});
+	return { total, missing };
+}
+
+/** 打磨是否可用：旧版草稿没有证据、正在打磨、指令为空时都不可用。 */
+function polishReadiness({ draft, instruction, polishing }) {
+	if (draft === undefined) return { ready: false, reason: "先生成大纲" };
+	if (draft.schemaVersion !== 2) return { ready: false, reason: "旧版草稿没有原文证据，请重新生成大纲" };
+	if (polishing === true) return { ready: false, reason: "正在打磨…" };
+	if (typeof instruction !== "string" || instruction.trim() === "") {
+		return { ready: false, reason: "写下要怎么改，例如「把结论压缩成两条」" };
+	}
+	return { ready: true, reason: "" };
+}
+
+/** 打磨提示词：把当前大纲与指令一起交给模型，要求它调用 report_revise。 */
+function buildPolishPrompt({ draft, instruction }) {
+	const payload = {
+		goal: draft.goal,
+		template: draft.template,
+		sections: draft.sections.map((section) => ({
+			heading: section.heading,
+			points: section.points.map((point) => ({
+				text: point.text,
+				sourceIds: point.sourceIds,
+				evidence: point.evidence,
+			})),
+		})),
+	};
+	return [
+		"请按下面的指令打磨成稿大纲，并调用 report_revise 保存为新版本。",
+		`草稿 id：${draft.id}`,
+		`当前版本：${draft.version}`,
+		`打磨指令：${String(instruction).trim()}`,
+		"要求：来源不能换；未要求改动的章节、要点与证据原样保留；每个要点继续带原文引文。",
+		"当前大纲（JSON）：",
+		JSON.stringify(payload),
+	].join("\n");
+}
+
+/** 轮询到的草稿是否产生了新版本。 */
+function revisionArrived(entry, { id, baseVersion }) {
+	return entry !== null && typeof entry === "object" && entry.id === id && Number.isInteger(entry.version) && entry.version > baseVersion;
+}
+
+/** 版本选择器：当前版本 + 历史快照（最新在前）。 */
+function versionChoices(draft) {
+	if (draft === null || typeof draft !== "object") return [];
+	const history = (Array.isArray(draft.versions) ? draft.versions : []).map((snapshot) => ({
+		version: snapshot.version,
+		label: `版本 ${snapshot.version}${snapshot.instruction === void 0 ? "" : ` · ${snapshot.instruction}`}`,
+		current: false,
+		sections: snapshot.sections,
+		goal: snapshot.goal,
+		template: snapshot.template,
+	}));
+	const current = {
+		version: draft.version,
+		label: `版本 ${draft.version}（当前）`,
+		current: true,
+		sections: draft.sections,
+		goal: draft.goal,
+		template: draft.template,
+	};
+	return [current, ...history.reverse()];
+}

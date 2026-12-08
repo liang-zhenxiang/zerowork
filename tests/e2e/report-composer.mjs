@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildReportDraft, saveReportDraft } from "../../src/main/daemon/report-drafts.js";
+import { buildReportDraft, reviseReportDraft, saveReportDraft } from "../../src/main/daemon/report-drafts.js";
 import { collectReportSources } from "../../src/main/daemon/report-sources.js";
 import JSZip from "jszip";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
@@ -41,19 +41,39 @@ const seeded = buildReportDraft({
 		{
 			heading: "结论",
 			points: [
-				{ text: "Q4 营收 1280 万，环比增长 12%。", sourceIds: ["s1"] },
-				{ text: "客户最关心交付速度与售后响应。", sourceIds: ["s2"] },
+				{
+					text: "Q4 营收 1280 万，环比增长 12%。",
+					sourceIds: ["s1"],
+					evidence: [{ sourceId: "s1", quote: "Q4 营收 1280 万，环比增长 12%。" }],
+				},
+				{
+					text: "客户最关心交付速度与售后响应。",
+					sourceIds: ["s2"],
+					evidence: [{ sourceId: "s2", quote: "客户最关心交付速度与售后响应。" }],
+				},
 			],
 		},
 		{
 			heading: "下一步",
-			points: [{ text: "把交付周期作为下季度重点。", sourceIds: ["s2"] }],
+			points: [
+				{
+					text: "把交付周期作为下季度重点。",
+					sourceIds: ["s2"],
+					evidence: [{ sourceId: "s2", quote: "客户最关心交付速度与售后响应。" }],
+				},
+			],
 		},
 	],
 	sessionId: "sess-report-e2e",
 	at: Date.now(),
 });
 saveReportDraft(seeded, { dir: join(h.CONFIG_DIR, "reports") });
+/* 造一个历史版本，验证工作台的版本切换；内容不变，避免影响后续断言。 */
+reviseReportDraft(
+	seeded.id,
+	{ instruction: "初始校准", goal: seeded.goal, template: seeded.template, sections: seeded.sections },
+	{ dir: join(h.CONFIG_DIR, "reports") },
+);
 
 
 async function setTheme(pref) {
@@ -114,6 +134,13 @@ function readView() {
 				),
 			})),
 			warnings: [...root.querySelectorAll(".report-warnings li")].map((node) => (node.textContent ?? "").trim()),
+			evidenceCount: root.querySelectorAll(".report-evidence-quote").length,
+			verifiedCount: [...root.querySelectorAll(".report-evidence-verified")].filter((node) => (node.textContent ?? "").trim() === "已核对").length,
+			versionOptions: [...root.querySelectorAll(".report-version-select option")].map((node) => (node.textContent ?? "").trim()),
+			legacyBadge: (root.querySelector(".report-legacy-badge")?.textContent ?? "").trim(),
+			headingDisabled: root.querySelector(".report-heading-input")?.disabled === true,
+			polishInput: root.querySelector(".report-polish-input") !== null,
+			versionBanner: (root.querySelector(".report-version-banner")?.textContent ?? "").trim(),
 			composeText: (root.querySelector(".report-compose-action .primary-btn")?.textContent ?? "").trim(),
 		};
 	});
@@ -163,6 +190,11 @@ await h.check("成稿：侧栏入口、草稿回显与三步式布局", async ()
 	});
 	assert.deepEqual(view.warnings, []);
 	assert.equal(view.composeText, "生成 Word 文档");
+	assert.equal(view.evidenceCount, 3, "每个要点的原文证据都应显示");
+	assert.equal(view.verifiedCount, 3, "证据应标记为已核对");
+	assert.deepEqual(view.versionOptions, ["版本 2（当前）", "版本 1 · 初始生成"], "版本选择器不对");
+	assert.equal(view.legacyBadge, "", "v2 草稿不该显示旧版标记");
+	assert.equal(view.polishInput, true, "应提供打磨输入");
 	// 文件清单只出现支持的格式，且已选两项
 	assert.equal(view.fileRows.some((row) => row.text.includes("忽略我.exe")), false);
 	assert.equal(view.fileRows.filter((row) => row.selected).length, 2);
@@ -172,6 +204,42 @@ await h.check("成稿：侧栏入口、草稿回显与三步式布局", async ()
 	await h.waitForSettled();
 	await h.shoot("report-composer-dark");
 	await setTheme("light");
+});
+
+await h.check("成稿：历史版本只读预览与恢复", async () => {
+	const switched = await win.evaluate(() => {
+		const select = document.querySelector(".report-version-select");
+		if (select === null) return false;
+		const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+		setter.call(select, "1");
+		select.dispatchEvent(new window.Event("change", { bubbles: true }));
+		return true;
+	});
+	assert.equal(switched, true, "找不到版本选择器");
+	const preview = await waitUntil(
+		() => readView().then((state) => (state !== null && state.versionBanner.includes("版本 1") ? state : null)),
+		{ timeout: 10_000, desc: "切到版本 1" },
+	);
+	assert.match(preview.versionBanner, /只读/);
+	assert.equal(preview.headingDisabled, true, "历史版本应只读");
+	const restored = await win.evaluate(() => {
+		const button = [...document.querySelectorAll(".report-version-banner button")].find(
+			(node) => (node.textContent ?? "").trim() === "恢复此版本",
+		);
+		if (button === undefined) return false;
+		button.click();
+		return true;
+	});
+	assert.equal(restored, true, "找不到恢复按钮");
+	const back = await waitUntil(
+		() => readView().then((state) => (state !== null && state.versionBanner === "" ? state : null)),
+		{ timeout: 10_000, desc: "恢复后回到当前版本" },
+	);
+	assert.equal(back.headingDisabled, false);
+	const list = await win.evaluate(() => window.kami.listReportDrafts());
+	const entry = list.find((item) => item.goal === "整理 Q4 销售复盘，给管理层一页结论");
+	const full = await win.evaluate(({ id }) => window.kami.readReportDraft(id), { id: entry.id });
+	assert.equal(full.sections[0].heading, "结论", "恢复版本没有写回章节");
 });
 
 await h.check("成稿：编辑章节后自动保存回草稿", async () => {
