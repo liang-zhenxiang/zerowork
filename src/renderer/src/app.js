@@ -19322,7 +19322,7 @@ function ContextUsageBreakdown({
   const rows = buildRows(detail);
   const barTotal = contextUsageBarTotal(detail);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "cu-stats", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "cu-stats", title: contextUsageNote(detail), children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "cu-percent", children: [
         percent.toFixed(1),
         "%"
@@ -37035,7 +37035,23 @@ function ChatView({
     if (intents.length === 0 && conclusion === "") return void 0;
     return { intents, conclusion };
   }, [turnViews]);
-  const [tldrOpen, setTldrOpen] = reactExports.useState(false);
+  /* #648 第四十五轮 F4：摘要展开状态记忆（localStorage，刷新保留）。 */
+  const [tldrOpen, setTldrOpen] = reactExports.useState(() => {
+    try {
+      return window.localStorage.getItem("zw:tldr-open") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setTldrOpenPersist = reactExports.useCallback((value) => {
+    setTldrOpen(value);
+    try {
+      window.localStorage.setItem("zw:tldr-open", value ? "1" : "0");
+    } catch {
+    }
+  }, []);
+  /* #648 第四十五轮 F5：跳转历史轮次后的「回到最新」浮层。 */
+  const [showBackToLatest, setShowBackToLatest] = reactExports.useState(false);
 
   /* round9 F5：复制整轮对话。user 提问 + assistant 回答拼成一段纯文本——
      用户要把「一次问答」贴给同事或存档时，不必再两条各复制一遍。 */
@@ -37145,7 +37161,22 @@ function ChatView({
               );
             };
   /* #379 第二十二轮 F2：长会话窗口化「展开全部」开关。 */
-  const [expandedAllTurns, setExpandedAllTurns] = reactExports.useState(false);
+  /* #379 第二十二轮 F2：长会话窗口化「展开全部」开关。
+     #648 第四十五轮 F2：折叠状态记忆（localStorage，刷新保留）。 */
+  const [expandedAllTurns, setExpandedAllTurns] = reactExports.useState(() => {
+    try {
+      return window.localStorage.getItem("zw:turns-expanded") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setExpandedAllTurnsPersist = reactExports.useCallback((value) => {
+    setExpandedAllTurns(value);
+    try {
+      window.localStorage.setItem("zw:turns-expanded", value ? "1" : "0");
+    } catch {
+    }
+  }, []);
   const handleStreamScroll = () => {
     const node2 = scrollRef.current;
     if (node2 === null) return;
@@ -37661,12 +37692,18 @@ function ChatView({
               }, children: intent.text }, `ti-${idx}`)),
               tldr.conclusion !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "chat-tldr-conclusion", children: tldr.conclusion })
             ] }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "chat-tldr-toggle", onClick: () => setTldrOpen((v) => !v), "aria-expanded": tldrOpen, title: "会话摘要", children: tldrOpen ? "收起摘要" : "TL;DR" })
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "chat-tldr-toggle", onClick: () => setTldrOpenPersist((v) => !v), "aria-expanded": tldrOpen, title: "会话摘要", children: tldrOpen ? "收起摘要" : "TL;DR" })
           ] }),
-                    sessionStats.turns > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "chat-session-stats", children: [
+          /* #648 第四十五轮 F5：跳转历史轮次后的「回到最新」浮层。 */
+          showBackToLatest && jsxRuntimeExports.jsx("button", { type: "button", className: "chat-back-latest", onClick: () => {
+            scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+            setShowBackToLatest(false);
+          }, children: "回到最新" }),
+                    sessionStats.turns > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "chat-session-stats", title: sessionStats.turns > 500 ? "会话很长了——可在数据管理页归档或导出，保持界面流畅" : void 0, children: [
             `${sessionStats.turns} 轮`,
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "chat-session-stats-sep", "aria-hidden": "true", children: "·" }),
             `${sessionStats.chars} 字`,
+            sessionStats.turns > 500 && jsxRuntimeExports.jsx("span", { className: "auto-badge auto-badge-missed", title: "会话很长——建议在数据管理页归档或导出", children: "建议归档" }),
             sessionStats.duration !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(reactExports.Fragment, { children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "chat-session-stats-sep", "aria-hidden": "true", children: "·" }),
               sessionStats.duration
@@ -37714,21 +37751,47 @@ function ChatView({
               const headViews = turnViews.slice(0, 2);
               const tailViews = turnViews.slice(-(TURN_WINDOW_TAIL));
               const hiddenCount = turnViews.length - headViews.length - tailViews.length;
+              /* #648 第四十五轮 F6：折叠边界提示（数量在展开条上已是事实——
+                 这里给头部再补一个「已折叠」徽标，滚动到顶部时先看到）。 */
               return [
+                jsxRuntimeExports.jsx("div", { className: "turn-window-banner", children: [
+                  jsxRuntimeExports.jsxs("span", { className: "turn-window-banner-text", children: [
+                    "共 ",
+                    turnViews.length,
+                    " 轮 · 已折叠中间 ",
+                    hiddenCount,
+                    " 轮"
+                  ] }),
+                  jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setExpandedAllTurnsPersist(true), children: "展开全部" })
+                ] }, "turn-window-head")
+              ].concat([
                 ...headViews.map((view, index2) => renderTurnView(view, index2)),
                 /* @__PURE__ */ jsxRuntimeExports.jsx(
                   "button",
                   {
                     type: "button",
                     className: "turn-window-more",
-                    onClick: () => setExpandedAllTurns(true),
+                    onClick: () => setExpandedAllTurnsPersist(true),
                     children: `展开中间的 ${hiddenCount} 轮（当前只渲染最近的 ${TURN_WINDOW_TAIL} 轮）`
                   },
                   "turn-window-more"
                 ),
                 ...tailViews.map((view, index2) => renderTurnView(view, turnViews.length - TURN_WINDOW_TAIL + index2))
-              ];
-            })() : turnViews.map((view, index2) => renderTurnView(view, index2)),
+              ]);
+            })() : turnViews.length > TURN_WINDOW_THRESHOLD ? [
+              /* #648 第四十五轮 F1/F3：展开全部后给「重新折叠窗口」条 + 轮数徽标。 */
+              jsxRuntimeExports.jsx("div", { className: "turn-window-banner", children: [
+                jsxRuntimeExports.jsxs("span", { className: "turn-window-banner-text", children: [
+                  "已展开全部 ",
+                  turnViews.length,
+                  " 轮"
+                ] }),
+                jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+                  setExpandedAllTurnsPersist(false);
+                  scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }, children: "重新折叠窗口" })
+              ] }, "turn-window-banner")
+            ].concat(turnViews.map((view, index2) => renderTurnView(view, index2))) : turnViews.map((view, index2) => renderTurnView(view, index2)),
             turnViews.length === 0 && streamTail
           ] }, sessionId),
           /* #310 审计：右缘 ActivityRail 已移除 —— 轮头 TraceBar（聚合后每类一段）
@@ -37909,6 +37972,7 @@ function ChatView({
                     className: "chat-find-input",
                     placeholder: "在会话中查找…",
                     "aria-label": "在会话中查找",
+                    title: turnViews.length > TURN_WINDOW_THRESHOLD && !expandedAllTurns ? "查找范围只含已渲染的轮次（长会话已折叠中间段）——需要全量请先「展开全部」" : void 0,
                     value: findQuery,
                     onChange: (e) => setFindQuery(e.target.value),
                     onKeyDown: (e) => {
