@@ -20,7 +20,8 @@
   "subtasks": [],
   "children": [
     "12-10-knowledge-index",
-    "12-10-knowledge-tools"
+    "12-10-knowledge-tools",
+    "12-10-knowledge-ui"
   ],
   "parent": null,
   "relatedFiles": [],

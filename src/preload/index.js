@@ -109,6 +109,10 @@ const INVOKE = {
   readReportDraft: "reports:read",
   updateReportDraft: "reports:update",
   composeReportDraft: "reports:compose",
+  knowledgeStatus: "knowledge:status",
+  buildKnowledgeIndex: "knowledge:build",
+  listKnowledgeAnswers: "knowledge:answers",
+  readKnowledgeAnswer: "knowledge:read-answer",
   /**
    * 历史会话列表（全部工作目录，含临时任务）。
    * title / isTempTask 等展示字段由 daemon 组装好，UI 不再推导。
@@ -787,6 +791,10 @@ const bridge = {
   readReportDraft: (id) => ipcRenderer.invoke(INVOKE.readReportDraft, id),
   updateReportDraft: (id, patch) => ipcRenderer.invoke(INVOKE.updateReportDraft, id, patch),
   composeReportDraft: (id) => ipcRenderer.invoke(INVOKE.composeReportDraft, id),
+  knowledgeStatus: () => ipcRenderer.invoke(INVOKE.knowledgeStatus),
+  buildKnowledgeIndex: () => ipcRenderer.invoke(INVOKE.buildKnowledgeIndex),
+  listKnowledgeAnswers: () => ipcRenderer.invoke(INVOKE.listKnowledgeAnswers),
+  readKnowledgeAnswer: (id) => ipcRenderer.invoke(INVOKE.readKnowledgeAnswer, id),
   listSessions: () => ipcRenderer.invoke(INVOKE.sessionList),
   // 首页「继续推进」的交接摘要：paths 是 SessionSummary.path 数组（首页可见的几张卡）。
   sessionDigest: (paths) => ipcRenderer.invoke(INVOKE.sessionDigest, paths),
