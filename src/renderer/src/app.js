@@ -13529,6 +13529,7 @@ function Sidebar({
   reviewPending,
   onOpenSearch,
   onOpenReport,
+  onOpenKnowledge,
   onOpenSkills,
   onOpenAutomations,
   onOpenLibrary,
@@ -14998,6 +14999,11 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
       /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: navClassName("report"), "aria-current": navAriaCurrent("report"), onClick: onOpenReport, children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(IconReport, { size: 16 }),
         "成稿"
+      ] }),
+      /* 资料问答：同样是独立页面，入口在侧栏与命令面板。 */
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: navClassName("knowledge"), "aria-current": navAriaCurrent("knowledge"), onClick: onOpenKnowledge, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconChatSearch, { size: 16 }),
+        "资料问答"
       ] }),
       // 「文件历史」排在「资料库」之后（资料库是 NAV_ITEMS$1 里最后一项已就绪项）。
       // 它与「诊断」「统计」同款：独立页面、独立 .nav-item，不进 NAV_ITEMS$1 数组。
@@ -32765,6 +32771,16 @@ import {
 	toggleSource,
 	versionChoices,
 } from "./report-composer-core.js";
+import {
+	answerArrived,
+	buildQuestionPrompt,
+	citationLabel,
+	citationRange,
+	indexSummary,
+	previewText,
+	questionReadiness,
+	skippedText,
+} from "./knowledge-core.js";
 import {
 	buildHighlightSegments,
 	describeSearchSummary,
@@ -76786,6 +76802,252 @@ function SearchView({ onClose, onOpenHit, onArchiveSession, workspaceCwd }) {
  * 再轮询 `report_draft` 落下的草稿。这样复用现有的模型、权限、审计与会话恢复，
  * 不新造第二套模型生命周期。生成 docx 由确定性的合成 IPC 完成（#618）。
  */
+/**
+ * 资料问答工作台（#642）：索引状态 → 提问 → 回答与可点引用。
+ *
+ * 提问走当前会话（knowledge_search → knowledge_answer），工作台轮询回答记录；
+ * 索引全文不跨 IPC，右侧只展示引用里的片段快照。
+ */
+function KnowledgeView({ onClose, onToast }) {
+  const [status, setStatus] = reactExports.useState();
+  const [loading, setLoading] = reactExports.useState(true);
+  const [loadError, setLoadError] = reactExports.useState("");
+  const [building, setBuilding] = reactExports.useState(false);
+  const [buildError, setBuildError] = reactExports.useState("");
+  const [question, setQuestion] = reactExports.useState("");
+  const [asking, setAsking] = reactExports.useState(false);
+  const [askError, setAskError] = reactExports.useState("");
+  const [answers, setAnswers] = reactExports.useState([]);
+  const [selectedAnswer, setSelectedAnswer] = reactExports.useState();
+  const [selectedCitation, setSelectedCitation] = reactExports.useState();
+  const pollTimer = reactExports.useRef(void 0);
+
+  const load = async () => {
+    setLoadError("");
+    try {
+      const [nextStatus, list] = await Promise.all([
+        window.kami.knowledgeStatus(),
+        window.kami.listKnowledgeAnswers()
+      ]);
+      setStatus(nextStatus);
+      setAnswers(list);
+      if (list.length > 0) {
+        const full = await window.kami.readKnowledgeAnswer(list[0].id);
+        setSelectedAnswer(full);
+        setSelectedCitation(full.citations?.[0] ?? void 0);
+      }
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  reactExports.useEffect(() => {
+    void load();
+    return () => {
+      if (pollTimer.current !== void 0) clearTimeout(pollTimer.current);
+    };
+  }, []);
+
+  const summary = indexSummary(status);
+  const readiness = questionReadiness({ status, question, asking });
+
+  const rebuild = async () => {
+    setBuildError("");
+    setBuilding(true);
+    try {
+      const next = await window.kami.buildKnowledgeIndex();
+      setStatus(next);
+      onToast(`索引已更新：${next.fileCount} 个文件 / ${next.chunkCount} 个片段`, "ok");
+    } catch (error) {
+      setBuildError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const stopPolling = () => {
+    if (pollTimer.current !== void 0) {
+      clearTimeout(pollTimer.current);
+      pollTimer.current = void 0;
+    }
+  };
+
+  const ask = async () => {
+    if (readiness.ready !== true) return;
+    setAskError("");
+    setAsking(true);
+    const knownIds = answers.map((entry) => entry.id);
+    try {
+      await window.kami.prompt({ text: buildQuestionPrompt(question) });
+    } catch (error) {
+      setAsking(false);
+      setAskError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const startedAt = Date.now();
+    const tick = async () => {
+      try {
+        const list = await window.kami.listKnowledgeAnswers();
+        const hit = list.find((entry) => answerArrived(entry, { knownIds }));
+        if (hit !== void 0) {
+          const full = await window.kami.readKnowledgeAnswer(hit.id);
+          setAnswers(list);
+          setSelectedAnswer(full);
+          setSelectedCitation(full.citations?.[0] ?? void 0);
+          setQuestion("");
+          setAsking(false);
+          return;
+        }
+        if (Date.now() - startedAt > 120_000) {
+          setAsking(false);
+          setAskError("等待回答超时。可以到对话里查看模型停在什么位置，或换一个更具体的问题。");
+          return;
+        }
+      } catch (error) {
+        setAsking(false);
+        setAskError(`读取回答失败：${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      pollTimer.current = setTimeout(tick, 1_000);
+    };
+    pollTimer.current = setTimeout(tick, 1_000);
+  };
+
+  const openAnswer = async (entry) => {
+    try {
+      const full = await window.kami.readKnowledgeAnswer(entry.id);
+      setSelectedAnswer(full);
+      setSelectedCitation(full.citations?.[0] ?? void 0);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), "warn");
+    }
+  };
+
+  const copySnippet = async () => {
+    if (selectedCitation === undefined) return;
+    try {
+      await navigator.clipboard.writeText(selectedCitation.snippet);
+      onToast("片段已复制", "ok");
+    } catch {
+      onToast("复制失败：系统剪贴板不可用", "warn");
+    }
+  };
+
+  if (loading) {
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-view", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("header", { className: "knowledge-head", children: /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "资料问答" }) }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, {})
+    ] });
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-view", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "knowledge-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "icon-button", onClick: onClose, "aria-label": "返回", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 16 }),
+        "返回"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "资料问答" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "用工作区里的资料回答问题；每条引用都能点开原文片段。" })
+      ] })
+    ] }),
+    loadError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: loadError, onRetry: load }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-body", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("aside", { className: "knowledge-index-panel", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "索引" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-index-title", children: summary.title }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-index-detail", children: summary.detail }),
+        summary.skippedCount > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-index-skipped", title: skippedText(status), children: `${summary.skippedCount} 个文件被跳过` }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: "primary-btn",
+          disabled: building,
+          onClick: rebuild,
+          children: building ? "正在建立索引…" : summary.ready ? "重建索引" : "建立索引"
+        }),
+        buildError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: buildError, onRetry: rebuild }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "最近回答" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "knowledge-answer-list", children: answers.length === 0
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-muted", children: "还没有回答。" })
+          : answers.map((entry) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+              type: "button",
+              className: `knowledge-answer-item${selectedAnswer?.id === entry.id ? " selected" : ""}`,
+              onClick: () => void openAnswer(entry),
+              children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "knowledge-answer-question", children: entry.question }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "knowledge-answer-meta", children: [entry.citationCount, " 条引用"] })
+              ]
+            }, entry.id)) })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("main", { className: "knowledge-main", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-ask", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+            className: "knowledge-question",
+            value: question,
+            maxLength: 2000,
+            placeholder: "问一个关于工作区资料的问题，例如「Q4 营收增长多少？」",
+            onChange: (event) => setQuestion(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                void ask();
+              }
+            },
+            "aria-label": "资料问题"
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "primary-btn",
+            disabled: readiness.ready !== true,
+            onClick: ask,
+            children: asking ? "正在查找…" : "提问"
+          })
+        ] }),
+        !readiness.ready && !asking && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-action-reason", children: readiness.reason }),
+        asking && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-asking", role: "status", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Spinner, { size: 12 }),
+          "正在检索资料并生成回答…",
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => { stopPolling(); setAsking(false); }, children: "停止等待" })
+        ] }),
+        askError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: askError, onRetry: ask }),
+        selectedAnswer === void 0
+          ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-empty", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: summary.ready ? "还没有回答。" : "先建立索引，再问第一个问题。" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: summary.ready ? "问题会交给当前会话，模型先检索再作答。" : "索引只保存在本机，不会上传。" })
+            ] })
+          : /* @__PURE__ */ jsxRuntimeExports.jsxs("article", { className: "knowledge-answer", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: selectedAnswer.question }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "knowledge-answer-text", children: selectedAnswer.answer }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-citations", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "knowledge-citations-label", children: "引用" }),
+                selectedAnswer.citations.length === 0
+                  ? /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "knowledge-muted", children: "这条回答没有引用（资料里没有相关内容）。" })
+                  : selectedAnswer.citations.map((citation) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                      type: "button",
+                      className: `knowledge-citation${selectedCitation?.chunkId === citation.chunkId ? " selected" : ""}`,
+                      onClick: () => setSelectedCitation(citation),
+                      title: citation.path,
+                      children: citationLabel(citation)
+                    }, citation.chunkId))
+              ] })
+            ] })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("aside", { className: "knowledge-source-panel", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "原文片段" }),
+        selectedCitation === void 0
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-muted", children: "点击回答下方的引用查看原文。" })
+          : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-source-name", title: selectedCitation.path, children: selectedCitation.name }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "knowledge-source-range", children: citationRange(selectedCitation) }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("pre", { className: "knowledge-source-text", children: previewText(selectedCitation.snippet) }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: copySnippet, children: "复制片段" })
+            ] })
+      ] })
+    ] })
+  ] });
+}
+
 function ReportComposerView({ cwd, onClose, onToast }) {
   const [files, setFiles] = reactExports.useState([]);
   const [filesError, setFilesError] = reactExports.useState("");
@@ -79971,6 +80233,7 @@ function paletteActionEntries(ctx) {
     { id: "action:review", title: "打开变更审阅", subtitle: "AI 改过的文件，逐条确认或还原", keywords: ["变更", "审阅", "审阅台", "已阅", "待审阅", "review", "diff"], run: ctx.openReview },
     { id: "action:session-search", title: "会话检索", subtitle: "在最近 200 个会话的正文里找，可跳回原消息", keywords: ["检索", "搜索", "查找", "会话", "历史", "search", "find"], run: ctx.openSearch },
     { id: "action:report", title: "打开成稿", subtitle: "选资料，先生成带来源的大纲，再产出 Word", keywords: ["成稿", "报告", "周报", "资料", "report", "compose", "docx"], run: ctx.openReport },
+    { id: "action:knowledge", title: "打开资料问答", subtitle: "用工作区资料回答，引用可点开", keywords: ["问答", "知识库", "资料", "检索", "knowledge", "ask", "qa"], run: ctx.openKnowledge },
     { id: "action:plan-book", title: "打开计划书", subtitle: "可编辑、可查看版本、可执行", keywords: ["计划书", "计划", "步骤", "plan", "book"], run: ctx.openPlanBook },
     { id: "action:skills", title: "打开专家 · 技能 · 连接器", keywords: ["专家", "技能", "连接器", "mcp", "skills"], run: ctx.openSkills },
     { id: "action:automations", title: "打开自动化", keywords: ["自动化", "定时", "任务", "automation"], run: ctx.openAutomations },
@@ -82612,6 +82875,11 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("report");
   }, [view]);
+  /* 资料问答：与成稿同款独立页面，返回回到进入前的页面。 */
+  const openKnowledge = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("knowledge");
+  }, [view]);
   /*
    * 命中 → 打开会话 → 定位。顺序上先登记定位请求再 await resumeTask：
    * ChatView 切换过去时就能看到请求，不必等第二次 setState 才触发定位。
@@ -82760,6 +83028,7 @@ function App() {
       openReview,
       openSearch,
       openReport,
+      openKnowledge,
       openSkills: () => openSkillsAt("skills"),
       openAutomations,
       openCompare,
@@ -82871,7 +83140,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -83053,6 +83322,7 @@ function App() {
         reviewPending,
         onOpenSearch: openSearch,
         onOpenReport: openReport,
+        onOpenKnowledge: openKnowledge,
         onOpenSkills: () => setView("skills"),
         onOpenAutomations: openAutomations,
         onOpenLibrary: openLibrary,
@@ -83205,6 +83475,13 @@ function App() {
     ),
     view === "diagnostics" && /* @__PURE__ */ jsxRuntimeExports.jsx(DiagnosticsView, { onClose: () => setView(returnView) }),
     view === "stats" && /* @__PURE__ */ jsxRuntimeExports.jsx(StatsView, { onClose: () => setView(returnView) }),
+    view === "knowledge" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      KnowledgeView,
+      {
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
     view === "report" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       ReportComposerView,
       {

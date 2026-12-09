@@ -157,6 +157,11 @@ const INVOKE = {
   updateReportDraft: "reports:update",
   /** 按草稿生成 .docx。入参 id；由 #618 提供实现。 */
   composeReportDraft: "reports:compose",
+  /** 本地资料问答（#642）：索引状态 / 建立 / 回答列表 / 读一条回答。 */
+  knowledgeStatus: "knowledge:status",
+  buildKnowledgeIndex: "knowledge:build",
+  listKnowledgeAnswers: "knowledge:answers",
+  readKnowledgeAnswer: "knowledge:read-answer",
   /**
    * 历史会话列表（全部工作目录，含临时任务）。
    * title / isTempTask 等展示字段由 daemon 组装好，UI 不再推导。

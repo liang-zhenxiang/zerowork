@@ -291,6 +291,8 @@ import { createKnowledgeAnswerTool } from "./knowledge-answer-tool.js";
 import { collectReportSources } from "./report-sources.js";
 import { listReportDrafts, readReportDraft, updateReportDraft } from "./report-drafts.js";
 import { composeReportDraft } from "./report-compose.js";
+import { buildKnowledgeIndex, knowledgeStatus } from "./knowledge-index.js";
+import { listKnowledgeAnswers, readKnowledgeAnswer } from "./knowledge-answers.js";
 import { applyOfficeBatch } from "./office-batch.js";
 import {
 	applyDocxProposal,
@@ -6454,6 +6456,26 @@ const handlers = {
     return draft;
   },
   [INVOKE.updateReportDraft]: async ([id, patch]) => updateReportDraft(id, patch),
+  /* ── 本地资料问答（#642） ─────────────────────────────────────── */
+  [INVOKE.knowledgeStatus]: async () => knowledgeStatus(currentBucket.cwd),
+  [INVOKE.buildKnowledgeIndex]: async () => {
+    const index = await buildKnowledgeIndex({ workspace: currentBucket.cwd });
+    return {
+      builtAt: index.builtAt,
+      fileCount: index.files.length,
+      chunkCount: index.chunks.length,
+      skipped: index.skipped,
+      needsRebuild: false
+    };
+  },
+  [INVOKE.listKnowledgeAnswers]: async () => listKnowledgeAnswers().entries,
+  [INVOKE.readKnowledgeAnswer]: async ([id]) => {
+    const answer = readKnowledgeAnswer(id);
+    if (answer === undefined) {
+      throw new Error(`找不到资料问答回答（或记录已损坏）：${String(id)}`);
+    }
+    return answer;
+  },
   [INVOKE.composeReportDraft]: async ([id]) =>
     composeReportDraft(id, {
       cwd: currentBucket.cwd,
