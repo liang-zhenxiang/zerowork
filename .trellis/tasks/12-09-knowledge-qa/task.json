@@ -1,0 +1,28 @@
+{
+  "id": "knowledge-qa",
+  "name": "knowledge-qa",
+  "title": "本地资料问答：工作区知识库",
+  "description": "工作区索引、检索、引用问答与工作台（#640–#643）",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-09",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-10-knowledge-index"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
