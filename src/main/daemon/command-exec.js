@@ -97,6 +97,8 @@ import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
 import { createReportDraftTool } from "./report-draft-tool.js";
 import { createReportReviseTool } from "./report-revise-tool.js";
+import { createKnowledgeSearchTool } from "./knowledge-search-tool.js";
+import { createKnowledgeAnswerTool } from "./knowledge-answer-tool.js";
 import {
 	CONFIG_EXECUTABLE_SUBDIRS,
 	canonicalizePath,
@@ -141,7 +143,7 @@ function declareReadOnlyTools(toolNames) {
  * 因此在权限门里与修订建议同档：不需要逐次审批。ONLY 明确登记，避免落入
  * "未知工具 → ask" 分支导致模型调用悬停在审批上。
  */
-declareReadOnlyTools(["report_draft", "report_revise"]);
+declareReadOnlyTools(["report_draft", "report_revise", "knowledge_search", "knowledge_answer"]);
 
 /*
  * 「会写文件 / 改文件」的工具集合，按 `path` 判定档位。
@@ -2410,6 +2412,13 @@ function buildSubagentExtensions(deps, agent, cwd, getHost2, hooksRoot) {
     }),
     createReportReviseTool({
       cwd,
+      getSessionId: () => getHost2()?.state.sessionId ?? ""
+    }),
+    createKnowledgeSearchTool({
+      cwd,
+      getSessionId: () => getHost2()?.state.sessionId ?? ""
+    }),
+    createKnowledgeAnswerTool({
       getSessionId: () => getHost2()?.state.sessionId ?? ""
     })
     // 不注册 visualizer（read_me / show_widget）：子代理的输出只以文本回传

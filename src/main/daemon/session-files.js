@@ -286,6 +286,8 @@ import { createPptxReplaceTool } from "./pptx-replace.js";
 import { createBatchEditTool } from "./batch-edit.js";
 import { createReportDraftTool } from "./report-draft-tool.js";
 import { createReportReviseTool } from "./report-revise-tool.js";
+import { createKnowledgeSearchTool } from "./knowledge-search-tool.js";
+import { createKnowledgeAnswerTool } from "./knowledge-answer-tool.js";
 import { collectReportSources } from "./report-sources.js";
 import { listReportDrafts, readReportDraft, updateReportDraft } from "./report-drafts.js";
 import { composeReportDraft } from "./report-compose.js";
@@ -3839,6 +3841,14 @@ async function createHost(bucket, sessionManager) {
       /* 成稿打磨（#629）：来源固定、证据强制，每次保存新版本。 */
       createReportReviseTool({
         cwd,
+        getSessionId: () => adoptedSessionId(bucket)
+      }),
+      /* 资料问答（#641）：检索工作区索引 + 保存带引用的回答。 */
+      createKnowledgeSearchTool({
+        cwd,
+        getSessionId: () => adoptedSessionId(bucket)
+      }),
+      createKnowledgeAnswerTool({
         getSessionId: () => adoptedSessionId(bucket)
       }),
       // 内联可视化（read_me + show_widget）：无副作用、无用户交互，
