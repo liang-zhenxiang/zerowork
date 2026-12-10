@@ -21,7 +21,8 @@
   "children": [
     "12-10-knowledge-index",
     "12-10-knowledge-tools",
-    "12-10-knowledge-ui"
+    "12-10-knowledge-ui",
+    "12-10-knowledge-e2e"
   ],
   "parent": null,
   "relatedFiles": [],
