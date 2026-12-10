@@ -14503,6 +14503,16 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
             className: `space-group-header${group.cwd === currentCwd ? " space-group-current" : ""}`,
             draggable: true,
+            /* #653 第四十六轮 F4：双击组头 = 切换当前工作区（单击仍是折叠）。 */
+            onDoubleClick: () => {
+              if (group.cwd === currentCwd) return;
+              void window.kami.setWorkspace(group.cwd).then(() => {
+                window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "success", text: `工作区已切换：${group.name}` }] }));
+              }).catch((e) => {
+                window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "error", text: e instanceof Error ? e.message : String(e) }] }));
+              });
+            },
+            title: "双击切换到该工作区",
             onDragStart: () => {
               spaceDragRef.current = group.cwd;
             },
