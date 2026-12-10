@@ -59,7 +59,7 @@ function startKnowledgeServer() {
 			if (toolMessages.length === 1) {
 				const content = toolMessages[0].content;
 				const text = Array.isArray(content) ? content.map((part) => part?.text ?? "").join("") : String(content ?? "");
-				let chunkId = "k1";
+				let chunkId;
 				try {
 					const payload = JSON.parse(text.replace(/^[^{]*/u, ""));
 					chunkId = payload.chunks?.[0]?.id ?? "k1";
