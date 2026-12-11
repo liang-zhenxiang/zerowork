@@ -22810,3 +22810,7 @@ html[data-sidebar-density='compact'] .space-group-header {
 	cursor: pointer;
 	box-shadow: var(--shadow-md);
 }
+
+/* ── §73 第四十七轮十连（#656 空间管理操作补全） ─────────────────── */
+/* F1/F2 hover 快捷入口沿用 task-op-btn 与 space-hover-ops（无新类）。 */
+/* 移除确认块沿用 task-confirm-* 既有样式。 */
