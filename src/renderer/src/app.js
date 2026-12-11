@@ -14632,6 +14632,32 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
                 {
                   type: "button",
                   className: "task-op-btn",
+                  "aria-label": "重命名空间",
+                  title: "重命名空间",
+                  onClick: () => {
+                    setRenamingCwd(group.cwd);
+                  },
+                  children: " 改名"
+                }
+              ),
+              jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  className: "task-op-btn",
+                  "aria-label": "从列表移除空间",
+                  title: "从列表移除（不删磁盘目录）",
+                  onClick: () => {
+                    setRemovingCwd(group.cwd);
+                  },
+                  children: " 移除"
+                }
+              ),
+              jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  className: "task-op-btn",
                   "aria-label": "查看磁盘占用",
                   title: "统计工作区目录占用（异步）",
                   onClick: () => {
