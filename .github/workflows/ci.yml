@@ -48,6 +48,9 @@ jobs:
         with:
           # 不让 GITHUB_TOKEN 残留在 runner 上，后续任何脚本都拿不到它
           persist-credentials: false
+          # CHANGELOG 段落守卫需要 origin/main 与 merge-base 才能算 diff；
+          # 默认 fetch-depth: 1 只有当前提交，检查会退化成 SKIP。
+          fetch-depth: 0
 
       - name: 安装 Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -123,6 +126,13 @@ jobs:
       # 所以已知的好写法不在射程内。见 tools/check-wait-predicates.mjs
       - name: 校验等待谓词不是假等待
         run: npm run check:wait-predicates
+
+      # CHANGELOG 的新条目必须落在 [Unreleased]。发布后 [Unreleased] 是空壳，
+      # 按「第一个 ### 新增」定位会写进上一个已发布版本（#654 / #657 各一次，
+      # 后者让 beta 发布说明漏了条目）。检查对比 origin/main 的 diff，
+      # 依赖上面 checkout 的 fetch-depth: 0。
+      - name: 校验 CHANGELOG 未改写已发布段落
+        run: npm run check:changelog-sections
 
   # ---------------------------------------------------------------------------
   # 单元测试：保留 Windows leg。

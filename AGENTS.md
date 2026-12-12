@@ -138,6 +138,11 @@ npm run check:unicode -- --all # 需要时连 resources/** 一起扫
   而 **GitHub 只在 PR 正文里识别关闭关键字**。本项目连续两个 PR 因此没有自动关闭 Issue
 - **CHANGELOG**：每个用户可感知的改动都记入 `[Unreleased]`，分类固定为
   新增/变更/弃用/移除/修复/安全，**不自创分类**；修复类写清「此前错在哪、有什么后果」
+- **CHANGELOG 的插入锚点必须落在 `[Unreleased]`**：发布后 `[Unreleased]` 是空壳，
+  按「第一个 `### 新增`」定位会写进上一个已发布版本（#654 / #657 各踩一次）。
+  现在由 `scripts/check-changelog-sections.mjs` 在 `lint:all` 与 CI 中拦下
+  「向带日期段落新增内容」的 diff；发布提交（标题行也是新增）不误伤。
+  本地单独跑：`node scripts/check-changelog-sections.mjs`
 
 ### 四、CI 与合并
 
