@@ -698,6 +698,7 @@ const INVOKE = {
   backupSessions: "session:backup",
   restoreSessions: "session:restore",
   listBackups: "session:backups-list",
+  deleteBackup: "session:backups-delete",
   importSession: "session:import",
   importSessionContent: "session:import-content",
   exportAllMarkdown: "session:export-all",
@@ -813,6 +814,8 @@ const bridge = {
   backupSessions: () => ipcRenderer.invoke(INVOKE.backupSessions),
   restoreSessions: (p) => ipcRenderer.invoke(INVOKE.restoreSessions, p),
   listBackups: () => ipcRenderer.invoke(INVOKE.listBackups),
+  /** #662 第四十八轮 F3：删除指定备份。 */
+  deleteBackup: (name) => ipcRenderer.invoke(INVOKE.deleteBackup, name),
   importSession: (p) => ipcRenderer.invoke(INVOKE.importSession, p),
   importSessionContent: (content, name) => ipcRenderer.invoke(INVOKE.importSessionContent, content, name),
   exportAllMarkdown: () => ipcRenderer.invoke(INVOKE.exportAllMarkdown),
