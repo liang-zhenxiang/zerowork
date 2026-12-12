@@ -94,6 +94,42 @@ function runCheck(name, command, args, options = {}) {
 	return false;
 }
 
+/**
+ * 执行一项**可能主动跳过**的检查（脚本以 stdout 的 `SKIP:` 前缀表示未验证）。
+ * 这类脚本在缺少 base 等条件下退出 0，但结论不是通过 —— 如实记成跳过。
+ */
+function runCheckWithSkip(name, command, args) {
+	process.stdout.write(`\n${bold(`▶ ${name}`)}\n`);
+	process.stdout.write(`  ${blue(`$ ${[command, ...args].join(' ')}`)}\n`);
+
+	const result = spawnSync(command, args, { cwd: ROOT, encoding: 'utf8' });
+	if (result.error) {
+		process.stdout.write(`  ${red('✗ 无法执行')}：${result.error.message}\n`);
+		state.failed += 1;
+		failedNames.push(name);
+		return;
+	}
+
+	const stdout = result.stdout ?? '';
+	if (stdout) process.stdout.write(stdout);
+	if (result.stderr) process.stderr.write(result.stderr);
+
+	if (result.status === 0 && /(^|\n)SKIP:/.test(stdout)) {
+		process.stdout.write(`  ${yellow('⚠ 已跳过：脚本未找到可用的比较基线，本次未验证')}\n`);
+		state.skipped += 1;
+		return;
+	}
+	if (result.status === 0) {
+		process.stdout.write(`  ${green('✓ 通过')}\n`);
+		state.passed += 1;
+		return;
+	}
+
+	process.stdout.write(`  ${red(`✗ 失败（退出码 ${result.status}）`)}\n`);
+	state.failed += 1;
+	failedNames.push(name);
+}
+
 /** 跳过一项检查并说明原因，而不是让整个脚本崩掉。 */
 function skipCheck(name, reason, hint = '') {
 	process.stdout.write(`\n${bold(`▶ ${name}`)}\n`);
@@ -124,6 +160,9 @@ function main() {
 	runCheck('中文内容无替换字符', process.execPath, ['scripts/check-unicode.mjs']);
 	runCheck('无未解决的合并冲突标记', process.execPath, ['scripts/check-conflict-markers.mjs']);
 	runCheck('等待谓词（假等待）', process.execPath, ['tools/check-wait-predicates.mjs']);
+	runCheckWithSkip('CHANGELOG 已发布段落守卫', process.execPath, [
+		'scripts/check-changelog-sections.mjs',
+	]);
 
 	// 渲染层产物契约：需要先构建。没构建就明确跳过，不假装通过。
 	if (existsSync(path.join(ROOT, 'out/renderer/assets'))) {

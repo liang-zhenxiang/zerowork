@@ -48,6 +48,9 @@ jobs:
         with:
           # 不让 GITHUB_TOKEN 残留在 runner 上，后续任何脚本都拿不到它
           persist-credentials: false
+          # CHANGELOG 段落守卫需要 origin/main 与 merge-base 才能算 diff；
+          # 默认 fetch-depth: 1 只有当前提交，检查会退化成 SKIP。
+          fetch-depth: 0
 
       - name: 安装 Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
