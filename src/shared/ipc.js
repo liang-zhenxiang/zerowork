@@ -944,6 +944,8 @@ const INVOKE = {
   backupSessions: "session:backup",
   restoreSessions: "session:restore",
   listBackups: "session:backups-list",
+  /** #662 第四十八轮 F3：删除指定备份（路径须在 backups/ 目录内）。 */
+  deleteBackup: "session:backups-delete",
   /**
    * #390 第二十三轮 F3：导入外部会话 jsonl（校验 header.type==="session"）。
    *   importSession(sourcePath) → { path, title }

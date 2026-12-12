@@ -71227,6 +71227,8 @@ function DataOpsCard() {
     }
   });
   const [editingSnippet, setEditingSnippet] = reactExports.useState(void 0);
+  /* #662 第四十八轮 F3：删除确认（按备份名）。 */
+  const [deleteConfirm, setDeleteConfirm] = reactExports.useState(void 0);
   const persistSnippets = (next) => {
     setSnippets(next);
     try {
@@ -71256,6 +71258,8 @@ function DataOpsCard() {
   };
   const doBackup = () => run("backup", () => window.kami.backupSessions(), (r) => `已备份 ${r.count} 个会话到 ${r.archivePath.split("/").pop()}`);
   const doExportAll = () => run("exportAll", () => window.kami.exportAllMarkdown(), (r) => `已导出 ${r.ok} 个会话（失败 ${r.failed}）到 exports/`);
+  /* #662 第四十八轮 F5：导入预检——先统计行数（将导入的会话数），
+     确认后才真正调用导入。 */
   const doImport = () => {
     const input = document.createElement("input");
     input.type = "file";
@@ -71264,8 +71268,18 @@ function DataOpsCard() {
       const file = input.files?.[0];
       if (file === void 0) return;
       file.text().then((text2) => {
+        const lineCount = text2.split("\n").filter((l) => l.trim() !== "").length;
+        if (lineCount === 0) {
+          setResult("导入取消：文件是空的");
+          return void 0;
+        }
+        if (!window.confirm(`将导入「${file.name}」中的 ${lineCount} 条记录（${lineCount} 个会话文件）。继续？`)) {
+          setResult("导入已取消");
+          return void 0;
+        }
         return window.kami.importSessionContent(text2, file.name);
       }).then((r) => {
+        if (r === void 0) return;
         setResult(`已导入「${r.title}」`);
         load();
       }).catch((e) => {
@@ -71346,6 +71360,40 @@ function DataOpsCard() {
       },
       children: "导出片段库"
     }),
+    /* #662 第四十八轮 F1/F2/F3：备份列表（行内恢复 / 删除带确认）。 */
+    backups !== void 0 && jsxRuntimeExports.jsxs("div", { className: "data-ops-row backup-list-wrap", children: [
+      jsxRuntimeExports.jsxs("div", { className: "snippet-manage-list", children: [
+        jsxRuntimeExports.jsx("div", { className: "help-group-title", children: backups.length === 0 ? "备份（暂无——点「备份全部会话」生成第一份）" : `备份（${backups.length}）` }),
+        backups.map((b) => jsxRuntimeExports.jsxs("div", { className: "snippet-manage-row", children: [
+          jsxRuntimeExports.jsxs("span", { className: "snippet-manage-text", title: b.path, children: [
+            b.name,
+            " · ",
+            formatSize(b.size),
+            " · ",
+            formatMessageTime(b.mtime, new Date())
+          ] }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy !== "", onClick: () => {
+            setConfirmingRestore(b.path);
+          }, children: "恢复" }),
+          deleteConfirm === b.name ? jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => {
+              setBusy("delete");
+              void window.kami.deleteBackup(b.name).then(() => {
+                setBusy("");
+                setDeleteConfirm(void 0);
+                void load();
+              }).catch((e) => {
+                setBusy("");
+                setDeleteConfirm(void 0);
+                window.dispatchEvent(new CustomEvent("zw:toast", { detail: [{ type: "error", text: e instanceof Error ? e.message : String(e) }] }));
+              });
+            }, children: "确认删除" }),
+            jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setDeleteConfirm(void 0), children: "取消" })
+          ] }) : jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy !== "", onClick: () => setDeleteConfirm(b.name), children: "删除" })
+        ] }, b.name)),
+        deleteConfirm !== void 0 && jsxRuntimeExports.jsx("p", { className: "stat-hint", children: "删除只移除备份归档文件，会话本体不受影响。" })
+      ] })
+    ] }),
     /* #623 第四十三轮 F2/F3：片段管理列表（删除/编辑）。 */
     snippets.length > 0 && jsxRuntimeExports.jsxs("div", { className: "data-ops-row", children: [
       jsxRuntimeExports.jsxs("div", { className: "snippet-manage-list", children: [

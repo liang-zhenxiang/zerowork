@@ -163,6 +163,8 @@ const MAIN_HANDLED = [
   INVOKE.pickInputFiles,
   INVOKE.importProfile,
   INVOKE.workspaceReveal,
+  /* #662 第四十八轮 F3：备份删除（daemon 校验路径边界，转发）。 */
+  INVOKE.deleteBackup,
   /* #520 第三十三轮 B F7：工作区磁盘占用（daemon 统计，转发）。 */
   INVOKE.workspaceDiskUsage,
   /* #623 第四十三轮：交付物删除 / 重命名（daemon 校验路径边界，转发）。 */
@@ -914,6 +916,10 @@ function registerIpc() {
   /* #520 第三十三轮 B F7：工作区磁盘占用（daemon 统计，转发）。 */
   ipcMain.handle(INVOKE.workspaceDiskUsage, async (_event, cwd) => {
     return callDaemon(INVOKE.workspaceDiskUsage, [cwd]);
+  });
+  /* #662 第四十八轮 F3：备份删除（daemon 校验路径边界，转发）。 */
+  ipcMain.handle(INVOKE.deleteBackup, async (_event, name) => {
+    return callDaemon(INVOKE.deleteBackup, [name]);
   });
   /* #623 第四十三轮：交付物删除 / 重命名（daemon 校验路径边界，转发）。 */
   ipcMain.handle(INVOKE.artifactDelete, async (_event, path2) => {

@@ -5524,6 +5524,21 @@ const handlers = {
       return { name: n, path: full, size: st.size, mtime: st.mtimeMs };
     }).sort((a, b) => b.mtime - a.mtime);
   },
+  /* #662 第四十八轮 F3：删除指定备份。安全边界：文件必须在 backups/
+     目录内（与 restoreSessions 同一判据），防路径穿越。 */
+  [INVOKE.deleteBackup]: async ([name]) => {
+    if (typeof name !== "string" || name === "" || name.includes("/") || name.includes("\\")) {
+      throw new Error("备份文件名不合法");
+    }
+    const backupsDir = join(getConfigDir(), "backups");
+    const target = join(backupsDir, name);
+    if (!resolve(target).startsWith(resolve(backupsDir) + sep)) {
+      throw new Error("只允许删除 backups/ 目录内的备份");
+    }
+    if (!existsSync(target)) throw new Error("备份不存在或已被删除");
+    unlinkSync(target);
+    return { ok: true };
+  },
   [INVOKE.restoreSessions]: async ([archivePath]) => {
     if (typeof archivePath !== "string" || archivePath === "") throw new Error("恢复需要归档路径");
     const resolved = resolve(archivePath);

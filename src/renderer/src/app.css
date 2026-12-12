@@ -22814,3 +22814,9 @@ html[data-sidebar-density='compact'] .space-group-header {
 /* ── §73 第四十七轮十连（#656 空间管理操作补全） ─────────────────── */
 /* F1/F2 hover 快捷入口沿用 task-op-btn 与 space-hover-ops（无新类）。 */
 /* 移除确认块沿用 task-confirm-* 既有样式。 */
+
+/* ── §74 第四十八轮十连（#662 数据管理页操作深化） ───────────────── */
+/* 备份列表复用 snippet-manage-* 既有样式（43 轮），无新类。 */
+.backup-list-wrap {
+	align-items: flex-start;
+}
