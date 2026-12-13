@@ -23419,3 +23419,6 @@ html[data-sidebar-density='compact'] .space-group-header {
 		margin: var(--space-2) 0 var(--space-3);
 	}
 }
+
+/* ── §75 第四十九轮十连（#675 会话行操作与列表可用性） ───────────── */
+/* F10 滚动位置记忆无新样式（复用 task-list 既有容器）。 */
