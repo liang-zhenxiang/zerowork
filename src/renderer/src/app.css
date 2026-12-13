@@ -23279,6 +23279,109 @@ html[data-sidebar-density='compact'] .space-group-header {
 	color: var(--text);
 }
 
+/* ── AI 变更说明（#668 可核验的解释） ───────────────────────────────── */
+/*
+ * 折叠区默认收起：差异才是这一屏的主体，解释是读完之后再展开的注解。
+ * 展开后位于纸面底部，用上边框与差异内容分开。
+ */
+.dc-explain {
+	flex: none;
+	border-top: 1px solid var(--border);
+}
+.dc-explain-toggle {
+	display: block;
+	width: 100%;
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border: none;
+	background: transparent;
+	color: var(--text-secondary);
+	font: inherit;
+	font-size: var(--text-meta);
+	text-align: left;
+	cursor: pointer;
+}
+.dc-explain-toggle:hover {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+.dc-explain-body {
+	padding: var(--space-2) var(--space-3) var(--space-3);
+	border-top: 1px dashed var(--border);
+}
+.dc-explain-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	margin-bottom: var(--space-2);
+}
+.dc-explain-note {
+	margin: var(--space-1) 0;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.dc-explain-list {
+	margin: 0;
+	padding-left: var(--space-4);
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+.dc-explain-item {
+	color: var(--text);
+	font-size: var(--text-list);
+}
+.dc-explain-summary {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.dc-explain-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	margin-top: var(--space-1);
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+}
+.dc-explain-citations {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	margin-top: var(--space-1);
+}
+.dc-explain-citation {
+	max-width: 100%;
+	padding: 1px var(--space-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-1);
+	color: var(--text-secondary);
+	font: inherit;
+	font-family: var(--font-mono);
+	font-size: var(--text-meta);
+	text-align: left;
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.dc-explain-citation:hover {
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+	color: var(--text);
+}
+/*
+ * 引用高亮：<mark> 的默认黄底在深色主题下刺眼，改成品牌色浅底 + 描边。
+ * 只加背景与描边，不覆盖 .dc-seg-del / .dc-seg-ins 的删除线 / 下划线。
+ */
+.dc-quote-mark {
+	background: color-mix(in srgb, var(--accent) 26%, transparent);
+	color: var(--text);
+	outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+	border-radius: 2px;
+}
+
 /* 窄窗（<900px）：每行上下堆叠，左右各带一个侧标；两个窗格也上下排。 */
 @media (max-width: 900px) {
 	.dc-row {

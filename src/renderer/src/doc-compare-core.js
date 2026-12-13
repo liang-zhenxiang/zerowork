@@ -206,14 +206,161 @@ function compareFailureText(reason, message) {
 	return `${base}${detail}`;
 }
 
+/* ══ AI 变更说明（#668） ═══════════════════════════════════════════════ */
+
+const HUNK_ID_RE = /^h(\d+)$/u;
+
+/**
+ * `hunkId` → 差异块序号（`h0` → 0）。非法值返回 `-1`。
+ *
+ * 序号不是行下标：对照台的完整 `rows` 里还有 equal 行，而 hunkId 是按
+ * **非 equal 行**顺序分配的。视图用 `changeRows(rows)[序号]` 换成行下标。
+ */
+function hunkIndex(hunkId) {
+	if (typeof hunkId !== "string") return -1;
+	const match = HUNK_ID_RE.exec(hunkId);
+	if (match === null) return -1;
+	const value = Number.parseInt(match[1], 10);
+	return Number.isInteger(value) && value >= 0 ? value : -1;
+}
+
+/** 「让 AI 解释」的提示词：先读差异，再保存带逐字引用的说明。 */
+function buildExplainPrompt(compareId) {
+	return [
+		"请为下面这次文档对照写一段「变更说明」。",
+		`对照 id：${String(compareId ?? "").trim()}`,
+		"步骤：先调用 doc_compare_read 读取差异块；再调用 doc_compare_explain 保存说明与引用。",
+		"要求：只解释有实质意义的改动；每条结论至少一条引用；引用必须是该差异块该侧原文的连续片段，不得改写、拼接或翻译；没有把握就少写。",
+	].join("\n");
+}
+
+const ZERO_WIDTH_RE_GLOBAL = /[\u200B-\u200D\uFEFF]/gu;
+
+/** 与 `daemon/report-evidence.js` 的 normalizeQuote 同一口径（渲染层不能 import 主进程模块）。 */
+function normalizeForMatch(text) {
+	if (typeof text !== "string") return "";
+	return text
+		.normalize("NFKC")
+		.replace(/\r\n?/gu, "\n")
+		.replace(ZERO_WIDTH_RE_GLOBAL, "")
+		.replace(/\s+/gu, " ")
+		.trim();
+}
+
+/**
+ * 规范化文本并记录「每个规范化字符来自原文的哪一段」。
+ *
+ * 引文核验用的是规范化后的比较（空白折叠 / 全角折半角），而高亮要落在**原文**
+ * 上。只做 `raw.indexOf(quote)` 在引文与原文空白不同时就找不到；这里逐码位
+ * 规范化并把每个输出字符映射回原始区间，找到引文后就能精确切出原文。
+ */
+function buildNormalizedMap(raw) {
+	const starts = [];
+	const ends = [];
+	let normalized = "";
+	const push = (text, start, end) => {
+		const value = text.normalize("NFKC").replace(ZERO_WIDTH_RE_GLOBAL, "");
+		for (const char of value) {
+			normalized += char;
+			starts.push(start);
+			ends.push(end);
+		}
+	};
+	let index = 0;
+	while (index < raw.length) {
+		const codePoint = raw.codePointAt(index);
+		const char = String.fromCodePoint(codePoint);
+		const next = index + char.length;
+		if (char === "\r") {
+			const end = raw[index + 1] === "\n" ? index + 2 : next;
+			push("\n", index, end);
+			index = end;
+			continue;
+		}
+		if (/\s/u.test(char)) {
+			let end = next;
+			while (end < raw.length) {
+				const following = String.fromCodePoint(raw.codePointAt(end));
+				if (!/\s/u.test(following)) break;
+				end += following.length;
+			}
+			push(" ", index, end);
+			index = end;
+			continue;
+		}
+		push(char, index, next);
+		index = next;
+	}
+	let start = 0;
+	let stop = normalized.length;
+	while (start < stop && normalized[start] === " ") start += 1;
+	while (stop > start && normalized[stop - 1] === " ") stop -= 1;
+	return {
+		text: normalized.slice(start, stop),
+		starts: starts.slice(start, stop),
+		ends: ends.slice(start, stop),
+	};
+}
+
+/**
+ * 在某一侧的 segments 里高亮引文。
+ *
+ * 返回**新的** segments（`{ text, kind, highlighted }`），不修改入参：
+ * 视图据此用 `<mark>` 包住命中的片段，**禁止 innerHTML**。找不到（引文与
+ * 规范化后的原文不符）时原样返回、全部 `highlighted:false` —— 高亮失败
+ * 不是错误，只是没有落点。
+ */
+function highlightSegments(segments, quote) {
+	const list = Array.isArray(segments) ? segments : [];
+	const plain = list.map((segment) => ({
+		text: segment !== null && typeof segment === "object" && typeof segment.text === "string" ? segment.text : "",
+		kind: segment !== null && typeof segment === "object" && typeof segment.kind === "string" ? segment.kind : "same",
+		highlighted: false,
+	}));
+	const needle = normalizeForMatch(quote);
+	if (needle === "") return plain;
+	const raw = plain.map((segment) => segment.text).join("");
+	const map = buildNormalizedMap(raw);
+	const at = map.text.indexOf(needle);
+	if (at === -1) return plain;
+	const rawStart = map.starts[at];
+	const rawEnd = map.ends[at + needle.length - 1];
+	if (!Number.isInteger(rawStart) || !Number.isInteger(rawEnd) || rawEnd <= rawStart) return plain;
+
+	const result = [];
+	let offset = 0;
+	for (const segment of plain) {
+		const segmentStart = offset;
+		const segmentEnd = offset + segment.text.length;
+		offset = segmentEnd;
+		if (segmentEnd <= rawStart || segmentStart >= rawEnd) {
+			result.push({ ...segment });
+			continue;
+		}
+		const localStart = Math.max(rawStart - segmentStart, 0);
+		const localEnd = Math.min(rawEnd - segmentStart, segment.text.length);
+		if (localStart > 0) {
+			result.push({ text: segment.text.slice(0, localStart), kind: segment.kind, highlighted: false });
+		}
+		result.push({ text: segment.text.slice(localStart, localEnd), kind: segment.kind, highlighted: true });
+		if (localEnd < segment.text.length) {
+			result.push({ text: segment.text.slice(localEnd), kind: segment.kind, highlighted: false });
+		}
+	}
+	return result;
+}
+
 export {
 	FAILURE_TEXTS,
 	MIN_HIDDEN,
 	SOURCE_FALLBACK_LABEL,
+	buildExplainPrompt,
 	changeRows,
 	collapseEqualRuns,
 	compareFailureText,
 	filterFiles,
+	highlightSegments,
+	hunkIndex,
 	nextChangeIndex,
 	sourceKey,
 	sourceLabel,

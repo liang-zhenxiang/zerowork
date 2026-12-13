@@ -32821,10 +32821,13 @@ import {
 // 折叠 / 失败文案都在 doc-compare-core.js，单测直测 —— 视图只摆位置，
 // e2e 只验「IPC 通了、双栏画出来了、导航真的在跳」。
 import {
+	buildExplainPrompt,
 	changeRows,
 	collapseEqualRuns,
 	compareFailureText,
 	filterFiles,
+	highlightSegments,
+	hunkIndex,
 	nextChangeIndex,
 	sourceLabel as docCompareSourceLabel,
 	statsText,
@@ -77916,7 +77919,30 @@ function DocCompareView({ seed, onClose }) {
   const [syncScroll, setSyncScroll] = reactExports.useState(true);
   const [activeRow, setActiveRow] = reactExports.useState(-1);
   const [expandedRuns, setExpandedRuns] = reactExports.useState([]);
+  /*
+   * AI 变更说明（#668）：compareId 来自对照响应；explainOpen 默认折叠
+   *（面板挤占差异区，先让用户看差异）。explaining 期间每 2 秒轮询一次，
+   * 120 秒无新增就如实说超时 —— 不假装「还在生成」。
+   */
+  const [compareId, setCompareId] = reactExports.useState(void 0);
+  const [compareSave, setCompareSave] = reactExports.useState(void 0);
+  const [explanations, setExplanations] = reactExports.useState([]);
+  const [explainOpen, setExplainOpen] = reactExports.useState(false);
+  const [explaining, setExplaining] = reactExports.useState(false);
+  const [explainError, setExplainError] = reactExports.useState("");
+  const [explainTimedOut, setExplainTimedOut] = reactExports.useState(false);
+  const [highlight, setHighlight] = reactExports.useState(void 0);
+  const explainTimer = reactExports.useRef(void 0);
   const seededRef = reactExports.useRef(false);
+
+  const stopExplainPolling = reactExports.useCallback(() => {
+    if (explainTimer.current !== void 0) {
+      clearTimeout(explainTimer.current);
+      explainTimer.current = void 0;
+    }
+  }, []);
+  /* 组件卸载时清定时器：轮询不能在后台一直跑（对照切换同样会清）。 */
+  reactExports.useEffect(() => () => stopExplainPolling(), [stopExplainPolling]);
 
   const loadFiles = reactExports.useCallback(async () => {
     setFilesError("");
@@ -77934,11 +77960,19 @@ function DocCompareView({ seed, onClose }) {
 
   const compare = reactExports.useCallback(async (leftSource, rightSource) => {
     if (leftSource === void 0 || rightSource === void 0) return;
+    stopExplainPolling();
     setLoading(true);
     setFailure(void 0);
     setResult(void 0);
     setActiveRow(-1);
     setExpandedRuns([]);
+    setCompareId(void 0);
+    setCompareSave(void 0);
+    setExplanations([]);
+    setExplaining(false);
+    setExplainError("");
+    setExplainTimedOut(false);
+    setHighlight(void 0);
     try {
       const response = await window.kami.compareDocuments({ left: leftSource, right: rightSource });
       if (response?.ok === false) {
@@ -77947,6 +77981,8 @@ function DocCompareView({ seed, onClose }) {
       }
       const nextResult = response?.result;
       setResult(nextResult);
+      setCompareId(typeof response?.compareId === "string" ? response.compareId : void 0);
+      setCompareSave(response?.compareSave);
       /*
        * 结果出来就把第一处差异设为当前处：否则计数显示「0 / N」，画面
        * 上没有任何落点，用户不知道该从哪里开始读。
@@ -77958,7 +77994,7 @@ function DocCompareView({ seed, onClose }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [stopExplainPolling]);
 
   /* 从文件历史进来时两边都已预填 → 直接对照（用户点进来就是为了看差异）。 */
   reactExports.useEffect(() => {
@@ -77978,9 +78014,17 @@ function DocCompareView({ seed, onClose }) {
     if (side === "left") setLeft(source);
     else setRight(source);
     // 换了来源，旧结果就是错的 —— 当场清掉，等用户重新点「开始对照」。
+    stopExplainPolling();
     setResult(void 0);
     setFailure(void 0);
     setActiveRow(-1);
+    setCompareId(void 0);
+    setCompareSave(void 0);
+    setExplanations([]);
+    setExplaining(false);
+    setExplainError("");
+    setExplainTimedOut(false);
+    setHighlight(void 0);
   };
   const swap = () => {
     const nextLeft = right;
@@ -77993,8 +78037,83 @@ function DocCompareView({ seed, onClose }) {
     const next = nextChangeIndex(rows, activeRow, delta);
     if (next < 0) return;
     setActiveRow(next);
+    // 手动导航离开引用后，引文高亮不再属于「当前处」，清掉避免误导。
+    setHighlight(void 0);
     const nodes = document.querySelectorAll(`[data-dc-row="${next}"]`);
     nodes.forEach((node) => node.scrollIntoView({ block: "center", behavior: "smooth" }));
+  };
+  /*
+   * 引用点击：hunkId 是差异块的稳定序号，先换成 changeRows 里的行下标，再
+   * 设当前行并高亮该侧原文。找不到（记录被改过 / 文档被重新对照）就静默不动 ——
+   * 这不是错误，只是这一条引用没有落点。
+   */
+  const focusCitation = (citation) => {
+    const ordinal = hunkIndex(citation?.hunkId);
+    if (ordinal < 0 || ordinal >= changeIndices.length) return;
+    const rowIndex = changeIndices[ordinal];
+    setActiveRow(rowIndex);
+    setHighlight({
+      rowIndex,
+      side: citation.side === "left" ? "left" : "right",
+      quote: typeof citation.quote === "string" ? citation.quote : ""
+    });
+    window.requestAnimationFrame(() => {
+      document.querySelectorAll(`[data-dc-row="${rowIndex}"]`).forEach((node) => {
+        node.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    });
+  };
+  /*
+   * 让 AI 解释：先发提示词，再每 2 秒轮询一次解释列表，直到数量增加或
+   * 120 秒超时。knownCount 在发起时固定 —— 轮询只认「这次新产生的」，
+   * 不会把历史解释当成新结果。
+   */
+  const startExplain = async () => {
+    if (compareId === void 0 || explaining === true) return;
+    setExplainError("");
+    setExplainTimedOut(false);
+    setExplaining(true);
+    const knownIds = new Set(explanations.map((entry) => entry.id));
+    try {
+      await window.kami.prompt({ text: buildExplainPrompt(compareId) });
+    } catch (error) {
+      setExplaining(false);
+      setExplainError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const startedAt = Date.now();
+    const tick = async () => {
+      try {
+        const response = await window.kami.listCompareExplanations({ id: compareId });
+        if (response?.ok === false) {
+          setExplaining(false);
+          setExplainError(typeof response.message === "string" ? response.message : "读取变更说明失败。");
+          return;
+        }
+        const list = Array.isArray(response?.explanations) ? response.explanations : [];
+        setExplanations(list);
+        /*
+         * 按 id 判断「这次新增」而不是按数量：解释上限是 20 条，到顶后
+         * 新解释会顶掉最旧的一条，长度永远不变 —— 数量判断会一直轮询到超时。
+         */
+        if (list.some((entry) => !knownIds.has(entry.id))) {
+          setExplaining(false);
+          setExplainOpen(true);
+          return;
+        }
+        if (Date.now() - startedAt > 120_000) {
+          setExplaining(false);
+          setExplainTimedOut(true);
+          return;
+        }
+      } catch (error) {
+        setExplaining(false);
+        setExplainError(`读取变更说明失败：${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      explainTimer.current = setTimeout(tick, 2_000);
+    };
+    explainTimer.current = setTimeout(tick, 2_000);
   };
   /* Alt+↑/↓ 与工具栏按钮同一条路径（不做第二套导航实现）。 */
   reactExports.useEffect(() => {
@@ -78019,14 +78138,27 @@ function DocCompareView({ seed, onClose }) {
     setExpandedRuns((list) => (list.includes(runIndex) ? list.filter((value) => value !== runIndex) : [...list, runIndex]));
   };
 
-  const renderCell = (segments, lineNo, side) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `dc-cell dc-cell-${side}`, children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-line-no", "aria-hidden": "true", children: lineNo === null || lineNo === void 0 ? "" : lineNo }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-line-text", children: segments.map((segment, index) => /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `dc-seg dc-seg-${segment.kind}`, children: segment.text }, index)) })
-  ] });
+  /*
+   * 引用高亮只作用于「当前行 + 该侧」：用 highlightSegments 把命中引文的
+   * 那一段切出来，用 <mark> 渲染。**禁止 innerHTML** —— 引文来自模型，
+   * 拼 HTML 等于把注入面交给它。
+   */
+  const renderCell = (segments, lineNo, side, rowIndex) => {
+    const parts =
+      highlight !== void 0 && highlight.rowIndex === rowIndex && highlight.side === side
+        ? highlightSegments(segments, highlight.quote)
+        : (Array.isArray(segments) ? segments : []).map((segment) => ({ ...segment, highlighted: false }));
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `dc-cell dc-cell-${side}`, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-line-no", "aria-hidden": "true", children: lineNo === null || lineNo === void 0 ? "" : lineNo }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-line-text", children: parts.map((segment, index) => segment.highlighted
+        ? /* @__PURE__ */ jsxRuntimeExports.jsx("mark", { className: `dc-seg dc-seg-${segment.kind} dc-quote-mark`, children: segment.text }, index)
+        : /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `dc-seg dc-seg-${segment.kind}`, children: segment.text }, index)) })
+    ] });
+  };
   const renderRow = (row, index, side) => {
     const className = `dc-row dc-row-${row.kind}${index === activeRow ? " dc-row-active" : ""}`;
-    const leftCell = renderCell(row.left, row.leftNo, "left");
-    const rightCell = renderCell(row.right, row.rightNo, "right");
+    const leftCell = renderCell(row.left, row.leftNo, "left", index);
+    const rightCell = renderCell(row.right, row.rightNo, "right", index);
     return /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
       className,
       "data-dc-row": index,
@@ -78116,6 +78248,78 @@ function DocCompareView({ seed, onClose }) {
                 /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-pane", "data-dc-pane": "right", "aria-label": "右侧文档", children: renderItems("right") })
               ] });
 
+  /*
+   * 「AI 变更说明」折叠区（#668）：默认折叠，展开后位于纸面底部。
+   *
+   * 三种「不可用」都要如实说明而不是给一个点了会失败的按钮：
+   * ① 对照记录没保存（文档过大 / 写盘失败）→ 说明原因，不显示生成按钮；
+   * ② 还没有解释 → 空态「还没有解释」，不伪造；
+   * ③ 等待超时 → 告诉用户去对话里看模型停在哪。
+   */
+  const explainPanel =
+    result === void 0 || result.identical
+      ? null
+      : /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "dc-explain", "data-dc-explain": true, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+            type: "button",
+            className: "dc-explain-toggle",
+            "aria-expanded": explainOpen,
+            onClick: () => setExplainOpen((value) => !value),
+            children: [
+              "AI 变更说明",
+              explanations.length > 0 ? ` · ${explanations.length} 条` : "",
+              explainOpen ? " ▾" : " ▸"
+            ]
+          }),
+          explainOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-explain-body", children: [
+            compareId === void 0
+              ? /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "dc-explain-note", children: [
+                  compareSave?.reason === "too-large"
+                    ? "文档过大，这次对照没有保存记录，AI 变更说明不可用。"
+                    : "这次对照没有保存记录，AI 变更说明不可用。"
+                ] })
+              : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-explain-actions", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                      type: "button",
+                      className: "mini-btn",
+                      disabled: explaining,
+                      onClick: () => void startExplain(),
+                      children: explaining ? "正在生成…" : explanations.length === 0 ? "让 AI 解释" : "再生成一条"
+                    }),
+                    explaining && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                      type: "button",
+                      className: "mini-btn",
+                      onClick: () => {
+                        stopExplainPolling();
+                        setExplaining(false);
+                      },
+                      children: "停止等待"
+                    })
+                  ] }),
+                  explainError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: explainError, onRetry: () => void startExplain() }),
+                  explainTimedOut && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-explain-note", children: "等待超时。可以到对话里查看模型停在什么位置，或稍后重试。" }),
+                  explanations.length === 0
+                    ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-explain-note", children: "还没有解释。" })
+                    : /* @__PURE__ */ jsxRuntimeExports.jsx("ol", { className: "dc-explain-list", children: explanations.map((explanation) => /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { className: "dc-explain-item", children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-explain-summary", children: explanation.summary }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-explain-meta", children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: `${explanation.citations.length} 条引用` }),
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: new Date(explanation.at).toLocaleString("zh-CN") }),
+                          explanation.model !== void 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: explanation.model }) : null
+                        ] }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-explain-citations", children: explanation.citations.map((citation, index) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                          type: "button",
+                          className: "dc-explain-citation",
+                          title: citation.quote,
+                          onClick: () => focusCitation(citation),
+                          children: `${citation.hunkId} · ${citation.side === "left" ? "左" : "右"} · ${citation.quote.length > 20 ? `${citation.quote.slice(0, 20)}…` : citation.quote}`
+                        }, `${explanation.id}-${index}`)) })
+                      ] }, explanation.id)) })
+                ] })
+          ] })
+        ] });
+
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "doc-compare-view", "data-doc-compare": true, children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "dc-head", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "icon-button", onClick: onClose, "aria-label": "返回", children: [
@@ -78170,6 +78374,7 @@ function DocCompareView({ seed, onClose }) {
       toolbar,
       banners,
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-body", children: body }),
+      explainPanel,
       result !== void 0 && !result.identical && changeIndices.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-footnote", children: ["共 ", changeIndices.length, " 处差异 · 已到末尾"] })
     ] })
   ] });

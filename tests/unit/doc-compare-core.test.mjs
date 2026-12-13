@@ -8,10 +8,13 @@
 import { describe, expect, it } from "vitest";
 import {
 	MIN_HIDDEN,
+	buildExplainPrompt,
 	changeRows,
 	collapseEqualRuns,
 	compareFailureText,
 	filterFiles,
+	highlightSegments,
+	hunkIndex,
 	nextChangeIndex,
 	sourceKey,
 	sourceLabel,
@@ -209,5 +212,60 @@ describe("compareFailureText", () => {
 		expect(text).toContain("对照失败");
 		expect(text).toContain("细节");
 		expect(text).not.toContain("something-new");
+	});
+});
+
+describe("hunkIndex", () => {
+	it("h0 → 0、h12 → 12", () => {
+		expect(hunkIndex("h0")).toBe(0);
+		expect(hunkIndex("h12")).toBe(12);
+	});
+
+	it("非法 hunkId 返回 -1", () => {
+		expect(hunkIndex("h")).toBe(-1);
+		expect(hunkIndex("h-1")).toBe(-1);
+		expect(hunkIndex("x0")).toBe(-1);
+		expect(hunkIndex(undefined)).toBe(-1);
+		expect(hunkIndex(3)).toBe(-1);
+	});
+});
+
+describe("buildExplainPrompt", () => {
+	it("带对照 id 与两个工具名，并要求逐字引用", () => {
+		const prompt = buildExplainPrompt("cmp-abc123-def456");
+		expect(prompt).toContain("cmp-abc123-def456");
+		expect(prompt).toContain("doc_compare_read");
+		expect(prompt).toContain("doc_compare_explain");
+		expect(prompt).toContain("连续片段");
+	});
+});
+
+describe("highlightSegments", () => {
+	it("命中引文时切出高亮段，未命中全部 false", () => {
+		const segments = [
+			{ text: "Q4 营收 ", kind: "del" },
+			{ text: "1280 万。", kind: "del" },
+		];
+		const parts = highlightSegments(segments, "营收 1280");
+		expect(parts.map((part) => [part.text, part.highlighted])).toEqual([
+			["Q4 ", false],
+			["营收 ", true],
+			["1280", true],
+			[" 万。", false],
+		]);
+		expect(highlightSegments(segments, "不存在的内容").every((part) => part.highlighted === false)).toBe(true);
+	});
+
+	it("全角字母 / 空白差异按规范化口径也能命中", () => {
+		const segments = [{ text: "营收１２８０万元", kind: "ins" }];
+		const parts = highlightSegments(segments, "营收1280万");
+		const marked = parts.filter((part) => part.highlighted).map((part) => part.text).join("");
+		// 高亮落在**原文**上：全角数字原样保留，只是被同一段引文覆盖。
+		expect(marked).toBe("营收１２８０万");
+	});
+
+	it("空引文 / 非数组输入原样返回（不抛错）", () => {
+		expect(highlightSegments(undefined, "x")).toEqual([]);
+		expect(highlightSegments([{ text: "abc", kind: "same" }], "")).toEqual([{ text: "abc", kind: "same", highlighted: false }]);
 	});
 });

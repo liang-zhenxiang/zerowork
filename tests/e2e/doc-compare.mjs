@@ -18,13 +18,109 @@
  * 前置条件压到最小；`ZEROWORK_CONFIG_DIR` 与 Electron 进程共用同一个隔离目录。
  */
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { versionsDir } from "../../src/main/daemon/config-paths.js";
 import { compareDocuments } from "../../src/main/daemon/doc-compare.js";
 import { listVersionFiles, readVersionFile, recordVersion } from "../../src/main/daemon/version-store.js";
 import { changeRows, statsText } from "../../src/renderer/src/doc-compare-core.js";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
+
+/**
+ * mock 模型（#668）：先调 doc_compare_read 拿差异块，再调 doc_compare_explain
+ * 保存一条逐字引用，最后回文本。引文直接取自工具返回的该侧原文 —— 这样
+ * 「界面能点开高亮」与「存储核验通过」是同一条数据。
+ */
+function startExplainServer() {
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (chunk) => (body += chunk));
+		req.on("end", () => {
+			if (req.method === "GET" && (req.url ?? "").endsWith("/models")) {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ object: "list", data: [{ id: "mock-model", object: "model" }] }));
+				return;
+			}
+			const parsed = (() => {
+				try {
+					return JSON.parse(body);
+				} catch {
+					return undefined;
+				}
+			})();
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+			const base = { id: `chatcmpl-doc-compare-${Date.now()}`, object: "chat.completion.chunk", created: 0, model: "mock-model" };
+			const send = (delta, finish = null) => {
+				res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+			};
+			const messages = parsed?.messages ?? [];
+			send({ role: "assistant", content: "" });
+			let intentIndex = -1;
+			messages.forEach((message, index) => {
+				if (message.role === "user" && JSON.stringify(message.content ?? "").includes("doc_compare_read")) intentIndex = index;
+			});
+			const intentText = intentIndex === -1
+				? ""
+				: Array.isArray(messages[intentIndex].content)
+					? messages[intentIndex].content.map((part) => part?.text ?? "").join("\n")
+					: String(messages[intentIndex].content ?? "");
+			const compareId = /对照 id：([^\s]+)/u.exec(intentText)?.[1] ?? "";
+			const afterIntent = intentIndex === -1 ? [] : messages.slice(intentIndex + 1);
+			const toolMessages = afterIntent.filter((message) => message.role === "tool");
+			if (toolMessages.length === 0) {
+				send({
+					tool_calls: [{
+						index: 0,
+						id: "call_doc_compare_read_1",
+						type: "function",
+						function: { name: "doc_compare_read", arguments: JSON.stringify({ id: compareId }) }
+					}]
+				}, "tool_calls");
+				res.end();
+				return;
+			}
+			if (toolMessages.length === 1) {
+				const content = toolMessages[0].content;
+				const text = Array.isArray(content) ? content.map((part) => part?.text ?? "").join("") : String(content ?? "");
+				let row;
+				try {
+					const payload = JSON.parse(text.replace(/^[^{]*/u, ""));
+					row = payload.rows?.[0];
+				} catch {
+					row = undefined;
+				}
+				const side = row?.leftText?.trim().length >= 8 ? "left" : "right";
+				const source = side === "left" ? row?.leftText ?? "" : row?.rightText ?? "";
+				const quote = source.slice(0, Math.min(12, source.length));
+				send({
+					tool_calls: [{
+						index: 0,
+						id: "call_doc_compare_explain_1",
+						type: "function",
+						function: {
+							name: "doc_compare_explain",
+							arguments: JSON.stringify({
+								id: compareId,
+								summary: "这一处把旧的说法改写成了新的说法。",
+								citations: [{ hunkId: row?.hunkId ?? "h0", side, quote }]
+							})
+						}
+					}]
+				}, "tool_calls");
+				res.end();
+				return;
+			}
+			send({ content: "已保存变更说明。" }, "stop");
+			res.end();
+		});
+	});
+	return new Promise((resolve) => {
+		server.listen(0, "127.0.0.1", () => resolve({ server, baseUrl: `http://127.0.0.1:${server.address().port}` }));
+	});
+}
+
+const explainMock = await startExplainServer();
 
 const h = createHarness({ name: "doc-compare" });
 /*
@@ -354,6 +450,108 @@ await h.check("⑧ 窄窗口（<900px）：每行上下堆叠，无横向溢出"
 	} finally {
 		await resizeWindow(before.width, before.height);
 	}
+});
+
+/* ══ ⑨ AI 变更说明 ══════════════════════════════════════════════════ */
+await h.check("⑨ AI 变更说明：mock 模型生成解释，引用可点击高亮", async () => {
+	await win.evaluate(
+		async ({ baseUrl }) => {
+			await window.kami.saveCustomProvider(
+				{
+					id: "e2e-doc-compare",
+					name: "E2E Doc Compare",
+					baseUrl,
+					api: "openai-completions",
+					models: [
+						{
+							id: "mock-model",
+							name: "Mock Model",
+							reasoning: false,
+							vision: false,
+							contextWindow: 128000,
+							maxTokens: 4096,
+						},
+					],
+				},
+				"sk-e2e-dummy",
+			);
+			await window.kami.setModel("e2e-doc-compare/mock-model");
+		},
+		{ baseUrl: explainMock.baseUrl },
+	);
+
+	// 默认折叠：先展开说明面板。
+	assert.equal(
+		await win.evaluate(() => {
+			const toggle = document.querySelector(".dc-explain-toggle");
+			if (toggle === null) return false;
+			toggle.click();
+			return true;
+		}),
+		true,
+		"找不到「AI 变更说明」折叠按钮",
+	);
+	await waitUntil(() => win.evaluate(() => document.querySelector(".dc-explain-body") !== null), {
+		timeout: 5_000,
+		desc: "说明面板展开",
+	});
+	const empty = await win.evaluate(() => document.querySelector(".dc-explain-body")?.textContent ?? "");
+	assert.match(empty, /还没有解释/u, `空态应显示「还没有解释」，实际 ${empty}`);
+
+	assert.equal(await clickByText(".dc-explain-actions .mini-btn", "让 AI 解释"), true, "「让 AI 解释」不可点");
+	const item = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const node = document.querySelector(".dc-explain-item");
+				return node === null
+					? null
+					: {
+							summary: node.querySelector(".dc-explain-summary")?.textContent ?? "",
+							citation: node.querySelector(".dc-explain-citation")?.textContent ?? "",
+						};
+			}),
+		{ timeout: 90_000, interval: 500, desc: "mock 模型生成解释" },
+	);
+	assert.match(item.summary, /改写/u);
+	assert.match(item.citation, /^h0 · (左|右) · /u);
+
+	// 落盘可核验：解释确实写进了配置目录，引用是原文连续片段。
+	const dir = join(h.CONFIG_DIR, "doc-compares");
+	const files = readdirSync(dir).filter((name) => name.endsWith(".json"));
+	assert.ok(files.length >= 1, "对照记录没有落盘");
+	const records = files.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+	const record = records.find((entry) => Array.isArray(entry.explanations) && entry.explanations.length > 0);
+	assert.ok(record !== undefined, "解释没有落盘");
+	const citation = record.explanations[0].citations[0];
+	const hunk = record.rows.find((row) => row.hunkId === citation.hunkId);
+	const sideText = (hunk?.[citation.side] ?? []).map((segment) => segment.text).join("");
+	assert.ok(sideText.includes(citation.quote), `引文不在该侧原文中：${citation.quote}`);
+
+	// 点击引用：跳到 hunk 对应行，并高亮该侧原文。
+	assert.equal(
+		await win.evaluate(() => {
+			const chip = document.querySelector(".dc-explain-citation");
+			if (chip === null) return false;
+			chip.click();
+			return true;
+		}),
+		true,
+		"引用不可点",
+	);
+	const marked = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const mark = document.querySelector(".dc-quote-mark");
+				const active = document.querySelector(".dc-row-active");
+				return mark === null || active === null
+					? null
+					: { text: mark.textContent ?? "", row: active.getAttribute("data-dc-row") };
+			}),
+		{ timeout: 10_000, desc: "引用高亮出现" },
+	);
+	assert.ok(marked.text.length > 0, "高亮片段为空");
+	assert.ok(Number(marked.row) >= 0, `当前行下标不合法：${marked.row}`);
+	await h.shoot("doc-compare-explain-light");
 });
 
 await h.finish();

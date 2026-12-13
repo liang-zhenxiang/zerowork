@@ -267,8 +267,19 @@ const INVOKE = {
    *
    * 文件来源的工作区根同样取 daemon 的 `currentBucket.cwd` —— 渲染层传来的
    * 只有相对路径，越界与符号链接由引擎拒绝。
+   *
+   * 响应在此基础上多两个字段（#668）：`compareId`（对照记录 id，存不下则无）与
+   * `compareSave`（`{ ok:true }` 或 `{ ok:false, reason, message }`，用于说明
+   * 「文档过大，AI 变更说明不可用」）。
    */
   docCompare: "doc-compare:compare",
+  /**
+   * 列出一条对照已保存的 AI 变更说明（#668）。入参 `{ id }`，返回
+   * `{ ok:true, explanations }` 或 `{ ok:false, reason, message }`（reason 仅
+   * `unknown`：对照记录不存在 / 已被清理）。**拉式**：只在对照台展开说明面板、
+   * 生成后轮询时调用。
+   */
+  docCompareExplanations: "doc-compare:explanations",
   /**
    * 变更审阅台（按**变更**列队，与按文件组织的文件历史互补）。
    *
