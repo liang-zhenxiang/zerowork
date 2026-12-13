@@ -1,0 +1,31 @@
+{
+  "id": "doc-compare",
+  "name": "doc-compare",
+  "title": "文档对照台",
+  "description": "v0.39：两份文档/两个版本的逐段对照、可核验 AI 解释与审阅单导出（#666-#669）",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-13",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-13-doc-compare-engine",
+    "12-13-doc-compare-ui",
+    "12-13-doc-compare-ai",
+    "12-13-doc-compare-export"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
