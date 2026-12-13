@@ -48,6 +48,11 @@ describe("IPC 通道常量", () => {
 		expect(INVOKE.sessionDigest).toBe("session:digest");
 	});
 
+	it("文档对照的 AI 变更说明通道已登记（#668）", () => {
+		expect(INVOKE.docCompare).toBe("doc-compare:compare");
+		expect(INVOKE.docCompareExplanations).toBe("doc-compare:explanations");
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");

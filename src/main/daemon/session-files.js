@@ -70,6 +70,8 @@ import {
 } from "./version-store.js";
 import { compareDocuments } from "./doc-compare.js";
 import { listComparableFiles } from "./doc-compare-sources.js";
+import { listExplanations, saveCompare } from "./doc-compare-store.js";
+import { createDocCompareTools } from "./doc-compare-tools.js";
 import {
 	REVIEW_MAX_BYTES,
 	buildReviewEntries,
@@ -3855,6 +3857,8 @@ async function createHost(bucket, sessionManager) {
       createKnowledgeAnswerTool({
         getSessionId: () => adoptedSessionId(bucket)
       }),
+      /* 文档对照的 AI 变更说明（#668）：读差异块 + 保存带逐字引用的解释。 */
+      ...createDocCompareTools({ onAudit: writeAuditRecord }),
       // 内联可视化（read_me + show_widget）：无副作用、无用户交互，
       // 所有用户会话注册（run 会话的 widget 随历史可见）。
       visualizerExtensionFactory(),
@@ -5382,12 +5386,43 @@ const handlers = {
    * 与引擎契约同源。
    */
   [INVOKE.docCompareListFiles]: async () => listComparableFiles(currentBucket.cwd),
-  [INVOKE.docCompare]: async ([input]) =>
-    compareDocuments({
+  [INVOKE.docCompare]: async ([input]) => {
+    const response = await compareDocuments({
       left: input?.left,
       right: input?.right,
       workspaceDir: currentBucket.cwd,
-    }),
+    });
+    if (response.ok !== true) return response;
+    /*
+     * 完全相同的对照没有差异块可解释，不落盘 —— 否则反复对照同一份文档会
+     * 把 20 条上限里的真实记录挤掉，而界面对 identical 根本不显示说明区。
+     */
+    if (response.result?.identical === true) {
+      return { ...response, compareId: void 0, compareSave: { ok: true } };
+    }
+    /*
+     * 对照结果顺手落盘（#668）：AI 变更说明的引用要能指向稳定的 hunkId，
+     * 而 hunkId 由 store 在保存时分配。存不下（超过 512 KiB）时仍然返回对照结果，
+     * 但**没有 compareId**，并带上原因 —— 界面据此说明「文档过大，AI 解释不可用」，
+     * 而不是给一个点了会失败的按钮。
+     */
+    let saved;
+    try {
+      saved = saveCompare(response.result);
+    } catch (error) {
+      saved = { ok: false, reason: "write-failed", message: error instanceof Error ? error.message : String(error) };
+    }
+    return {
+      ...response,
+      compareId: saved.ok === true ? saved.id : void 0,
+      compareSave:
+        saved.ok === true
+          ? { ok: true }
+          : { ok: false, reason: typeof saved.reason === "string" ? saved.reason : "write-failed", message: saved.message },
+    };
+  },
+  [INVOKE.docCompareExplanations]: async ([input]) =>
+    listExplanations(typeof input?.id === "string" ? input.id : ""),
   /*
    * 变更审阅台：按**变更**列队（每个文件最近一次被覆盖 = 一条）。同样是拉式，
    * 只读版本 meta；状态文件在 `<config>/review-state.json`（审阅状态与版本存储

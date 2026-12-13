@@ -139,11 +139,12 @@ function declareReadOnlyTools(toolNames) {
 }
 
 /*
- * 成稿工具（#616 / #629）只读工作区资料、只写配置目录里的草稿；不碰用户文件，
+ * 成稿工具（#616 / #629）只读工作区资料、只写配置目录里的草稿；文档对照的
+ * 两个工具（#668）同样只读文档差异、只写配置目录里的对照记录；都不碰用户文件，
  * 因此在权限门里与修订建议同档：不需要逐次审批。ONLY 明确登记，避免落入
  * "未知工具 → ask" 分支导致模型调用悬停在审批上。
  */
-declareReadOnlyTools(["report_draft", "report_revise", "knowledge_search", "knowledge_answer"]);
+declareReadOnlyTools(["report_draft", "report_revise", "knowledge_search", "knowledge_answer", "doc_compare_read", "doc_compare_explain"]);
 
 /*
  * 「会写文件 / 改文件」的工具集合，按 `path` 判定档位。
