@@ -71,6 +71,7 @@ import {
 import { compareDocuments } from "./doc-compare.js";
 import { listComparableFiles } from "./doc-compare-sources.js";
 import { listExplanations, saveCompare } from "./doc-compare-store.js";
+import { exportCompareReview } from "./doc-compare-export.js";
 import { createDocCompareTools } from "./doc-compare-tools.js";
 import {
 	REVIEW_MAX_BYTES,
@@ -5423,6 +5424,17 @@ const handlers = {
   },
   [INVOKE.docCompareExplanations]: async ([input]) =>
     listExplanations(typeof input?.id === "string" ? input.id : ""),
+  /*
+   * 审阅单导出（#669）：输出落会话工作目录，引擎与运行时解析与 composeReportDraft
+   * 同款；失败一律 reject 带原因的 Error（界面用 toast 展示原因，不吞掉）。
+   */
+  [INVOKE.docCompareExport]: async ([input]) =>
+    exportCompareReview(typeof input?.id === "string" ? input.id : "", {
+      cwd: currentBucket.cwd,
+      engineDir: join(getResourcesDir(), "docx-engine"),
+      homeDir: homedir(),
+      onAudit: writeAuditRecord
+    }),
   /*
    * 变更审阅台：按**变更**列队（每个文件最近一次被覆盖 = 一条）。同样是拉式，
    * 只读版本 meta；状态文件在 `<config>/review-state.json`（审阅状态与版本存储
