@@ -196,6 +196,8 @@ const INVOKE = {
   docCompare: "doc-compare:compare",
   /** 列出一条对照已保存的 AI 变更说明。入参 `{ id }`，失败用 ok:false 表达。 */
   docCompareExplanations: "doc-compare:explanations",
+  /** 把一条对照记录导出成 .docx 审阅单。入参 `{ id }`。 */
+  docCompareExport: "doc-compare:export-review",
   /**
    * 变更审阅台：按**变更**列队（文件历史按文件）。**拉式**（打开页面时读），
    * 只读版本 meta、不读正文。与 shared/ipc.js 的注释同源（两份手工副本，
@@ -848,6 +850,7 @@ const bridge = {
   listCompareFiles: () => ipcRenderer.invoke(INVOKE.docCompareListFiles),
   compareDocuments: (input) => ipcRenderer.invoke(INVOKE.docCompare, input),
   listCompareExplanations: (input) => ipcRenderer.invoke(INVOKE.docCompareExplanations, input),
+  exportCompareReview: (input) => ipcRenderer.invoke(INVOKE.docCompareExport, input),
   // 变更审阅台：入参统一是 `{ key, versionId }`；失败用 `{ ok:false, reason }` 表达。
   listReviewChanges: () => ipcRenderer.invoke(INVOKE.reviewList),
   readReviewChange: (input) => ipcRenderer.invoke(INVOKE.reviewRead, input),

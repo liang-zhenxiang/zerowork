@@ -281,6 +281,15 @@ const INVOKE = {
    */
   docCompareExplanations: "doc-compare:explanations",
   /**
+   * 把一条对照记录导出成 `.docx` 审阅单（#669）。入参 `{ id }`。
+   *
+   * 成功返回 `{ type:"doc_compare_export_result", path, bytes, hunkCount,
+   * explanationCount }`；记录不存在 / 运行时未就绪 / 引擎失败都 **reject**
+   * 一个带原因的错误（IPC 调用方用 toast 展示）。输出落在会话工作目录，
+   * 重名追加 `（2）`、`（3）`……，不覆盖旧件。审计只记文件名与计数，不写正文。
+   */
+  docCompareExport: "doc-compare:export-review",
+  /**
    * 变更审阅台（按**变更**列队，与按文件组织的文件历史互补）。
    *
    * **拉式**：用户打开「变更审阅」页面时才调用，不挂推送、不进 run 边界热路径。

@@ -77907,7 +77907,7 @@ function docCompareTruncatedText(reason) {
  *      在 DOM 里，跳转前不必先展开（doc-compare-core 里钉住了这条性质）。
  *   ③ 失败只认引擎的 reason 闭集（compareFailureText），不解析 message。
  */
-function DocCompareView({ seed, onClose }) {
+function DocCompareView({ seed, onClose, onToast }) {
   const [left, setLeft] = reactExports.useState(seed?.left);
   const [right, setRight] = reactExports.useState(seed?.right);
   const [files, setFiles] = reactExports.useState([]);
@@ -77929,6 +77929,7 @@ function DocCompareView({ seed, onClose }) {
   const [explanations, setExplanations] = reactExports.useState([]);
   const [explainOpen, setExplainOpen] = reactExports.useState(false);
   const [explaining, setExplaining] = reactExports.useState(false);
+  const [exporting, setExporting] = reactExports.useState(false);
   const [explainError, setExplainError] = reactExports.useState("");
   const [explainTimedOut, setExplainTimedOut] = reactExports.useState(false);
   const [highlight, setHighlight] = reactExports.useState(void 0);
@@ -78114,6 +78115,23 @@ function DocCompareView({ seed, onClose }) {
       explainTimer.current = setTimeout(tick, 2_000);
     };
     explainTimer.current = setTimeout(tick, 2_000);
+  };
+  /*
+   * 导出审阅单（#669）：把当前对照记录转成工作区里的 `.docx`。不自动打开文件，
+   * 与成稿工作台「生成后显示文件名」同一口径；失败如实 toast 原因。
+   */
+  const exportReview = async () => {
+    if (compareId === void 0 || exporting) return;
+    setExporting(true);
+    try {
+      const receipt = await window.kami.exportCompareReview({ id: compareId });
+      const name = String(receipt?.path ?? "").split(/[\\/]/u).pop();
+      onToast?.(`已导出：${name}`, "ok");
+    } catch (error) {
+      onToast?.(`导出失败：${errorText(error)}`, "warn");
+    } finally {
+      setExporting(false);
+    }
   };
   /* Alt+↑/↓ 与工具栏按钮同一条路径（不做第二套导航实现）。 */
   reactExports.useEffect(() => {
@@ -78330,6 +78348,13 @@ function DocCompareView({ seed, onClose }) {
         /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "文档对照" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "并排看两份文档的差异；按变更跳转，相同段落自动折叠。" })
       ] }),
+      compareId !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        className: "mini-btn dc-export",
+        disabled: exporting,
+        onClick: () => void exportReview(),
+        children: exporting ? "导出中…" : "导出审阅单"
+      }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
         type: "button",
         /*
@@ -84388,7 +84413,8 @@ function App() {
       {
         // seed 只在从文件历史进入时带；命令面板进入时为空，进去再选。
         seed: docCompareSeed,
-        onClose: () => setView(returnView)
+        onClose: () => setView(returnView),
+        onToast: showToast
       }
     ),
     view === "search" && /* @__PURE__ */ jsxRuntimeExports.jsx(
