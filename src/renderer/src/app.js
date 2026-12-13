@@ -13658,6 +13658,34 @@ function Sidebar({
   /* round15 F7：侧栏键盘完整导航。↑/↓ 在任务行间移动焦点行（视觉高亮），
      Enter 打开，Del/Backspace 归档。输入焦点时不劫持；列表为空静默。 */
   const navIndexRef = reactExports.useRef(-1);
+  /* #675 第四十九轮：会话列表滚动位置记忆（sessionStorage 按视图键）。 */
+  const taskListScrollRef = reactExports.useRef(null);
+  /* 任务行在空间分组模式下直接挂 sidebar-scroll（无独立 .task-list 容器），
+     滚动记忆的还原/保存都以 sidebar-scroll 为准。 */
+  const sidebarScrollRef = reactExports.useRef(null);
+  reactExports.useEffect(() => {
+    const node = taskListScrollRef.current ?? sidebarScrollRef.current ?? document.querySelector(".sidebar-scroll");
+    if (node === null) return;
+    const saved = window.sessionStorage.getItem("zw:task-list-scroll");
+    if (saved !== null) {
+      const value = Number(saved);
+      if (Number.isFinite(value)) {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            node.scrollTop = value;
+          });
+        });
+      }
+    }
+    const onScroll = () => {
+      try {
+        window.sessionStorage.setItem("zw:task-list-scroll", String(node.scrollTop));
+      } catch {
+      }
+    };
+    node.addEventListener("scroll", onScroll, { passive: true });
+    return () => node.removeEventListener("scroll", onScroll);
+  }, []);
   const [navIndex, setNavIndex] = reactExports.useState(-1);
   reactExports.useEffect(() => {
     const onKey = (event) => {
@@ -15173,7 +15201,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
        菜单定位、focus 管理都会用）不触发翻页，避免放宽窗口破坏「折叠到
        N 行」的契约（session-pin ⑤④⑦ 在 CI 矮视口实测撞过）。 */
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
-      className: "sidebar-scroll",
+      className: "sidebar-scroll", ref: sidebarScrollRef,
       onWheel: () => {
         sidebarUserScrollRef.current = Date.now();
       },
@@ -15263,7 +15291,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("kbd", { children: "⌘/" }), " 快捷键表"] }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("kbd", { children: "⌘1" }), " 侧栏直达"] })
           ] })
-        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "task-list", children: [
+        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "task-list", ref: taskListScrollRef, children: [
           /* #354 第十九轮 F1：按活跃时间分组（今天/本周/本月/更早）。
              过滤态（filterNeedle 非空）不分组——过滤时用户在找具体某条，
              分组头是噪音。分组只对「未过滤 + 无分组折叠」的默认视图生效。 */
