@@ -32817,6 +32817,18 @@ import {
 	questionReadiness,
 	skippedText,
 } from "./knowledge-core.js";
+// 文档对照台（#667）的纯逻辑：来源标签 / 文件过滤 / 变更导航 / 统计 / 相同段
+// 折叠 / 失败文案都在 doc-compare-core.js，单测直测 —— 视图只摆位置，
+// e2e 只验「IPC 通了、双栏画出来了、导航真的在跳」。
+import {
+	changeRows,
+	collapseEqualRuns,
+	compareFailureText,
+	filterFiles,
+	nextChangeIndex,
+	sourceLabel as docCompareSourceLabel,
+	statsText,
+} from "./doc-compare-core.js";
 import {
 	buildHighlightSegments,
 	describeSearchSummary,
@@ -76073,7 +76085,7 @@ function LibraryCard({ artifact, now, onOpen, selectedMode = false, selected = f
  * - 版本历史：懒加载清单并按归一化路径匹配；匹配不到就说「没有留下版本」；
  * - 继续修改：只在来源 cwd 内且文件仍在时可用 —— 不为「改任意路径」新开读通道。
  */
-function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession, onOpenHistory, onContinue, onOpenExternal, onToast }) {
+function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession, onOpenHistory, onCompare, onContinue, onOpenExternal, onToast }) {
   const type = artifactType(artifact);
   const isUrl2 = type === "url";
   const sessions = Array.isArray(artifact.sessions) ? artifact.sessions : [];
@@ -76174,6 +76186,14 @@ function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession
           /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "lib-detail-label", children: "版本历史" }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "lib-detail-actions", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: historyKey === void 0, onClick: () => onOpenHistory(artifact.path), children: "查看版本历史" }),
+            onCompare !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "mini-btn",
+              disabled: artifact.exists === false,
+              title: artifact.exists === false ? "产物已不在磁盘上，无法对照" : "把这份产物和另一份文档并排对照",
+              onClick: () => onCompare({ kind: "file", path: artifact.path, name: artifact.name }),
+              children: "与另一份对照"
+            }),
             historyError !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: loadHistory, children: "重试" })
           ] }),
           historyNote !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "lib-detail-note", children: historyNote })
@@ -76206,7 +76226,7 @@ function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession
     ]
   }) });
 }
-function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArtifact, onOpenExternal, onNewTask, onContinue, onOpenHistory, onToast, initialKeyword }) {
+function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArtifact, onOpenExternal, onNewTask, onContinue, onOpenHistory, onCompareArtifact, onToast, initialKeyword }) {
   const [data, setData] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
   /*
@@ -76436,6 +76456,7 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
       onReveal: onRevealWorkspace,
       onResumeSession,
       onOpenHistory,
+      onCompare: onCompareArtifact,
       onContinue,
       onOpenExternal,
       onToast
@@ -77671,7 +77692,490 @@ function ReportComposerView({ cwd, onClose, onToast }) {
   ] });
 }
 
-function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPending, focusPath, onOpenArtifacts }) {
+/*
+ * 对照台的来源选择器（#667）：工作区文件 / 版本历史两个 tab。
+ *
+ * 它**只负责选**：「开始对照」由外层调 `compareDocuments` —— 选择器不知道 IPC
+ * 的存在，单测与 e2e 都能把「选了什么」与「对照了什么」分开看。
+ * 版本 tab 是两段式（先选文件、再选版本）：版本存储按文件组织，一次列出全部
+ * 版本会让「哪个文件的那一版」在长列表里彻底失去上下文。
+ */
+function CompareSourcePicker({ label, source, files, filesError, filesTruncated, onReloadFiles, onPick }) {
+  const [open, setOpen] = reactExports.useState(false);
+  const [tab, setTab] = reactExports.useState("files");
+  const [query, setQuery] = reactExports.useState("");
+  const [history, setHistory] = reactExports.useState(void 0);
+  const [historyError, setHistoryError] = reactExports.useState("");
+  const [historyKey, setHistoryKey] = reactExports.useState(void 0);
+  const [versions, setVersions] = reactExports.useState(void 0);
+  const [versionsError, setVersionsError] = reactExports.useState("");
+  const wrapRef = reactExports.useRef(null);
+  /*
+   * 外点即关，**不用 .ws-backdrop**：与 FileHistoryView 的 picker 同一条理由 ——
+   * 设置页容器带 layout containment，固定定位的背板会被裁在容器里（点了没关掉）。
+   */
+  reactExports.useEffect(() => {
+    if (!open) return void 0;
+    const onDown = (event) => {
+      if (wrapRef.current !== null && !wrapRef.current.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+  const loadHistory = async () => {
+    setHistoryError("");
+    try {
+      setHistory(await window.kami.listFileHistory());
+    } catch (error) {
+      setHistoryError(errorText(error));
+    }
+  };
+  reactExports.useEffect(() => {
+    if (open && tab === "versions" && history === void 0) void loadHistory();
+  }, [open, tab, history]);
+  const openVersions = async (entry) => {
+    setHistoryKey(entry.key);
+    setVersions(void 0);
+    setVersionsError("");
+    try {
+      const res = await window.kami.readFileHistory({ key: entry.key });
+      if (res?.ok === false) {
+        setVersionsError(res.message ?? "读取版本历史失败");
+        return;
+      }
+      setVersions(Array.isArray(res?.versions) ? res.versions : []);
+    } catch (error) {
+      setVersionsError(errorText(error));
+    }
+  };
+  const pick = (next) => {
+    onPick(next);
+    setOpen(false);
+  };
+  const filtered = filterFiles(files, query);
+  const historyFiles = Array.isArray(history?.files) ? history.files : [];
+  const historyEntry = historyFiles.find((entry) => entry.key === historyKey);
+  const versionList = Array.isArray(versions) ? versions : [];
+  /*
+   * 版本来源必须带上时间：同一个文件的两版在触发器上只显示文件名时，
+   * 左右两侧会看起来一模一样（用户分不清哪边是旧版）。
+   */
+  const sourceText = source?.kind === "version" && typeof source.at === "number"
+    ? `历史快照 · ${docCompareSourceLabel(source)} · ${formatVersionTime(source.at).replace(/:\d{2}$/, "")}`
+    : docCompareSourceLabel(source);
+  const tabs = [
+    ["files", "工作区文件"],
+    ["versions", "版本历史"],
+  ];
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-picker", ref: wrapRef, children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+      type: "button",
+      className: "dc-picker-trigger",
+      "aria-haspopup": "dialog",
+      "aria-expanded": open,
+      "aria-label": `${label}来源：${sourceText}`,
+      onClick: () => setOpen((value) => !value),
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-label", children: label }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-value", title: sourceText, children: sourceText }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconChevronDown, { size: 13 })
+      ]
+    }),
+    open && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-picker-pop", role: "dialog", "aria-label": `${label}来源选择`, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-picker-tabs", role: "tablist", "aria-label": "来源类型", children: tabs.map(([value, text]) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        role: "tab",
+        "aria-selected": tab === value,
+        className: `dc-picker-tab${tab === value ? " is-active" : ""}`,
+        onClick: () => setTab(value),
+        children: text
+      }, value)) }),
+      tab === "files" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-picker-body", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+          type: "search",
+          className: "dc-picker-search",
+          value: query,
+          onChange: (event) => setQuery(event.target.value),
+          placeholder: "按文件名或路径过滤",
+          "aria-label": "过滤工作区文件"
+        }),
+        filesError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", role: "alert", children: filesError }),
+        filesError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => void onReloadFiles(), children: "重试" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-picker-list", role: "listbox", "aria-label": "工作区文件", children: filtered.length === 0
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", children: files.length === 0 ? "工作区里没有可对照的文档（支持 .md / .markdown / .txt / .docx）。" : "没有匹配的文件。" })
+          : filtered.map((file) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+              type: "button",
+              role: "option",
+              "aria-selected": source?.path === file.path,
+              className: `dc-picker-row${source?.path === file.path ? " selected" : ""}`,
+              title: file.path,
+              onClick: () => pick({ kind: "file", path: file.path, name: file.name }),
+              children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-name", children: file.name }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-meta", children: formatSize(file.size) })
+              ]
+            }, file.path))
+        }),
+        filesTruncated === true && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", children: "文件较多，只列出了其中 200 个；可用搜索缩小范围。" })
+      ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-picker-body", children: [
+        historyError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", role: "alert", children: historyError }),
+        historyKey === void 0
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-picker-list", role: "listbox", "aria-label": "有版本历史的文件", children: history === void 0
+              ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", children: "正在读取版本历史…" })
+              : historyFiles.length === 0
+                ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", children: "还没有文件留下过版本（Agent 覆盖写入时才会记录）。" })
+                : historyFiles.map((entry) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+                    type: "button",
+                    role: "option",
+                    "aria-selected": false,
+                    className: "dc-picker-row",
+                    title: entry.path,
+                    onClick: () => void openVersions(entry),
+                    children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-name", children: entry.name }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "dc-picker-meta", children: [entry.count, " 版"] })
+                    ]
+                  }, entry.key)) })
+          : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-picker-back", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setHistoryKey(void 0), children: "← 换文件" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-name", title: historyEntry?.path, children: historyEntry?.name ?? "" })
+              ] }),
+              versionsError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", role: "alert", children: versionsError }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-picker-list", role: "listbox", "aria-label": "版本列表", children: versions === void 0
+                ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", children: "正在读取版本…" })
+                : versionList.length === 0
+                  ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "dc-picker-note", children: "这个文件还没有历史版本。" })
+                  : versionList.map((version, index) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+                      type: "button",
+                      role: "option",
+                      "aria-selected": source?.versionId === version.id,
+                      "aria-disabled": version.broken === true,
+                      className: `dc-picker-row${source?.versionId === version.id ? " selected" : ""}${version.broken === true ? " is-broken" : ""}`,
+                      disabled: version.broken === true,
+                      onClick: () => pick({
+                        kind: "version",
+                        key: historyKey,
+                        versionId: version.id,
+                        name: historyEntry?.name ?? "",
+                        at: version.at
+                      }),
+                      children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-picker-name", children: formatVersionTime(version.at) }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "dc-picker-meta", children: [
+                          index === versionList.length - 1 ? "最新 · " : "",
+                          formatSize(version.size)
+                        ] })
+                      ]
+                    }, version.id))
+              })
+            ] })
+      ] })
+    ] })
+  ] });
+}
+
+/** 截断原因 → 文案（只认引擎的三个值；未知值也要说人话）。 */
+const DOC_COMPARE_TRUNCATED_TEXTS = {
+  "text-limit": "正文超过 2 MiB，只对照了前 2 MiB。",
+  "paragraph-limit": "段落超过 4000 段，只对照了前 4000 段。",
+  "diff-budget": "文档差异过大，已退化为按段落位置配对；内联高亮可能不精确。"
+};
+function docCompareTruncatedText(reason) {
+  return DOC_COMPARE_TRUNCATED_TEXTS[reason] ?? "结果已被截断，只对照了文档的一部分。";
+}
+
+/*
+ * 文档对照台（#667）：并排看两份文档的差异。
+ *
+ * 三个刻意的取舍：
+ *   ① **同步滚动开 = 单一滚动容器里的两栏网格**（行高取两格最大，左右天然对齐）；
+ *      关 = 两个各自独立的滚动窗格。设计文档写的「按比例同步」只有在两个滚动
+ *      容器时才成立，而两个容器无法保证行对齐 —— 于是用「对齐模式 / 独立模式」
+ *      两种渲染表达同一个开关，两种模式下开关的语义都真实可见。
+ *   ② **相同段落折叠只藏 equal 行**，于是「上一处 / 下一处」的目标永远已经渲染
+ *      在 DOM 里，跳转前不必先展开（doc-compare-core 里钉住了这条性质）。
+ *   ③ 失败只认引擎的 reason 闭集（compareFailureText），不解析 message。
+ */
+function DocCompareView({ seed, onClose }) {
+  const [left, setLeft] = reactExports.useState(seed?.left);
+  const [right, setRight] = reactExports.useState(seed?.right);
+  const [files, setFiles] = reactExports.useState([]);
+  const [filesError, setFilesError] = reactExports.useState("");
+  const [filesTruncated, setFilesTruncated] = reactExports.useState(false);
+  const [result, setResult] = reactExports.useState(void 0);
+  const [loading, setLoading] = reactExports.useState(false);
+  const [failure, setFailure] = reactExports.useState(void 0);
+  const [syncScroll, setSyncScroll] = reactExports.useState(true);
+  const [activeRow, setActiveRow] = reactExports.useState(-1);
+  const [expandedRuns, setExpandedRuns] = reactExports.useState([]);
+  const seededRef = reactExports.useRef(false);
+
+  const loadFiles = reactExports.useCallback(async () => {
+    setFilesError("");
+    try {
+      const res = await window.kami.listCompareFiles();
+      setFiles(Array.isArray(res?.files) ? res.files : []);
+      setFilesTruncated(res?.truncated === true);
+    } catch (error) {
+      setFilesError(errorText(error));
+    }
+  }, []);
+  reactExports.useEffect(() => {
+    void loadFiles();
+  }, [loadFiles]);
+
+  const compare = reactExports.useCallback(async (leftSource, rightSource) => {
+    if (leftSource === void 0 || rightSource === void 0) return;
+    setLoading(true);
+    setFailure(void 0);
+    setResult(void 0);
+    setActiveRow(-1);
+    setExpandedRuns([]);
+    try {
+      const response = await window.kami.compareDocuments({ left: leftSource, right: rightSource });
+      if (response?.ok === false) {
+        setFailure({ reason: response.reason, message: response.message });
+        return;
+      }
+      const nextResult = response?.result;
+      setResult(nextResult);
+      /*
+       * 结果出来就把第一处差异设为当前处：否则计数显示「0 / N」，画面
+       * 上没有任何落点，用户不知道该从哪里开始读。
+       */
+      setActiveRow(changeRows(Array.isArray(nextResult?.rows) ? nextResult.rows : [])[0] ?? -1);
+    } catch (error) {
+      // 传输层失败没有引擎 reason：走兜底文案，不冒充任何一个闭集值。
+      setFailure({ reason: "unknown", message: errorText(error) });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  /* 从文件历史进来时两边都已预填 → 直接对照（用户点进来就是为了看差异）。 */
+  reactExports.useEffect(() => {
+    if (seededRef.current) return;
+    if (seed?.left === void 0 || seed?.right === void 0) return;
+    seededRef.current = true;
+    void compare(seed.left, seed.right);
+  }, [seed, compare]);
+
+  const rows = Array.isArray(result?.rows) ? result.rows : [];
+  const items = reactExports.useMemo(() => collapseEqualRuns(rows, { keep: 3 }), [rows]);
+  const changeIndices = reactExports.useMemo(() => changeRows(rows), [rows]);
+  const stats = result?.stats ?? { added: 0, removed: 0, changed: 0 };
+  const activePosition = changeIndices.indexOf(activeRow);
+
+  const pickSource = (side) => (source) => {
+    if (side === "left") setLeft(source);
+    else setRight(source);
+    // 换了来源，旧结果就是错的 —— 当场清掉，等用户重新点「开始对照」。
+    setResult(void 0);
+    setFailure(void 0);
+    setActiveRow(-1);
+  };
+  const swap = () => {
+    const nextLeft = right;
+    const nextRight = left;
+    setLeft(nextLeft);
+    setRight(nextRight);
+    if (result !== void 0 || failure !== void 0) void compare(nextLeft, nextRight);
+  };
+  const goToChange = (delta) => {
+    const next = nextChangeIndex(rows, activeRow, delta);
+    if (next < 0) return;
+    setActiveRow(next);
+    const nodes = document.querySelectorAll(`[data-dc-row="${next}"]`);
+    nodes.forEach((node) => node.scrollIntoView({ block: "center", behavior: "smooth" }));
+  };
+  /* Alt+↑/↓ 与工具栏按钮同一条路径（不做第二套导航实现）。 */
+  reactExports.useEffect(() => {
+    const onKeyDown = (event) => {
+      if (!event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      /*
+       * 来源弹层里有搜索框：Alt+方向键留给输入法/光标，不要被全局
+       * 导航劫持。contenteditable 也一并排除。
+       */
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']") !== null) {
+        return;
+      }
+      event.preventDefault();
+      goToChange(event.key === "ArrowDown" ? 1 : -1);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [rows, activeRow]);
+  const toggleRun = (runIndex) => {
+    setExpandedRuns((list) => (list.includes(runIndex) ? list.filter((value) => value !== runIndex) : [...list, runIndex]));
+  };
+
+  const renderCell = (segments, lineNo, side) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `dc-cell dc-cell-${side}`, children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-line-no", "aria-hidden": "true", children: lineNo === null || lineNo === void 0 ? "" : lineNo }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-line-text", children: segments.map((segment, index) => /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `dc-seg dc-seg-${segment.kind}`, children: segment.text }, index)) })
+  ] });
+  const renderRow = (row, index, side) => {
+    const className = `dc-row dc-row-${row.kind}${index === activeRow ? " dc-row-active" : ""}`;
+    const leftCell = renderCell(row.left, row.leftNo, "left");
+    const rightCell = renderCell(row.right, row.rightNo, "right");
+    return /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+      className,
+      "data-dc-row": index,
+      children: side === "left" ? leftCell : side === "right" ? rightCell : [leftCell, rightCell]
+    }, `${side}-${index}`);
+  };
+  const renderItems = (side) => items.map((item, itemIndex) => {
+    if (item.type === "collapsed" && !expandedRuns.includes(itemIndex)) {
+      return /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+        type: "button",
+        className: "dc-collapsed",
+        "data-dc-collapsed": itemIndex,
+        onClick: () => toggleRun(itemIndex),
+        children: ["⋯ 相同段落 ", item.hidden, " 行 · 点击展开"]
+      }, `collapsed-${side}-${itemIndex}`);
+    }
+    return item.rows.map((entry) => renderRow(entry.row, entry.index, side));
+  });
+
+  const toolbar = result === void 0
+    ? null
+    : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-toolbar", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+          className: "dc-stats",
+          role: "status",
+          "aria-live": "polite",
+          "aria-label": `新增 ${stats.added} 处，删除 ${stats.removed} 处，修改 ${stats.changed} 处`,
+          title: `新增 ${stats.added} 处，删除 ${stats.removed} 处，修改 ${stats.changed} 处`,
+          children: statsText(stats)
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-nav", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "mini-btn",
+            disabled: changeIndices.length === 0,
+            onClick: () => goToChange(-1),
+            title: "上一处变更（Alt+↑）",
+            "aria-label": "上一处变更",
+            children: "↑ 上一处"
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "mini-btn",
+            disabled: changeIndices.length === 0,
+            onClick: () => goToChange(1),
+            title: "下一处变更（Alt+↓）",
+            "aria-label": "下一处变更",
+            children: "↓ 下一处"
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "dc-nav-count", children: changeIndices.length === 0 ? "无变更" : `${Math.max(activePosition + 1, 0)} / ${changeIndices.length}` })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: `mini-btn${syncScroll ? " active" : ""}`,
+          "aria-pressed": syncScroll,
+          onClick: () => setSyncScroll((value) => !value),
+          children: syncScroll ? "同步滚动：开" : "同步滚动：关"
+        })
+      ] });
+
+  const banners = [];
+  if (result?.identical === true) {
+    banners.push(/* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-banner dc-banner-ok", role: "status", children: "两份文档内容完全相同。" }, "identical"));
+  }
+  if (result?.truncated === true) {
+    banners.push(/* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-banner dc-banner-warn", role: "status", children: docCompareTruncatedText(result.truncatedReason) }, "truncated"));
+  }
+
+  const body = loading
+    ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-state", role: "status", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Spinner, { size: 14 }),
+        "正在对照两份文档…"
+      ] })
+    : failure !== void 0
+      ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-state", children: /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: compareFailureText(failure.reason, failure.message), onRetry: () => void compare(left, right) }) })
+      : result === void 0
+        ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-state", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "选择左右两侧的来源，再点「开始对照」。" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "两侧可以是工作区里的文件，也可以是文件历史里的一版快照。" })
+          ] })
+        : result.identical
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-state", children: /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "没有差异 —— 两份文档逐段相同。" }) })
+          : syncScroll
+            ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-grid", "data-dc-scroll": "sync", children: renderItems("both") })
+            : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-panes", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-pane", "data-dc-pane": "left", "aria-label": "左侧文档", children: renderItems("left") }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-pane", "data-dc-pane": "right", "aria-label": "右侧文档", children: renderItems("right") })
+              ] });
+
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "doc-compare-view", "data-doc-compare": true, children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "dc-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "icon-button", onClick: onClose, "aria-label": "返回", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 16 }),
+        "返回"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-title", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "文档对照" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "并排看两份文档的差异；按变更跳转，相同段落自动折叠。" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        /*
+         * 已经有结果时，用户的任务是「读」—— 主按钮降为 mini，改叫「重新对照」，
+         * 不再和正文抢视觉重心。来源一变更结果就被清空，语义不会丢。
+         */
+        className: result === void 0 ? "primary-btn" : "mini-btn",
+        disabled: left === void 0 || right === void 0 || loading,
+        onClick: () => void compare(left, right),
+        children: loading ? "对照中…" : result === void 0 ? "开始对照" : "重新对照"
+      })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-sources", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(CompareSourcePicker, {
+        label: "左侧",
+        source: left,
+        files,
+        filesError,
+        filesTruncated,
+        onReloadFiles: loadFiles,
+        onPick: pickSource("left")
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        className: "mini-btn dc-swap",
+        onClick: swap,
+        disabled: left === void 0 && right === void 0,
+        "aria-label": "左右互换",
+        children: "⇄"
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(CompareSourcePicker, {
+        label: "右侧",
+        source: right,
+        files,
+        filesError,
+        filesTruncated,
+        onReloadFiles: loadFiles,
+        onPick: pickSource("right")
+      })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-stage", children: [
+      toolbar,
+      banners,
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "dc-body", children: body }),
+      result !== void 0 && !result.identical && changeIndices.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "dc-footnote", children: ["共 ", changeIndices.length, " 处差异 · 已到末尾"] })
+    ] })
+  ] });
+}
+
+function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPending, focusPath, onOpenArtifacts, onCompare }) {
   const [list, setList] = reactExports.useState(void 0);
   const [listError, setListError] = reactExports.useState(void 0);
   /* #568 第三十九轮 F10：文件名过滤（子串，前端）。 */
@@ -78053,6 +78557,28 @@ function FileHistoryView({ onClose, sessions, onToast, onOpenReview, reviewPendi
                   disabled: content === void 0,
                   onClick: () => void copy(content ?? ""),
                   children: copied ? /* @__PURE__ */ jsxRuntimeExports.jsx(IconCheck, { size: 13 }) : /* @__PURE__ */ jsxRuntimeExports.jsx(IconCopy, { size: 13 })
+                }),
+                /*
+                 * #667：把这一版和磁盘上的当前文件并排对照。
+                 * 入口只加这一个按钮，**不碰既有的选中 / 还原逻辑** —— 左侧是
+                 * 快照、右侧是当前文件，两个来源都原样交给对照台。
+                 */
+                onCompare !== void 0 && selectedVersion !== void 0 && selectedEntry !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                  type: "button",
+                  className: "mini-btn",
+                  disabled: selectedVersion.broken === true || selectedEntry.exists === false,
+                  title: selectedEntry.exists === false ? "文件已不在磁盘上，无法和当前文件对照" : "把这一版和磁盘上的当前文件并排对照",
+                  onClick: () => onCompare({
+                    left: {
+                      kind: "version",
+                      key: selectedEntry.key,
+                      versionId: selectedVersion.id,
+                      name: selectedEntry.name,
+                      at: selectedVersion.at
+                    },
+                    right: { kind: "file", path: selectedEntry.path, name: selectedEntry.name }
+                  }),
+                  children: "和当前文件对照"
                 }),
                 /* 还原是**可逆**动作（当前内容先留一版），所以不用 danger 色、用 mini-btn。 */
                 !confirming && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
@@ -80382,6 +80908,7 @@ function paletteActionEntries(ctx) {
     { id: "action:session-search", title: "会话检索", subtitle: "在最近 200 个会话的正文里找，可跳回原消息", keywords: ["检索", "搜索", "查找", "会话", "历史", "search", "find"], run: ctx.openSearch },
     { id: "action:report", title: "打开成稿", subtitle: "选资料，先生成带来源的大纲，再产出 Word", keywords: ["成稿", "报告", "周报", "资料", "report", "compose", "docx"], run: ctx.openReport },
     { id: "action:knowledge", title: "打开资料问答", subtitle: "用工作区资料回答，引用可点开", keywords: ["问答", "知识库", "资料", "检索", "knowledge", "ask", "qa"], run: ctx.openKnowledge },
+    { id: "action:doc-compare", title: "打开文档对照", subtitle: "并排看两份文档的差异，按变更跳转", keywords: ["文档", "对照", "对比", "差异", "比较", "diff", "compare", "document"], run: ctx.openDocCompare },
     { id: "action:plan-book", title: "打开计划书", subtitle: "可编辑、可查看版本、可执行", keywords: ["计划书", "计划", "步骤", "plan", "book"], run: ctx.openPlanBook },
     { id: "action:skills", title: "打开专家 · 技能 · 连接器", keywords: ["专家", "技能", "连接器", "mcp", "skills"], run: ctx.openSkills },
     { id: "action:automations", title: "打开自动化", keywords: ["自动化", "定时", "任务", "automation"], run: ctx.openAutomations },
@@ -83029,6 +83556,18 @@ function App() {
     setView("knowledge");
   }, [view]);
   /*
+   * 文档对照台（#667）：命令面板与「文件历史 → 和当前文件对照」共用这一个动作。
+   * 入口可以带 seed（左右两侧预填）；命令面板不带，进去再选。
+   * 返回时回到进入前的页面 —— 从文件历史进来就回文件历史（与变更审阅同口径）。
+   */
+  const [docCompareSeed, setDocCompareSeed] = reactExports.useState(void 0);
+  const openDocCompare = reactExports.useCallback((seed) => {
+    // 命令面板的 run 不接受参数，但防一手「被当成 onClick 传了事件对象」。
+    setDocCompareSeed(seed !== null && typeof seed === "object" && seed.left !== void 0 ? seed : void 0);
+    setReturnView(view === "chat" ? "chat" : view === "file-history" ? "file-history" : view === "library" ? "library" : "home");
+    setView("doc-compare");
+  }, [view]);
+  /*
    * 命中 → 打开会话 → 定位。顺序上先登记定位请求再 await resumeTask：
    * ChatView 切换过去时就能看到请求，不必等第二次 setState 才触发定位。
    */
@@ -83177,6 +83716,7 @@ function App() {
       openSearch,
       openReport,
       openKnowledge,
+      openDocCompare,
       openSkills: () => openSkillsAt("skills"),
       openAutomations,
       openCompare,
@@ -83288,7 +83828,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -83638,6 +84178,14 @@ function App() {
         onToast: showToast
       }
     ),
+    view === "doc-compare" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      DocCompareView,
+      {
+        // seed 只在从文件历史进入时带；命令面板进入时为空，进去再选。
+        seed: docCompareSeed,
+        onClose: () => setView(returnView)
+      }
+    ),
     view === "search" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       SearchView,
       {
@@ -83659,7 +84207,10 @@ function App() {
         reviewPending,
         // 资料库详情的「版本历史」带过来的目标文件；匹配到才改选中（见该组件内注释）。
         focusPath: fileHistoryFocus,
-        onOpenArtifacts: openLibraryWithKeyword
+        onOpenArtifacts: openLibraryWithKeyword,
+        // #667：把选中版本与磁盘上的当前文件并排对照（入口只加这一个回调，
+        // 既有选中 / 还原逻辑一行不动）。
+        onCompare: openDocCompare
       }
     ),
     view === "review" && /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -83708,6 +84259,8 @@ function App() {
         onNewTask: newTask,
         onContinue: continueArtifact,
         onOpenHistory: openFileHistory,
+        // 资料库产物 → 对照台：左侧预填这份产物，右侧留给用户选择。
+        onCompareArtifact: (source) => openDocCompare({ left: source }),
         onToast: showToast,
         initialKeyword: libraryInitialKeyword
       }

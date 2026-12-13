@@ -251,6 +251,25 @@ const INVOKE = {
    */
   fileHistoryRestore: "versions:restore",
   /**
+   * 文档对照台（#667）：「工作区文件」来源清单。入参无，返回
+   * `{ files: [{ path, name, dir, size, mtime }], truncated, skipped }`。
+   *
+   * **拉式**：打开对照台、展开左侧来源选择器时才调用。只 stat 不读正文；
+   * `truncated` 表示还有文件没列出来（上限 200 条），界面必须如实说明。
+   * 工作区根取 daemon 的 `currentBucket.cwd`，**不接受渲染层传入**。
+   */
+  docCompareListFiles: "doc-compare:list-files",
+  /**
+   * 对照两份文档。入参 `{ left, right }`，两侧都是
+   * `{ kind:"file", path } | { kind:"version", key, versionId }`；
+   * 成功 `{ ok:true, result }`，失败 `{ ok:false, reason, message }`
+   * （reason 是 `doc-compare.js` 的 FAILURE_REASONS 闭集，界面据此选文案）。
+   *
+   * 文件来源的工作区根同样取 daemon 的 `currentBucket.cwd` —— 渲染层传来的
+   * 只有相对路径，越界与符号链接由引擎拒绝。
+   */
+  docCompare: "doc-compare:compare",
+  /**
    * 变更审阅台（按**变更**列队，与按文件组织的文件历史互补）。
    *
    * **拉式**：用户打开「变更审阅」页面时才调用，不挂推送、不进 run 边界热路径。
