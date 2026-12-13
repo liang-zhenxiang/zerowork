@@ -22820,3 +22820,499 @@ html[data-sidebar-density='compact'] .space-group-header {
 .backup-list-wrap {
 	align-items: flex-start;
 }
+
+/* ── §75 文档对照台（#667 双栏对齐与变更导航） ─────────────────────── */
+/*
+ * 颜色纪律：diff 底色一律由 --danger / --ok 与透明色 mix 出来，不新增字面量
+ * （docs/DESIGN.md 的禁止清单：硬编码颜色在深色下不可读）。行号与段外文字
+ * 用 --text-secondary / --text-faint，保证浅色与深色两档都成立。
+ */
+.doc-compare-view {
+	/* 与 .home / .settings 同口径：作为 .app 的 flex 子项要主动占满内容列。
+	   漏掉 flex 时它会按内容宽度收缩，右侧留下一条空白（截图上很明显）。 */
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+	background: var(--bg);
+	color: var(--text);
+}
+
+.dc-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2) var(--space-4);
+	padding: var(--space-4) var(--space-6);
+	border-bottom: 1px solid var(--border);
+}
+.dc-head .icon-button {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+.dc-title {
+	flex: 1;
+	min-width: 0;
+}
+.dc-title h1 {
+	margin: 0;
+	font-size: var(--text-emphasis);
+}
+.dc-title p {
+	margin: var(--space-1) 0 0;
+	color: var(--text-secondary);
+	font-size: var(--text-list);
+}
+
+/* 两个来源选择器 + 中间的交换按钮：窄窗换行，选择器各自占满一行。 */
+.dc-sources {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-6);
+	border-bottom: 1px solid var(--border);
+	flex-wrap: wrap;
+}
+.dc-picker {
+	position: relative;
+	flex: 1 1 260px;
+	min-width: 0;
+}
+.dc-swap {
+	flex: none;
+}
+.dc-picker-trigger {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-1);
+	color: var(--text);
+	font: inherit;
+	font-size: var(--text-list);
+	text-align: left;
+	cursor: pointer;
+}
+.dc-picker-trigger:hover {
+	background: var(--bg-hover);
+}
+.dc-picker-label {
+	flex: none;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.dc-picker-value {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 弹层：绝对定位在触发按钮下方；不借 .ws-backdrop（容器带 containment 会被裁掉）。 */
+.dc-picker-pop {
+	position: absolute;
+	z-index: 20;
+	top: calc(100% + var(--space-2));
+	left: 0;
+	right: 0;
+	display: flex;
+	flex-direction: column;
+	max-height: min(60vh, 460px);
+	overflow: hidden;
+	background: var(--surface-1);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-md);
+}
+.dc-picker-tabs {
+	display: flex;
+	gap: 2px;
+	padding: var(--space-1);
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-chip);
+}
+.dc-picker-tab {
+	flex: 1;
+	padding: var(--space-1) var(--space-2);
+	border: none;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: var(--text-meta);
+	cursor: pointer;
+}
+.dc-picker-tab:hover {
+	background: var(--bg-hover);
+}
+/* 选中态双通道：抬升面 + 字重（与 .rv-filter-btn 同一手法）。 */
+.dc-picker-tab.is-active {
+	background: var(--surface-1);
+	box-shadow: var(--shadow-sm);
+	font-weight: 500;
+}
+.dc-picker-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-height: 0;
+	overflow: auto;
+	padding: var(--space-3);
+}
+.dc-picker-search {
+	padding: var(--space-1) var(--space-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg);
+	color: var(--text);
+	font: inherit;
+	font-size: var(--text-meta);
+}
+.dc-picker-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-height: 0;
+}
+.dc-picker-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-1) var(--space-2);
+	border: none;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: var(--text-list);
+	text-align: left;
+	cursor: pointer;
+}
+.dc-picker-row:hover {
+	background: var(--bg-hover);
+}
+.dc-picker-row.selected {
+	background: var(--row-selected);
+}
+.dc-picker-row.is-broken {
+	opacity: 0.5;
+	cursor: default;
+}
+.dc-picker-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.dc-picker-meta {
+	flex: none;
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+	font-variant-numeric: tabular-nums;
+}
+.dc-picker-note {
+	margin: 0;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+.dc-picker-back {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+/* 工具栏：统计 / 上一处下一处 / 同步滚动开关 —— 横向可滚，不折行挤压按钮。
+   两端对齐：统计在左，导航与开关在右，避免「左挤右空」。 */
+.dc-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-2) var(--space-6);
+	border-bottom: 1px solid var(--border);
+	overflow-x: auto;
+	white-space: nowrap;
+}
+.dc-stats {
+	flex: none;
+	font-family: var(--font-mono);
+	font-size: var(--text-list);
+	font-variant-numeric: tabular-nums;
+}
+.dc-nav {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: none;
+}
+.dc-nav-count {
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	font-variant-numeric: tabular-nums;
+}
+.dc-toolbar .mini-btn {
+	flex: none;
+}
+/*
+ * 同步滚动是一个「状态开关」，不是主操作：.mini-btn.active 的实心品牌底
+ * 在整屏里过于抢眼（深色下尤其），这里改成浅底 + 品牌色描边。
+ */
+.dc-toolbar .mini-btn.active {
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+	color: var(--text);
+}
+.dc-toolbar .mini-btn.active:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* 横幅：identical / truncated。颜色只是第二通道，文字本身说清事实。 */
+.dc-banner {
+	margin: var(--space-2) var(--space-6) 0;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	font-size: var(--text-meta);
+}
+.dc-banner-ok {
+	border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+	background: color-mix(in srgb, var(--ok) 8%, transparent);
+}
+.dc-banner-warn {
+	border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
+	background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+
+/*
+ * 「纸面」：工具栏、横幅与差异内容共处一张卡片。
+ *
+ * 不加这一层时，差异行直接铺在极光画布上，内容一少整屏就是空白 ——
+ * 看起来像调试表格而不是一个可读的审阅界面。卡片让空白变成留白，
+ * 也让内联 diff 的 tint 有一个稳定的白底可对比。
+ */
+.dc-stage {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	align-self: center;
+	width: calc(100% - var(--space-6) * 2);
+	max-width: 1280px;
+	margin: var(--space-3) 0 var(--space-4);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+	overflow: hidden;
+}
+.dc-body {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.dc-state {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	padding: var(--space-6);
+	color: var(--text-secondary);
+	text-align: center;
+}
+.dc-state p {
+	margin: 0;
+	font-size: var(--text-list);
+}
+
+/*
+ * 同步滚动「开」：单一滚动容器里的两栏网格 —— 行高取两格最大，左右天然对齐。
+ * 关掉时换成 .dc-panes 的两个独立窗格（见组件注释里为什么用两种渲染表达开关）。
+ */
+.dc-grid {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	padding-bottom: var(--space-6);
+}
+.dc-panes {
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 1px;
+	background: var(--border);
+}
+.dc-pane {
+	min-height: 0;
+	overflow: auto;
+	background: var(--bg);
+	padding-bottom: var(--space-6);
+}
+
+.dc-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	align-items: stretch;
+	border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.dc-cell {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+	padding: 2px var(--space-3);
+	font-family: var(--font-mono);
+	font-size: var(--text-list);
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+/* 行号弱化：它是导航辅助，不是正文（DESIGN §7 的层级纪律）。 */
+.dc-line-no {
+	flex: none;
+	min-width: 2.4em;
+	text-align: right;
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+	font-variant-numeric: tabular-nums;
+	user-select: none;
+}
+.dc-line-text {
+	flex: 1;
+	min-width: 0;
+}
+
+/*
+ * 三态：底色只是第二通道 —— del 带删除线、ins 带下划线，灰度下也分得开。
+ * 文字色固定 --text：--danger / --ok 自带的文字色对比不足（与 .rv-hunk-line
+ * 同一条理由），且不该随规则顺序漂移。
+ *
+ * tint 取 24% 而不是更低：浅色主题的纸面是冷白，16% 的色块几乎读不出来；
+ * 行级侧条只在行首，长段落里的改动要靠内联 tint 才看得见。
+ */
+.dc-seg {
+	border-radius: 2px;
+}
+.dc-seg-del {
+	background: color-mix(in srgb, var(--danger) 24%, transparent);
+	color: var(--text);
+	text-decoration: line-through;
+	text-decoration-color: color-mix(in srgb, var(--danger) 70%, transparent);
+}
+.dc-seg-ins {
+	background: color-mix(in srgb, var(--ok) 24%, transparent);
+	color: var(--text);
+	text-decoration: underline;
+	text-decoration-color: color-mix(in srgb, var(--ok) 60%, transparent);
+}
+.dc-row-delete .dc-cell-left {
+	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--danger) 55%, transparent);
+}
+.dc-row-insert .dc-cell-right {
+	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--ok) 55%, transparent);
+}
+/* 修改行统一成「旧 = danger / 新 = ok」，与内联片段同色，不另引入第三种强调色。 */
+.dc-row-change .dc-cell-left {
+	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--danger) 55%, transparent);
+}
+.dc-row-change .dc-cell-right {
+	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--ok) 55%, transparent);
+}
+/* 左右两栏相隔半屏时，hover 让整行一起亮，帮助找对应关系。 */
+.dc-row:hover {
+	background: var(--bg-hover);
+}
+/* 同步滚动的单网格没有 .dc-panes 的 gap，靠中缝补一条分隔。 */
+.dc-grid .dc-cell-right {
+	border-left: 1px solid var(--border);
+}
+/* 跳到的那一行：品牌色浅底 + 左描边，两个通道同时表达「当前处」。 */
+.dc-row-active,
+.dc-row-active:hover {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+.dc-row-active .dc-cell-left {
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* 结尾提示：四行差异之后整屏空白时，告诉用户「已经到底了」。 */
+.dc-footnote {
+	flex: none;
+	padding: var(--space-2) var(--space-3);
+	border-top: 1px solid var(--border);
+	color: var(--text-faint);
+	font-size: var(--text-meta);
+	text-align: center;
+}
+
+/* 相同段落折叠条：整行可点，说明「藏了几行」而不是一个无语义的省略号。 */
+.dc-collapsed {
+	display: block;
+	width: 100%;
+	margin: 0;
+	padding: var(--space-1) var(--space-3);
+	border: none;
+	border-bottom: 1px dashed var(--border);
+	background: transparent;
+	color: var(--text-secondary);
+	font: inherit;
+	font-size: var(--text-meta);
+	text-align: left;
+	cursor: pointer;
+}
+.dc-collapsed:hover {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+
+/* 窄窗（<900px）：每行上下堆叠，左右各带一个侧标；两个窗格也上下排。 */
+@media (max-width: 900px) {
+	.dc-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.dc-cell-left::before,
+	.dc-cell-right::before {
+		flex: none;
+		color: var(--text-faint);
+		font-size: var(--text-meta);
+		font-family: var(--font-sans, inherit);
+	}
+	.dc-cell-left::before {
+		content: "左";
+	}
+	.dc-cell-right::before {
+		content: "右";
+	}
+	.dc-panes {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+	}
+	.dc-head,
+	.dc-sources,
+	.dc-toolbar {
+		padding-left: var(--space-4);
+		padding-right: var(--space-4);
+	}
+	.dc-banner {
+		margin-left: var(--space-4);
+		margin-right: var(--space-4);
+	}
+	.dc-stage {
+		width: calc(100% - var(--space-4) * 2);
+		margin: var(--space-2) 0 var(--space-3);
+	}
+}

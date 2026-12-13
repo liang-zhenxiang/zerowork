@@ -68,6 +68,8 @@ import {
 	readVersionFile,
 	restoreVersion,
 } from "./version-store.js";
+import { compareDocuments } from "./doc-compare.js";
+import { listComparableFiles } from "./doc-compare-sources.js";
 import {
 	REVIEW_MAX_BYTES,
 	buildReviewEntries,
@@ -5370,6 +5372,22 @@ const handlers = {
       onAudit: writeAuditRecord,
     });
   },
+  /*
+   * 文档对照台（#667）：来源清单与对照。两条都是**拉式**（打开对照台 / 展开
+   * 来源选择器时才走），不进 run 边界热路径。
+   *
+   * 工作区根**只取 `currentBucket.cwd`**，不接受渲染层传入 —— 渲染层是半可信
+   * 环境，让它指定根等于把「工作区边界」交给页面。对照失败一律用返回值表达
+   *（`{ ok:false, reason, message }`，reason 是 doc-compare.js 的闭集），
+   * 与引擎契约同源。
+   */
+  [INVOKE.docCompareListFiles]: async () => listComparableFiles(currentBucket.cwd),
+  [INVOKE.docCompare]: async ([input]) =>
+    compareDocuments({
+      left: input?.left,
+      right: input?.right,
+      workspaceDir: currentBucket.cwd,
+    }),
   /*
    * 变更审阅台：按**变更**列队（每个文件最近一次被覆盖 = 一条）。同样是拉式，
    * 只读版本 meta；状态文件在 `<config>/review-state.json`（审阅状态与版本存储
