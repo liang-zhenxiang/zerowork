@@ -2,8 +2,8 @@
  * 文档对照台（#667）的真实 Electron 用例。
  *
  * 只验证「只有真跑起来才暴露」的那层接线：命令面板入口、两个来源选择器、双栏
- * 渲染、统计与引擎同口径、变更导航、同步滚动开关、浅色/深色截图，以及文件历史
- * 详情里的「和当前文件对照」入口。
+ * 渲染、统计与引擎同口径、变更导航、同步滚动开关、浅色/深色截图、文件历史
+ * 详情里的「和当前文件对照」入口，以及审阅单导出后的 docx 重新解析与重名不覆盖。
  *
  * 引擎的对齐 / 内联差异 / 上限由 `tests/unit/doc-compare.test.mjs` 覆盖；来源
  * 清单的递归 / 跳过目录 / 截断由 `tests/unit/doc-compare-sources.test.mjs` 覆盖。
@@ -19,8 +19,9 @@
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import JSZip from "jszip";
 import { versionsDir } from "../../src/main/daemon/config-paths.js";
 import { compareDocuments } from "../../src/main/daemon/doc-compare.js";
 import { listVersionFiles, readVersionFile, recordVersion } from "../../src/main/daemon/version-store.js";
@@ -195,6 +196,16 @@ const setTheme = async (pref) => {
 		{ timeout: 5_000, desc: `data-theme 切到 ${pref}` },
 	);
 };
+
+/** 内置 Python 运行时是否就绪（审阅单导出需要它；未就绪时整条 check 跳过）。 */
+async function readyPython() {
+	const info = await win.evaluate(async () => {
+		const snapshot = await globalThis.kami.runtimesSnapshot();
+		const item = (snapshot?.items ?? []).find((entry) => entry.id === "python");
+		return { kind: item?.status?.kind, exe: item?.executable };
+	});
+	return info.kind === "ready" && info.exe ? info : null;
+}
 
 /** 改窗口尺寸并等布局稳定（与 gui-library-gallery 同一手法）。 */
 async function resizeWindow(width, height) {
@@ -552,6 +563,96 @@ await h.check("⑨ AI 变更说明：mock 模型生成解释，引用可点击�
 	assert.ok(marked.text.length > 0, "高亮片段为空");
 	assert.ok(Number(marked.row) >= 0, `当前行下标不合法：${marked.row}`);
 	await h.shoot("doc-compare-explain-light");
+	/* 浅色 / 深色各一张，都带上引用高亮与解释（PRD #669 的截图要求）。 */
+	await setTheme("dark");
+	await h.shoot("doc-compare-explain-dark");
+	await setTheme("light");
+});
+
+/* ══ ⑩ 审阅单导出 ════════════════════════════════════════════════════ */
+await h.check("⑩ 导出审阅单：docx 可重新解析，重名不覆盖", async () => {
+	const label = "⑩ 导出审阅单：docx 可重新解析，重名不覆盖";
+	const py = await readyPython();
+	if (py === null) {
+		h.skip(label, "Python 运行时未就绪：审阅单导出需要内置运行时");
+	}
+
+	const before = await win.evaluate(() => ({
+		stats: document.querySelector(".dc-stats")?.textContent ?? "",
+		summary: document.querySelector(".dc-explain-summary")?.textContent ?? "",
+	}));
+	assert.notEqual(before.stats, "", "导出前应已有对照统计");
+	assert.match(before.summary, /改写/u, "导出前应已有 AI 变更说明");
+
+	assert.equal(await clickByText(".dc-head .mini-btn", "导出审阅单"), true, "「导出审阅单」不可点");
+	const first = join(cwd, "文档对照审阅单.docx");
+	await waitUntil(() => (existsSync(first) ? true : null), {
+		timeout: 90_000,
+		interval: 500,
+		desc: "审阅单写入工作区",
+	});
+	const zip = await JSZip.loadAsync(readFileSync(first));
+	const xml = await zip.file("word/document.xml").async("string");
+	/* docx 会把一句话拆进多个 w:t；先拼回纯文本再断言。 */
+	const text = [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/gu)].map((match) => match[1]).join("");
+	/*
+	 * 引擎会在中文与拉丁字符之间补空格（字体切换），断言前先去掉全部空白 ——
+	 * 否则「周报.md」会被读成「周报 .md」，测试守的是内容而不是排版。
+	 */
+	const flat = text.replace(/\s+/gu, "");
+	const flatStats = before.stats.replace(/\s+/gu, "");
+	assert.match(flat, /文档对照审阅单/u, "审阅单缺少标题");
+	assert.match(flat, /周报\.md/u, "审阅单缺少来源文件名");
+	assert.ok(flat.includes(flatStats), `审阅单统计应与对照台一致：期望 ${before.stats}`);
+	assert.match(flat, /旧版：营收900万。/u, "审阅单缺少差异原文");
+	assert.ok(flat.includes(before.summary.replace(/\s+/gu, "")), "审阅单缺少 AI 变更说明");
+	assert.match(flat, /h0·(左侧|右侧)/u, "审阅单缺少引用出处");
+
+	/* PRD 的验收口径：用项目既有的 officeparser 再读一遍（不能只有 ZIP 能解）。 */
+	const { parseOffice } = await import("officeparser");
+	const ast = await parseOffice(first);
+	const { value } = await ast.to("text");
+	const parsed = String(value).replace(/\s+/gu, "");
+	assert.match(parsed, /文档对照审阅单/u, "officeparser 重新解析应能读出标题");
+	assert.match(parsed, /周报\.md/u, "officeparser 重新解析应能读出两侧来源");
+
+	/* 审计真的写了导出事件，且没有把正文 / 引文抄进日志。 */
+	const auditText = await waitUntil(
+		() => {
+			try {
+				const dir = join(h.CONFIG_DIR, "logs", "audit");
+				const content = readdirSync(dir)
+					.filter((name) => name.endsWith(".jsonl"))
+					.map((name) => readFileSync(join(dir, name), "utf8"))
+					.join("");
+				return content.includes("生成文档对照审阅单") ? content : null;
+			} catch {
+				return null;
+			}
+		},
+		{ timeout: 10_000, interval: 300, desc: "导出审计写入" },
+	);
+	assert.ok(!auditText.includes("这一处把旧的说法"), "审计不应包含正文或引文");
+
+	/* 等按钮恢复（文件先于 IPC 返回落盘），再导出第二份。 */
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				[...document.querySelectorAll(".dc-head .mini-btn")].some(
+					(node) => (node.textContent ?? "").includes("导出审阅单") && node.disabled !== true,
+				),
+			),
+		{ timeout: 30_000, desc: "导出按钮恢复可用" },
+	);
+	assert.equal(await clickByText(".dc-head .mini-btn", "导出审阅单"), true, "第二次「导出审阅单」不可点");
+	const second = join(cwd, "文档对照审阅单（2）.docx");
+	await waitUntil(() => (existsSync(second) ? true : null), {
+		timeout: 90_000,
+		interval: 500,
+		desc: "第二次导出追加（2）",
+	});
+	assert.equal(existsSync(first), true, "第二次导出覆盖/删除了第一份审阅单");
+	await h.shoot("doc-compare-export-light");
 });
 
 await h.finish();
