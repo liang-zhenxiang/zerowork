@@ -76085,7 +76085,7 @@ function LibraryCard({ artifact, now, onOpen, selectedMode = false, selected = f
  * - 版本历史：懒加载清单并按归一化路径匹配；匹配不到就说「没有留下版本」；
  * - 继续修改：只在来源 cwd 内且文件仍在时可用 —— 不为「改任意路径」新开读通道。
  */
-function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession, onOpenHistory, onContinue, onOpenExternal, onToast }) {
+function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession, onOpenHistory, onCompare, onContinue, onOpenExternal, onToast }) {
   const type = artifactType(artifact);
   const isUrl2 = type === "url";
   const sessions = Array.isArray(artifact.sessions) ? artifact.sessions : [];
@@ -76186,6 +76186,14 @@ function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession
           /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "lib-detail-label", children: "版本历史" }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "lib-detail-actions", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: historyKey === void 0, onClick: () => onOpenHistory(artifact.path), children: "查看版本历史" }),
+            onCompare !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "mini-btn",
+              disabled: artifact.exists === false,
+              title: artifact.exists === false ? "产物已不在磁盘上，无法对照" : "把这份产物和另一份文档并排对照",
+              onClick: () => onCompare({ kind: "file", path: artifact.path, name: artifact.name }),
+              children: "与另一份对照"
+            }),
             historyError !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: loadHistory, children: "重试" })
           ] }),
           historyNote !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "lib-detail-note", children: historyNote })
@@ -76218,7 +76226,7 @@ function LibraryDetail({ artifact, onClose, onPreview, onReveal, onResumeSession
     ]
   }) });
 }
-function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArtifact, onOpenExternal, onNewTask, onContinue, onOpenHistory, onToast, initialKeyword }) {
+function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArtifact, onOpenExternal, onNewTask, onContinue, onOpenHistory, onCompareArtifact, onToast, initialKeyword }) {
   const [data, setData] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
   /*
@@ -76448,6 +76456,7 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
       onReveal: onRevealWorkspace,
       onResumeSession,
       onOpenHistory,
+      onCompare: onCompareArtifact,
       onContinue,
       onOpenExternal,
       onToast
@@ -83555,7 +83564,7 @@ function App() {
   const openDocCompare = reactExports.useCallback((seed) => {
     // 命令面板的 run 不接受参数，但防一手「被当成 onClick 传了事件对象」。
     setDocCompareSeed(seed !== null && typeof seed === "object" && seed.left !== void 0 ? seed : void 0);
-    setReturnView(view === "chat" ? "chat" : view === "file-history" ? "file-history" : "home");
+    setReturnView(view === "chat" ? "chat" : view === "file-history" ? "file-history" : view === "library" ? "library" : "home");
     setView("doc-compare");
   }, [view]);
   /*
@@ -84250,6 +84259,8 @@ function App() {
         onNewTask: newTask,
         onContinue: continueArtifact,
         onOpenHistory: openFileHistory,
+        // 资料库产物 → 对照台：左侧预填这份产物，右侧留给用户选择。
+        onCompareArtifact: (source) => openDocCompare({ left: source }),
         onToast: showToast,
         initialKeyword: libraryInitialKeyword
       }
