@@ -154,13 +154,13 @@
     "electron-updater": "^6.8.11",
     "jsonc-parser": "^3.3.1",
     "jszip": "3.10.2",
-    "koffi": "3.3.8",
+    "koffi": "3.4.1",
     "linkedom": "^0.18.15",
     "officeparser": "^8.9.0",
     "pdfjs-dist": "6.5.438",
     "turndown": "^7.2.5",
-    "typebox": "^1.4.7",
-    "undici": "8.14.0"
+    "typebox": "^1.4.8",
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@corbe30/fortune-excel": "^2.3.3",
