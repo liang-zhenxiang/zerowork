@@ -163,6 +163,7 @@ function main() {
 	runCheckWithSkip('CHANGELOG 已发布段落守卫', process.execPath, [
 		'scripts/check-changelog-sections.mjs',
 	]);
+	runCheck('类名冲突基线（无新增复合类冲突）', process.execPath, ['scripts/check-class-collisions.mjs']);
 
 	// 渲染层产物契约：需要先构建。没构建就明确跳过，不假装通过。
 	if (existsSync(path.join(ROOT, 'out/renderer/assets'))) {
