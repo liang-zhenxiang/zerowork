@@ -307,6 +307,43 @@ MCP 客户端是**按会话桶**创建的，真正的连接发生在**会话构�
 
 ---
 
+## CI 与夜间任务（2026-12-12 补录 43–49 轮踩坑）
+
+### e2e「BlobNotFound」两连红
+
+现象：`端到端 GUI 测试` job 失败，日志里只有 Azure `BlobNotFound`
+（artifact 上传竞态），没有任何 `[FAIL]` 断言。
+
+处置：`gh run rerun <run-id> --failed`。与 daemon / 代码无关，重跑自愈；
+连续两红就再 rerun 一次（46 轮实测两连红第三次自愈）。
+
+### 「Cannot access 'x' before initialization」
+
+现象：页面白屏，错误边界显示「界面渲染出错 …… TDZ」。
+
+根因：在既有组件加新功能时，新 useState / useMemo 声明落在首次引用之后。
+哨兵：`node scripts/check-state-order.mjs`（报告模式，新行号对照 git diff）。
+
+### 「新条目写进了已发布版本段落」
+
+现象：CI 静态检查失败，`check-changelog-sections` 报出文件与行号。
+
+根因：rebase 解决冲突后条目落在已发布 `[X.Y.Z]` 段落，或移动条目时留下
+双空行（守卫连段落尾部空行 diff 也拦）。
+
+处置：条目移入 `[Unreleased]` 对应分类，本地
+`npm run check:changelog` 过了再推。
+
+### GUI e2e 偶发「Target crashed」
+
+Electron 渲染进程崩溃（与代码无关）。重跑一次自愈；两连崩才考虑内存 /
+种子规模问题（如 120 轮长会话展开全部渲染 >10s，等待放宽 20s）。
+
+### 任务行 e2e 匹配不到
+
+侧栏会话行标题是 **firstUserText 派生**的（不是 session title）。
+种子与匹配文本对齐方式见 tests/e2e/SEEDS.md。
+
 ## 仍然没解决
 
 按 [SUPPORT.md](../SUPPORT.md) 的分流走：

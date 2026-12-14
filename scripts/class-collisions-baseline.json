@@ -1,0 +1,582 @@
+{
+  "ac-group": [
+    "CommandPalette",
+    "TitleBar"
+  ],
+  "ac-group-title": [
+    "CommandPalette",
+    "TitleBar"
+  ],
+  "ac-hint": [
+    "CommandPalette",
+    "TitleBar"
+  ],
+  "ac-icon": [
+    "CommandPalette",
+    "TitleBar"
+  ],
+  "ac-label": [
+    "CommandPalette",
+    "TitleBar"
+  ],
+  "ac-menu": [
+    "CommandPalette",
+    "TitleBar"
+  ],
+  "auto-badge": [
+    "AutomationRow",
+    "ChatView",
+    "LibraryCard",
+    "LibraryDetail",
+    "LibraryRow"
+  ],
+  "auto-badge-missed": [
+    "AutomationRow",
+    "ChatView",
+    "LibraryCard",
+    "LibraryDetail",
+    "LibraryRow"
+  ],
+  "auto-form-card": [
+    "AutomationForm",
+    "TemplatePicker"
+  ],
+  "auto-list": [
+    "AutomationsView",
+    "LibraryView",
+    "ProjectView"
+  ],
+  "auto-row": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "auto-row-main": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "auto-row-meta": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "auto-row-name": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "auto-row-ops": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "auto-row-text": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "auto-row-title": [
+    "AutomationRow",
+    "LibraryRow"
+  ],
+  "bar-btn-text": [
+    "AssistantActions",
+    "CompareView",
+    "ModelMenu",
+    "PdfPreview",
+    "ViewSwitcher"
+  ],
+  "case-cover-bar": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-bar-top": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-bars": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-line": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-line-lead": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-lines": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-sheet": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "case-cover-slide": [
+    "CaseCover",
+    "LibraryCover"
+  ],
+  "code-block": [
+    "CodeBlockCard",
+    "FileHistoryView",
+    "RuntimesSection"
+  ],
+  "code-block-copy": [
+    "CodeBlockCard",
+    "FileHistoryView"
+  ],
+  "code-block-head": [
+    "CodeBlockCard",
+    "FileHistoryView",
+    "RuntimesSection"
+  ],
+  "code-block-lang": [
+    "CodeBlockCard",
+    "FileHistoryView",
+    "RuntimesSection"
+  ],
+  "comp-bar": [
+    "CompositionBar",
+    "SnapshotBreakdown"
+  ],
+  "comp-dot": [
+    "CompositionBar",
+    "SnapshotBreakdown"
+  ],
+  "comp-legend": [
+    "CompositionBar",
+    "SnapshotBreakdown"
+  ],
+  "comp-seg": [
+    "CompositionBar",
+    "SnapshotBreakdown"
+  ],
+  "data-overview-label": [
+    "DataManagementSection",
+    "StorageMeter"
+  ],
+  "ex-badge-disabled": [
+    "ExpertCard",
+    "ExpertDetailModal"
+  ],
+  "ex-detail-avatar": [
+    "ExpertDetailModal",
+    "PackPreviewModal"
+  ],
+  "ex-modal": [
+    "ExpertDetailModal",
+    "LibraryDetail",
+    "PackPreviewModal"
+  ],
+  "ex-modal-close": [
+    "ExpertDetailModal",
+    "LibraryDetail",
+    "PackPreviewModal"
+  ],
+  "ex-modal-desc": [
+    "ExpertDetailModal",
+    "PackPreviewModal"
+  ],
+  "ex-modal-head": [
+    "ExpertDetailModal",
+    "LibraryDetail",
+    "PackPreviewModal"
+  ],
+  "ex-modal-mask": [
+    "ExpertDetailModal",
+    "LibraryDetail",
+    "PackPreviewModal"
+  ],
+  "ex-modal-name": [
+    "ExpertDetailModal",
+    "PackPreviewModal"
+  ],
+  "ex-modal-profession": [
+    "ExpertDetailModal",
+    "PackPreviewModal"
+  ],
+  "ex-modal-tags": [
+    "ExpertDetailModal",
+    "PackPreviewModal"
+  ],
+  "ex-modal-title": [
+    "ExpertDetailModal",
+    "LibraryDetail",
+    "PackPreviewModal"
+  ],
+  "ex-tag": [
+    "ExpertCard",
+    "ExpertDetailModal",
+    "PackPreviewModal"
+  ],
+  "fh-card": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-card-flag": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-card-head": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-card-meta": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-card-name": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-card-note": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-card-note-tail": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-confirm": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-confirm-error": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-confirm-text": [
+    "DocEditDetail",
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-file-note": [
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "fh-index-head": [
+    "FileHistoryView",
+    "ReviewView"
+  ],
+  "form-actions": [
+    "AddModelDialog",
+    "CustomForm"
+  ],
+  "help-item": [
+    "AboutSection",
+    "HelpSheet"
+  ],
+  "help-item-desc": [
+    "AboutSection",
+    "HelpSheet"
+  ],
+  "help-item-name": [
+    "AboutSection",
+    "HelpSheet"
+  ],
+  "icon-button": [
+    "DocCompareView",
+    "KnowledgeView",
+    "ReportComposerView"
+  ],
+  "key-input": [
+    "ProviderRow",
+    "ProxySection",
+    "WebSearchSection"
+  ],
+  "mcp-switch": [
+    "BehaviorSection",
+    "HooksSection",
+    "MemorySection",
+    "RuntimesSection",
+    "ServerRow",
+    "TeamSection",
+    "WatchRulesField"
+  ],
+  "mcp-switch-thumb": [
+    "BehaviorSection",
+    "HooksSection",
+    "MemorySection",
+    "RuntimesSection",
+    "ServerRow",
+    "TeamSection",
+    "WatchRulesField"
+  ],
+  "mcp-switch-track": [
+    "BehaviorSection",
+    "HooksSection",
+    "MemorySection",
+    "RuntimesSection",
+    "ServerRow",
+    "TeamSection",
+    "WatchRulesField"
+  ],
+  "menu-zone": [
+    "CompareView",
+    "FileHistoryView",
+    "ModelMenu",
+    "PlusMenu"
+  ],
+  "num-chips": [
+    "CustomForm",
+    "WatchRulesField"
+  ],
+  "plus-menu-item": [
+    "DocEditSwitch",
+    "PlusMenu"
+  ],
+  "pop-menu": [
+    "CompareView",
+    "FileHistoryView",
+    "HomeView",
+    "ModelMenu",
+    "PermissionMenu",
+    "PlusMenu",
+    "Sidebar"
+  ],
+  "rv-actions": [
+    "DocEditDetail",
+    "ReviewView"
+  ],
+  "rv-boundary": [
+    "DocEditDetail",
+    "ReviewView"
+  ],
+  "rv-boundary-text": [
+    "DocEditDetail",
+    "ReviewView"
+  ],
+  "rv-meta-stats": [
+    "DocEditDetail",
+    "ReviewView"
+  ],
+  "save-space-actions": [
+    "AddServerForm",
+    "AutomationForm",
+    "JsonEditor"
+  ],
+  "save-space-title": [
+    "AddServerForm",
+    "AutomationForm",
+    "JsonEditor",
+    "TemplatePicker"
+  ],
+  "seg-body": [
+    "Fold",
+    "PromptPreviewSection"
+  ],
+  "seg-card": [
+    "DataManagementSection",
+    "PromptPreviewSection"
+  ],
+  "seg-chars": [
+    "DataManagementSection",
+    "PromptPreviewSection"
+  ],
+  "seg-head": [
+    "DataManagementSection",
+    "PromptPreviewSection"
+  ],
+  "seg-tag": [
+    "DataManagementSection",
+    "PromptPreviewSection"
+  ],
+  "send-btn": [
+    "CompareView",
+    "Composer"
+  ],
+  "sr-only": [
+    "App",
+    "DocEditDetail",
+    "ExpertChip",
+    "ExpertsView",
+    "LibraryView",
+    "ReviewView",
+    "SkillsView"
+  ],
+  "ss-clear": [
+    "LibraryView",
+    "SearchView"
+  ],
+  "ss-field": [
+    "LibraryView",
+    "SearchView"
+  ],
+  "ss-field-icon": [
+    "LibraryView",
+    "SearchView"
+  ],
+  "ss-input": [
+    "LibraryView",
+    "SearchView"
+  ],
+  "st-": [
+    "AgentRow",
+    "TeamTaskPanel"
+  ],
+  "stat-card": [
+    "SkillCard",
+    "StatCard"
+  ],
+  "stat-err": [
+    "DiagnosticsView",
+    "Fold",
+    "GlobalShortcutRow",
+    "LlmDetail",
+    "StepDetail",
+    "StepRow"
+  ],
+  "stat-grid": [
+    "DiagnosticsView",
+    "SessionStatsSection",
+    "StatsView"
+  ],
+  "stat-label": [
+    "SkillCard",
+    "StatCard"
+  ],
+  "stat-ok": [
+    "DiagnosticsView",
+    "GlobalShortcutRow",
+    "LedgerRunView"
+  ],
+  "stat-table": [
+    "DiagnosticsView",
+    "SessionStatsSection",
+    "SnapshotBreakdown",
+    "StatsView"
+  ],
+  "stat-value": [
+    "SkillCard",
+    "StatCard"
+  ],
+  "stop-confirm-kbd": [
+    "CompareView",
+    "Composer"
+  ],
+  "task-diag-heading": [
+    "ContextSection",
+    "SessionOverview",
+    "TaskDiagnosticsPanel"
+  ],
+  "task-diag-kv": [
+    "SessionOverview",
+    "StepDetail"
+  ],
+  "task-diag-note": [
+    "CachePrefixNote",
+    "ContextSection",
+    "Fold",
+    "SessionOverview",
+    "StepDetail"
+  ],
+  "task-diag-note-line": [
+    "RestRow",
+    "StepBlock"
+  ],
+  "task-diag-num": [
+    "StepRow",
+    "ToolRow"
+  ],
+  "task-diag-section": [
+    "ContextSection",
+    "SessionOverview",
+    "TaskDiagnosticsPanel"
+  ],
+  "task-filter": [
+    "DataManagementSection",
+    "Sidebar"
+  ],
+  "task-rename-input": [
+    "ProjectView",
+    "Sidebar"
+  ],
+  "team-bar-close": [
+    "TeamStatusBar",
+    "TeamTaskPanel"
+  ],
+  "text-shimmer": [
+    "ChatView",
+    "CompactionPendingLine",
+    "CompareView",
+    "WaitingPendingLine"
+  ],
+  "todo-glyph": [
+    "AgentGlyph",
+    "TodoRow"
+  ],
+  "todo-ring": [
+    "AgentGlyph",
+    "TodoRow"
+  ],
+  "tool-dot": [
+    "TaskAgentCard",
+    "ToolEntry"
+  ],
+  "tool-head": [
+    "TaskAgentCard",
+    "TodoListCard",
+    "ToolEntry"
+  ],
+  "tool-summary": [
+    "TaskAgentCard",
+    "ToolEntry"
+  ],
+  "turn-agent": [
+    "CompareView",
+    "TurnHeader"
+  ],
+  "turn-duration": [
+    "CompareView",
+    "TurnHeader"
+  ],
+  "user-cancelled": [
+    "ChatView",
+    "CompareView"
+  ],
+  "ws-backdrop": [
+    "CompareView",
+    "HomeView",
+    "ModelMenu",
+    "PermissionMenu",
+    "PlusMenu",
+    "Sidebar",
+    "ViewSwitcher",
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-current": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-item": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-item-name": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-item-path": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-list": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-picker": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ],
+  "ws-popover": [
+    "WorkspacePicker",
+    "WorktreeChip"
+  ]
+}

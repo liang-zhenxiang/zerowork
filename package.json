@@ -145,7 +145,8 @@
     "test:gui:doc-edit-base": "node tests/e2e/gui-doc-edit-base.mjs",
     "test:gui:report-composer": "node tests/e2e/report-composer.mjs",
     "test:gui:knowledge": "node tests/e2e/knowledge-qa.mjs",
-    "test:gui:doc-compare": "node tests/e2e/doc-compare.mjs"
+    "test:gui:doc-compare": "node tests/e2e/doc-compare.mjs",
+    "check:changelog": "node scripts/check-changelog-sections.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
