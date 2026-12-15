@@ -71537,6 +71537,17 @@ function DataManagementSection() {
     void load();
   }, [load]);
   const archived = (sessions ?? []).filter((s) => s.archived);
+  /* #684 第五十一轮 F5/F6/F9：归档列表修复 + 过滤 + 空间分组标注。
+     shownArchived 与 archiveQuery 此前都从未声明（第十九轮以来引用了
+     不存在的变量，归档区整块崩溃被错误边界吞掉——「恢复/删除」按钮
+     一直不可用）。零 JSX 结构改动：声明 shownArchived 为过滤后的列表，
+     行内补 cwd 分组标注。 */
+  const [archiveQuery, setArchiveQuery] = reactExports.useState("");
+  const shownArchived = reactExports.useMemo(() => {
+    const q = archiveQuery.trim().toLowerCase();
+    if (q === "") return archived;
+    return archived.filter((s) => (s.title ?? s.cwd ?? "").toLowerCase().includes(q) || (s.cwd ?? "").toLowerCase().includes(q));
+  }, [archived, archiveQuery]);
   const now = Date.now();
   const unarchive = reactExports.useCallback(
     (path2) => {
@@ -71668,6 +71679,8 @@ function DataManagementSection() {
         }
       )
     ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "seg-head", children: [
+      /* #684 第五十一轮 F9：空间分组标注（行首显示工作区目录名）。 */
+      task.cwd !== void 0 && task.cwd !== "" && jsxRuntimeExports.jsx("span", { className: "seg-tag", title: task.cwd, children: task.cwd.split("/").pop() || task.cwd }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "seg-tag seg-skeleton", children: task.title }),
       /* #327 round13 F9：归档摘要卡。恢复前先看得见内容概要（轮数+末次时间），
          与 PRD「恢复前显示会话摘要卡」同义；数据取自归档行已有字段。 */
