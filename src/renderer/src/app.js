@@ -75797,6 +75797,10 @@ function emptyDraft(cwd2) {
   return {
     name: "",
     prompt: "",
+    /* #693 第五十二轮 F1：触发类型（schedule 缺省 / file 文件监视）。 */
+    triggerType: "schedule",
+    watchDir: "",
+    watchGlob: "",
     scheduleType: "daily",
     onceAt: "",
     intervalMinutes: "30",
@@ -80391,12 +80395,49 @@ function AutomationsView({
       setFormError("请填写工作目录");
       return;
     }
-    const built = buildSchedule(draft);
+    /* #693 第五十二轮 F1：文件触发器（trigger=file）——schedule 可缺省，
+       daemon 端 triggerTypeOf 把缺省读成 schedule，文件任务不参与定时调度。 */
+    const isFileTrigger = draft.triggerType === "file";
+    if (!isFileTrigger) {
+      const built = buildSchedule(draft);
+      if ("error" in built) {
+        setFormError(built.error);
+        return;
+      }
+    }
+    /* 文件触发器必填校验（F9）：目录与模式。 */
+    if (isFileTrigger) {
+      if (draft.watchDir.trim() === "") {
+        setFormError("请填写监视目录");
+        return;
+      }
+      if (draft.watchGlob.trim() === "") {
+        setFormError("请填写文件匹配模式（如 *.md；留空 = 所有文件）");
+        return;
+      }
+    }
+    const built = isFileTrigger ? { schedule: { type: "daily", time: "09:00" } } : buildSchedule(draft);
     if ("error" in built) {
       setFormError(built.error);
       return;
     }
-    const base = { name: name2, prompt: draft.prompt, schedule: built.schedule, cwd: taskCwd };
+    const base = {
+      name: name2,
+      prompt: draft.prompt,
+      trigger: isFileTrigger ? "file" : void 0,
+      ...isFileTrigger ? { fileTrigger: (() => {
+        /* 用户输入形如 *.md / *.md,*.docx / .md——归一化为 daemon 契约的
+           extensions 数组（每项带点）。空 = 所有非忽略文件。 */
+        const rawGlob = draft.watchGlob.trim();
+        const exts = rawGlob === "" || rawGlob === "*" ? [] : rawGlob.split(",").map((part) => {
+          const trimmed = part.trim().replace(/^\*\*/, "").replace(/^\*/, ".");
+          return trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
+        }).filter((part) => part !== "." && part !== "");
+        return { dir: ".", events: ["create", "modify"], extensions: exts };
+      })() } : {},
+      schedule: built.schedule,
+      cwd: taskCwd
+    };
     /*
      * `watch` 一律显式带上（清空时是 `null`）：不传字段的话 daemon 会保留旧规矩，
      * 用户把规矩删干净再保存，会以为删了其实没删。
@@ -80603,14 +80644,16 @@ function AutomationRow({
           task.status === "paused" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-badge", children: "已暂停" }),
           task.status === "missed" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-badge auto-badge-missed", children: "已错过" })
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
+        /* #693 第五十二轮 F4：文件触发器 meta 显示「目录监视 + 模式」。 */
+        task.trigger === "file" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
+          "目录监视",
+          Array.isArray(task.fileTrigger?.extensions) && task.fileTrigger.extensions.length > 0 && [" · ", task.fileTrigger.extensions.join(" / ")],
+          runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
+        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           scheduleSummary(task.schedule),
           " · 下次运行 ",
           task.nextRunAt === void 0 ? "—" : formatMessageTime(task.nextRunAt, now),
-          runs.length > 0 && [
-            " · 上次运行 ",
-            formatMessageTime(runs[0].startedAt, now)
-          ]
+          runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
         ] }),
         /* #597 第四十一轮 F4：展开时显示提示词前 100 字（预览）。 */
         expanded && jsxRuntimeExports.jsx("p", { className: "auto-row-prompt", children: task.prompt.length > 100 ? `${task.prompt.slice(0, 100)}…` : task.prompt })
@@ -80943,6 +80986,34 @@ function AutomationForm({
             onChange: (e) => patch2({ name: e.currentTarget.value })
           }
         )
+      ] }),
+      /* #693 第五十二轮 F1/F2/F3：触发类型（定时 / 文件监视）。 */
+      jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        jsxRuntimeExports.jsx("label", { className: "field-label", children: "触发方式" }),
+        jsxRuntimeExports.jsxs("div", { className: "audit-time-chips", role: "group", "aria-label": "触发方式", children: [
+          jsxRuntimeExports.jsx("button", { type: "button", className: draft.triggerType !== "file" ? "audit-chip is-active" : "audit-chip", onClick: () => patch2({ triggerType: "schedule" }), children: "定时运行" }),
+          jsxRuntimeExports.jsx("button", { type: "button", className: draft.triggerType === "file" ? "audit-chip is-active" : "audit-chip", onClick: () => patch2({ triggerType: "file" }), children: "文件变化时运行" })
+        ] })
+      ] }),
+      draft.triggerType === "file" && jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-watchdir", children: "监视目录（相对工作区）" }),
+        jsxRuntimeExports.jsx("input", {
+          id: "auto-watchdir",
+          type: "text",
+          value: draft.watchDir,
+          placeholder: ".（工作区根）或 reports 等",
+          onChange: (e) => patch2({ watchDir: e.currentTarget.value })
+        } )
+      ] }),
+      draft.triggerType === "file" && jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-watchglob", children: "文件匹配模式" }),
+        jsxRuntimeExports.jsx("input", {
+          id: "auto-watchglob",
+          type: "text",
+          value: draft.watchGlob,
+          placeholder: "*.md 或 *.md,*.docx（留空 = 所有非忽略文件）",
+          onChange: (e) => patch2({ watchGlob: e.currentTarget.value })
+        } )
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-prompt", children: "任务内容" }),
