@@ -23425,3 +23425,7 @@ html[data-sidebar-density='compact'] .space-group-header {
 
 /* ── §76 第五十一轮十连（#684 会话导出与归档体验） ───────────────── */
 /* F9 空间分组标注：归档行首的 cwd 标签（seg-tag 既有样式，无新类）。 */
+
+/* ── §77 第五十二轮十连（#693 文件触发器自动化界面） ─────────────── */
+/* F1 触发方式切换 chips 复用 audit-time-chips/audit-chip（无新类）。 */
+/* 表单字段输入沿用 .field / .field-label 既有样式。 */
