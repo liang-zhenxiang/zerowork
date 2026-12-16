@@ -107,6 +107,13 @@ const IGNORED_DIRECTORIES = Object.freeze([
 /** 临时文件后缀（小写比较）。 */
 const IGNORED_SUFFIXES = Object.freeze([".tmp", ".swp"]);
 
+/** 事件类型 → 提示词里给人看的说法。 */
+const FILE_TRIGGER_EVENT_LABELS = Object.freeze({
+	create: "新建",
+	modify: "修改",
+	delete: "删除",
+});
+
 /** 稳定的 reason 码。 */
 const FILE_TRIGGER_REASONS = Object.freeze({
 	PLATFORM_UNSUPPORTED: "platform-unsupported",
@@ -814,9 +821,49 @@ function completeRun(
 	};
 }
 
+/**
+ * 文件触发运行前的提示词自述段。
+ *
+ * 无人值守会话没有人解释「我为什么跑起来了」：不把触发来源与文件列表写进提示词，
+ * 模型只能对着任务原文猜。文件列表**上限 50**（与待跑上限同源），超出时明确写
+ * 「另有 N 个文件未列出」—— 静默截断会让模型以为「就这些」。
+ *
+ * 顺序：先是这次触发的文件（含事件类型），再是任务原文。事件类型给的是
+ * create/modify/delete 的中文说法；不认识的类型只列路径，不编一个说法。
+ *
+ * @param {string} prompt 任务原文
+ * @param {Array<{path: string, event: string}>} files 触发文件（相对任务工作目录）
+ * @param {number} [overflow] 未列出的文件数（去抖缓冲/待跑合并时产生的溢出）
+ * @returns {string}
+ */
+function buildFileTriggerPrompt(prompt, files, overflow = 0) {
+	const list = Array.isArray(files) ? files : [];
+	const unique = [];
+	const seen = new Set();
+	for (const file of list) {
+		if (!isPlainObject(file) || typeof file.path !== "string" || file.path === "") continue;
+		if (seen.has(file.path)) continue;
+		seen.add(file.path);
+		unique.push({ path: file.path, event: typeof file.event === "string" ? file.event : "" });
+	}
+	const shown = unique.slice(0, FILE_TRIGGER_MAX_PENDING);
+	const extra = Number.isFinite(overflow) && overflow > 0 ? Math.trunc(overflow) : 0;
+	const hidden = unique.length - shown.length + extra;
+
+	const lines = ["[文件变化触发] 以下文件在监视目录中发生变化："];
+	for (const file of shown) {
+		const label = FILE_TRIGGER_EVENT_LABELS[file.event];
+		lines.push(label === undefined ? `- ${file.path}` : `- ${file.path}（${label}）`);
+	}
+	if (hidden > 0) lines.push(`- 另有 ${hidden} 个文件未列出`);
+	lines.push("", `任务指令：${typeof prompt === "string" ? prompt : ""}`);
+	return lines.join("\n");
+}
+
 export {
 	DEFAULT_FILE_TRIGGER,
 	FILE_TRIGGER_ACTIONS,
+	FILE_TRIGGER_EVENT_LABELS,
 	FILE_TRIGGER_EVENTS,
 	FILE_TRIGGER_HOUR_MS,
 	FILE_TRIGGER_LIMITS,
@@ -825,9 +872,11 @@ export {
 	FILE_TRIGGER_PLATFORMS,
 	FILE_TRIGGER_REASONS,
 	IGNORED_DIRECTORIES,
+	buildFileTriggerPrompt,
 	completeRun,
 	emptyFileTriggerState,
 	ignoredPath,
 	matchFileEvent,
+	normalizeState,
 	validateFileTrigger,
 };

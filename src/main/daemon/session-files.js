@@ -55,7 +55,13 @@ import {
 	getTempTasksDir,
 	versionsDir,
 } from "./config-paths.js";
-import { AutomationStore } from "./automation.js";
+import { AutomationStore, triggerTypeOf } from "./automation.js";
+import {
+	FILE_TRIGGER_MAX_PENDING,
+	buildFileTriggerPrompt,
+	validateFileTrigger,
+} from "./file-trigger-policy.js";
+import { FileTriggerService } from "./file-watcher.js";
 import { SessionArchive } from "./archive.js";
 import { readLibraryArtifacts } from "./library.js";
 import { SessionPinStore } from "./pin.js";
@@ -1066,7 +1072,16 @@ async function readUsageStats(sessionsDir, report, options = {}) {
 const RUN_TIMEOUT_MS = 30 * 6e4;
 
 function createAutomationRunExecutor(deps) {
-  return async (task, runContext) => {
+  return async (task, entry) => {
+    /*
+     * 文件触发的运行要多一段自述：无人值守会话没有人解释「我为什么跑起来了」。
+     * 只有文件触发才拼 —— 定时与手动运行不该看到一段「以下文件发生变化」。
+     * 列表上限与待跑上限同源（50），溢出由 buildFileTriggerPrompt 写成「另有 N 个」。
+     */
+    const fileTrigger = entry?.trigger?.type === "file" ? entry.trigger : void 0;
+    const prompt = fileTrigger === void 0
+      ? task.prompt
+      : buildFileTriggerPrompt(task.prompt, fileTrigger.files, fileTrigger.overflow ?? 0);
     let host;
     let sessionId = "";
     /*
@@ -1174,7 +1189,7 @@ function createAutomationRunExecutor(deps) {
       }, limitMs);
       timeout.unref?.();
       try {
-        await host.prompt(task.prompt);
+        await host.prompt(prompt);
       } finally {
         clearTimeout(timeout);
       }
@@ -1655,13 +1670,24 @@ const DEFAULT_TICK_MS = 3e4;
 
 function dueTasks(tasks, now) {
   return tasks.filter(
-    (task) => task.status === "active" && task.nextRunAt !== void 0 && task.nextRunAt <= now
+    /*
+     * 文件任务的 nextRunAt 恒为空，只由事件或手动运行驱动；显式按触发类型过滤，
+     * 而不是只靠「nextRunAt 为空」—— 手工改过的 tasks.json 里可能留着一个旧值，
+     * 那会让文件任务被定时器顺手跑起来。
+     */
+    (task) =>
+      triggerTypeOf(task) === "schedule" &&
+      task.status === "active" &&
+      task.nextRunAt !== void 0 &&
+      task.nextRunAt <= now
   ).sort((a, b) => a.nextRunAt - b.nextRunAt);
 }
 
 function recoverTasks(tasks, now) {
   const recovered = [];
   for (const task of tasks) {
+    // 文件任务不参与定时恢复：它们的 nextRunAt 没有语义（同 dueTasks 的理由）。
+    if (triggerTypeOf(task) !== "schedule") continue;
     if (task.status !== "active") continue;
     if (task.schedule.type === "once") {
       if (task.lastRunAt !== void 0) continue;
@@ -1727,6 +1753,44 @@ class AutomationScheduler {
     if (this.isBusy(taskId)) throw new Error("该任务已在运行队列中");
     this.enqueue({ taskId: task.id, taskName: task.name, manual: true });
   }
+  /**
+   * 文件变化触发一次运行。**与 runNow 走同一条串行队列**：同一任务同时最多一个 run，
+   * 「文件触发」不是绕过队列的第二条通道。
+   *
+   * 返回值是「有没有真的入队」：文件监视服务据此决定是放行还是把文件退回待跑。
+   * 主动返回 false 而不是 throw —— 队列忙是正常时序（上一轮正在收尾），不是错误。
+   *
+   * @param {string} taskId
+   * @param {Array<{path: string, event: string}>} files
+   * @param {number} at 决策时刻（记在 trigger 上，便于回看）
+   * @param {{overflow?: number}} [options] 未列出的文件数（由监视服务合并时产生）
+   */
+  triggerFileTask(taskId, files, at, options = {}) {
+    const task = this.options.store.get(taskId);
+    if (task === void 0) return false;
+    if (triggerTypeOf(task) !== "file") return false;
+    if (this.isBusy(taskId)) return false;
+    const list = Array.isArray(files) ? files.filter((file) => typeof file?.path === "string" && file.path !== "") : [];
+    if (list.length === 0) return false;
+    /*
+     * 上限 50：截断的同时把「被截掉几个」加进 overflow —— 静默丢文件会让模型
+     * 以为「就这些」。调用方传入的 overflow（去抖缓冲溢出）一并累加。
+     */
+    const declared = Number.isInteger(options.overflow) && options.overflow > 0 ? options.overflow : 0;
+    const capped = list.slice(0, FILE_TRIGGER_MAX_PENDING);
+    const overflow = declared + Math.max(0, list.length - capped.length);
+    this.enqueue({
+      taskId: task.id,
+      taskName: task.name,
+      manual: false,
+      trigger: {
+        type: "file",
+        files: capped,
+        ...(overflow > 0 ? { overflow } : {}),
+      },
+    });
+    return true;
+  }
   /** 该任务是否正在运行或排队中（删除守卫用：运行中的任务拒删）。 */
   isBusy(taskId) {
     return this.runningTaskId === taskId || this.queue.some((e) => e.taskId === taskId);
@@ -1775,7 +1839,11 @@ class AutomationScheduler {
     const startedAt = this.now();
     let outcome;
     try {
-      outcome = await this.options.execute(task);
+      /*
+       * entry 一并交给执行器：文件触发时它要在任务原文前拼上「哪些文件变了」。
+       * 只传 task 的话，执行器无从知道这次是定时、手动还是文件变化。
+       */
+      outcome = await this.options.execute(task, entry);
     } catch (error) {
       outcome = {
         sessionId: "",
@@ -1795,16 +1863,48 @@ class AutomationScheduler {
        * 渲染层的 summarizeRun 对它返回「这条运行早于『值守』功能」，
        * 不编一个空的出来 —— 编出来会让用户以为「有边界、只是没用上」。
        */
-      ...outcome.boundary === void 0 ? {} : { boundary: outcome.boundary }
+      ...outcome.boundary === void 0 ? {} : { boundary: outcome.boundary },
+      /*
+       * 触发来源：定时 / 手动 / 文件变化。老记录没有该字段（一律来自定时），
+       * 所以这里只增不删。文件列表复制一份 —— 记录落盘后不该再被内存里的
+       * 待跑状态改动。
+       */
+      trigger: entry.trigger?.type === "file"
+        ? { ...entry.trigger, files: [...entry.trigger.files].slice(0, FILE_TRIGGER_MAX_PENDING) }
+        : entry.manual
+          ? { type: "manual" }
+          : { type: "schedule" }
     };
     const withRun = this.options.store.appendRun(task.id, runRecord);
-    if (!entry.manual) {
+    const isFileTask = triggerTypeOf(withRun) === "file";
+    if (isFileTask) {
+      /*
+       * 文件任务不参与定时调度：nextRunAt 恒为空（手工改过的旧值也在这里清掉）。
+       * 冷却、待跑与「运行中」由 file-watcher 的状态负责，不在这里重复记。
+       */
+      if (!entry.manual) {
+        this.options.store.upsert({
+          ...withRun,
+          lastRunAt: finishedAt,
+          nextRunAt: void 0,
+          updatedAt: finishedAt
+        });
+      }
+    } else if (!entry.manual) {
       this.options.store.upsert({
         ...withRun,
         lastRunAt: finishedAt,
         nextRunAt: nextRunAfter(withRun.schedule, finishedAt),
         updatedAt: finishedAt
       });
+    }
+    /*
+     * 文件任务的收尾：清掉「运行中」并决定等待中的文件何时再跑。
+     * **手动运行也要回调** —— 手动运行会写监视目录，运行中产生的事件已经
+     * 合并进待跑；不回调的话它们会永远卡在那里。
+     */
+    if (isFileTask) {
+      this.options.onFileRunFinished?.(withRun.id, finishedAt);
     }
     this.options.push({
       kind: "runFinished",
@@ -2383,6 +2483,26 @@ const automationScheduler = new AutomationScheduler({
   }),
   push: (event) => {
     post({ kind: "push", channel: PUSH.automationEvent, payload: event });
+  },
+  /*
+   * 文件任务的收尾回调。引用 fileTriggerService 是延迟求值（闭包在运行期才执行），
+   * 它就在下面创建 —— 不在顶层互相引用，避免初始化顺序踩 TDZ（见 spec/daemon）。
+   */
+  onFileRunFinished: (taskId, finishedAt) => fileTriggerService.handleRunFinished(taskId, finishedAt)
+});
+
+/**
+ * 目录监视服务。依赖全部可注入：单测用假 watcher 固定时序，生产走真实 fs.watch。
+ *
+ * `report` 进 event-log 而不是审计：审计分类是给「用户可查的安全事件」用的，
+ * 冷却/限流是调度诊断 —— 放进去会把审计面板变成运行流水账。
+ */
+const fileTriggerService = new FileTriggerService({
+  store: automationStore,
+  scheduler: automationScheduler,
+  report: (record) => eventLog.append(record),
+  push: (event) => {
+    post({ kind: "push", channel: PUSH.automationEvent, payload: event });
   }
 });
 
@@ -2395,8 +2515,6 @@ function saveAutomation(input) {
   if (name === "") throw new Error("任务名称不能为空");
   const prompt = input.prompt.trim();
   if (prompt === "") throw new Error("任务内容不能为空");
-  const scheduleError = validateSchedule(input.schedule);
-  if (scheduleError !== void 0) throw new Error(scheduleError);
   const cwd = input.cwd.trim();
   if (cwd === "") throw new Error("工作目录不能为空");
   const cwdError = validateWorkspacePath(cwd);
@@ -2406,8 +2524,48 @@ function saveAutomation(input) {
   if (input.id !== void 0 && existing === void 0) {
     throw new Error("定时任务不存在，可能已被删除");
   }
-  const nextRunAt = nextRunAfter(input.schedule, now);
-  const status = existing?.status === "paused" ? "paused" : nextRunAt === void 0 ? "missed" : "active";
+  /*
+   * 触发方式三态：undefined = 沿用（新建 = 定时）、"schedule" / "file" = 显式声明。
+   * 沿用而不是「缺省定时」—— 老界面编辑一个文件任务时不会发 trigger，
+   * 按缺省处理会把它**悄悄改成定时任务**（参数被接受却不生效的另一种形态）。
+   */
+  const triggerType = input.trigger === void 0 ? triggerTypeOf(existing) : input.trigger;
+  if (triggerType !== "schedule" && triggerType !== "file") {
+    throw new Error("触发方式只能是 schedule（定时）或 file（文件变化）");
+  }
+  const isFileTask = triggerType === "file";
+  /*
+   * schedule：定时任务必填；文件任务可缺省。文件任务若写了 schedule 也照样校验 ——
+   * 「参数被接受却不生效」比直接报错更危险（与 parseTask 同口径）。
+   */
+  const schedule = isFileTask && input.schedule === void 0 ? existing?.schedule : input.schedule;
+  if (!isFileTask && schedule === void 0) {
+    throw new Error("定时任务需要调度设置（选择触发方式为「文件变化」时才可以不填）");
+  }
+  if (schedule !== void 0) {
+    const scheduleError = validateSchedule(schedule);
+    if (scheduleError !== void 0) throw new Error(scheduleError);
+  }
+  /*
+   * 文件触发器：**保存时完整校验一次**，错误立刻回给用户（目录越界、符号链接、
+   * 平台不支持、数值越界）。运行时 matchFileEvent 还会再校验一次 —— 保存与运行
+   * 双重校验，任一处的绕过都拦得住。
+   */
+  let fileTrigger;
+  if (isFileTask) {
+    const rawFileTrigger = input.fileTrigger === void 0 ? existing?.fileTrigger : input.fileTrigger;
+    const validated = validateFileTrigger({
+      cwd,
+      fileTrigger: rawFileTrigger,
+      platform: automationStore.platform
+    });
+    if (!validated.ok) throw new Error(validated.message);
+    fileTrigger = validated.value;
+  }
+  const nextRunAt = isFileTask ? void 0 : nextRunAfter(schedule, now);
+  const status = isFileTask
+    ? existing?.status === "paused" ? "paused" : "active"
+    : existing?.status === "paused" ? "paused" : nextRunAt === void 0 ? "missed" : "active";
   /*
    * 值守规矩：**三态**，缺一不可。
    *
@@ -2430,11 +2588,24 @@ function saveAutomation(input) {
       : input.watch === null
         ? void 0
         : parseWatchPolicy(input.watch);
+  /*
+   * 触发状态：只在「原来就是文件任务、现在仍是文件任务」时保留。
+   * 定时 → 文件（或反过来）必须从空状态开始 —— 把旧任务的冷却/待跑带过去，
+   * 会让新任务第一次事件被一个与它无关的冷却拦住。
+   */
+  const fileTriggerState =
+    isFileTask && existing !== void 0 && triggerTypeOf(existing) === "file"
+      ? existing.fileTriggerState
+      : void 0;
   const task = {
     id: existing?.id ?? randomUUID(),
     name,
     prompt,
-    schedule: input.schedule,
+    /*
+     * 文件任务可以不写 schedule；写了就保留（parseTask 同样接受）。定时任务照旧必填。
+     */
+    ...schedule === void 0 ? {} : { schedule },
+    ...isFileTask ? { trigger: "file", fileTrigger } : {},
     cwd,
     status,
     runs: existing?.runs ?? [],
@@ -2442,9 +2613,12 @@ function saveAutomation(input) {
     updatedAt: now,
     nextRunAt,
     lastRunAt: existing?.lastRunAt,
+    ...fileTriggerState === void 0 ? {} : { fileTriggerState },
     ...watch === void 0 ? {} : { watch }
   };
   automationStore.upsert(task);
+  // 保存即重建监视：改目录、改扩展名、改启停都走同一条入口（幂等）。
+  fileTriggerService.syncTask(task.id);
   pushAutomationChanged();
   return task;
 }
@@ -2454,7 +2628,15 @@ function toggleAutomation(id) {
   if (task === void 0) throw new Error("定时任务不存在");
   const now = Date.now();
   let next;
-  if (task.status === "active") {
+  if (triggerTypeOf(task) === "file") {
+    // 文件任务只切状态：nextRunAt 恒空，重新启用不代表「立刻跑一次」。
+    next = {
+      ...task,
+      status: task.status === "active" ? "paused" : "active",
+      nextRunAt: void 0,
+      updatedAt: now
+    };
+  } else if (task.status === "active") {
     next = { ...task, status: "paused", updatedAt: now };
   } else {
     const nextRunAt = nextRunAfter(task.schedule, now);
@@ -2466,6 +2648,8 @@ function toggleAutomation(id) {
     };
   }
   automationStore.upsert(next);
+  // 启用 = 装载监视，停用 = 卸载；状态（冷却/待跑）留在任务上，重新启用后继续用。
+  fileTriggerService.syncTask(next.id);
   pushAutomationChanged();
   return next;
 }
@@ -5141,6 +5325,11 @@ const handlers = {
     if (automationScheduler.isBusy(taskId)) {
       throw new Error("任务正在运行，请等运行结束后再删除");
     }
+    /*
+     * 先卸 watcher 再删任务：反过来的话 remove 之后服务仍持有旧监听，
+     * 事件会照常打进策略层，对着一个已经不存在的任务算冷却。
+     */
+    fileTriggerService.removeTask(taskId);
     automationStore.remove(taskId);
     pushAutomationChanged();
   },
@@ -7592,6 +7781,11 @@ function start() {
     pushAutomationChanged();
   }
   automationScheduler.start();
+  /*
+   * 监视服务在调度器之后启动：`start()` 里可能立刻调用 `scheduler.triggerFileTask`
+   * （重启前留下的待跑文件），队列必须已经能收。反过来不会发生。
+   */
+  fileTriggerService.start();
   try {
     ensureBuiltinProviders(getModelsPath());
   } catch (error) {
@@ -7603,6 +7797,17 @@ function start() {
   post({ kind: "ready" });
   void prepareAgentTools();
   restoreTeamsFromDisk();
+}
+
+/**
+ * 停掉 daemon 的常驻调度：定时器与全部目录监视。
+ *
+ * `process.on("exit")` 里同步调用 —— 不能 await，也不该等待运行中的会话
+ * （那些由各自的 shutdownHost 负责）。watcher 的 close 是同步的。
+ */
+function stop() {
+  fileTriggerService.stop();
+  automationScheduler.stop();
 }
 
 export {
@@ -7689,6 +7894,7 @@ export {
 	evictIdleHosts,
 	expandSkillInvocation,
 	extractBranchFile,
+	fileTriggerService,
 	findBucketByFile,
 	forkSession,
 	freshConversation,
@@ -7778,6 +7984,7 @@ export {
 	setSessionParentSession,
 	skillSets,
 	start,
+	stop,
 	subagentRunner,
 	takePendingTeamOutput,
 	teamMailbox,

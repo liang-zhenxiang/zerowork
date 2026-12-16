@@ -13,6 +13,7 @@ import {
 	parentPort,
 	runLedgerDir,
 	start,
+	stop,
 	teamMessaging,
 } from "./session-files.js";
 
@@ -38,6 +39,11 @@ parentPort.on("message", (message) => {
 });
 
 process.on("exit", () => {
+  /*
+   * 同步停掉常驻调度与目录监视：watcher 的句柄不限时释放，进程退出时会挂着它们。
+   * stop() 不能 await，也不等待运行中的会话（那些由各自的收尾路径负责）。
+   */
+  stop();
   void backgroundJobs.killAll();
 });
 
