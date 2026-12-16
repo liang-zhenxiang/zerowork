@@ -28,17 +28,30 @@ import { sep } from "node:path";
 import { statSync } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { getAutomationsFile } from "./config-paths.js";
+import { validateFileTrigger } from "./file-trigger-policy.js";
 import { parseWatchPolicy } from "./watch-policy.js";
 
 const TASK_STATUSES = /* @__PURE__ */ new Set(["active", "paused", "missed"]);
 
 const SCHEDULE_TYPES = /* @__PURE__ */ new Set(["once", "interval", "daily", "weekly"]);
 
+/**
+ * 触发方式。缺省（老任务没有这个字段）= "schedule"，行为与引入前完全一致；
+ * "file" 表示由监视目录里的文件变化驱动，`fileTrigger` 必填、`schedule` 可缺省。
+ */
+const TRIGGER_TYPES = /* @__PURE__ */ new Set(["schedule", "file"]);
+
 class AutomationStore {
-  constructor(filePath = getAutomationsFile()) {
+  /**
+   * `platform` 只影响「文件触发器是否被当前平台支持」这一条校验，
+   * 可注入是为了让这条判定在任意 CI 平台上都能测（生产走缺省 process.platform）。
+   */
+  constructor(filePath = getAutomationsFile(), platform = process.platform) {
     this.filePath = filePath;
+    this.platform = platform;
   }
   filePath;
+  platform;
   tasks = /* @__PURE__ */ new Map();
   loaded = false;
   /**
@@ -74,7 +87,7 @@ class AutomationStore {
       );
     }
     for (const [index, value] of parsed.entries()) {
-      const task = parseTask(value, index, this.filePath);
+      const task = parseTask(value, index, this.filePath, this.platform);
       this.tasks.set(task.id, task);
     }
     this.loaded = true;
@@ -142,7 +155,7 @@ class AutomationStore {
   }
 }
 
-function parseTask(value, index, filePath) {
+function parseTask(value, index, filePath, platform = process.platform) {
   const bad = (reason) => new Error(`${filePath} 第 ${index + 1} 个任务${reason}`);
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw bad("不是对象");
   const record = value;
@@ -152,11 +165,43 @@ function parseTask(value, index, filePath) {
   if (typeof status !== "string" || !TASK_STATUSES.has(status)) {
     throw bad(`的 status 非法：${String(status)}`);
   }
+  /*
+   * 触发方式（可选字段）。**缺省 = "schedule"** —— 老任务没有这个字段，
+   * 必须被读成定时任务，否则一次升级会把所有既有任务变成「不认识的类型」。
+   */
+  const trigger = record["trigger"];
+  if (trigger !== void 0 && (typeof trigger !== "string" || !TRIGGER_TYPES.has(trigger))) {
+    throw bad(`的 trigger 非法：${String(trigger)}（只能是 schedule 或 file）`);
+  }
+  const isFileTrigger = trigger === "file";
+  /*
+   * 文件触发器（`trigger === "file"` 时必填）**在读取时校验**，与 watch 规矩同口径：
+   * tasks.json 是用户可以直接编辑的，一条越界的监视目录或非法数值必须在 load() 阶段
+   * 就响亮地炸，而不是等某次无人值守跑到一半才发现「这个任务根本不该触发」。
+   * `platform` 可注入是为了让「非 win/mac 拒绝」这条在任意 CI 平台上都可测。
+   */
+  if (isFileTrigger) {
+    const result = validateFileTrigger({
+      cwd: record["cwd"],
+      fileTrigger: record["fileTrigger"],
+      platform
+    });
+    if (!result.ok) throw bad(`的 fileTrigger 非法：${result.message}`);
+  }
+  /*
+   * schedule：定时任务必填；文件任务可以缺省（它不参与定时调度，`nextRunAt` 恒为空）。
+   * 文件任务若**写了** schedule 也照常校验 —— 「参数被接受却不生效」比报错更危险。
+   */
   const schedule = record["schedule"];
-  if (typeof schedule !== "object" || schedule === null) throw bad("缺少 schedule");
-  const type = schedule["type"];
-  if (typeof type !== "string" || !SCHEDULE_TYPES.has(type)) {
-    throw bad(`的 schedule.type 非法：${String(type)}`);
+  if (schedule === void 0) {
+    if (!isFileTrigger) throw bad("缺少 schedule");
+  } else if (typeof schedule !== "object" || schedule === null || Array.isArray(schedule)) {
+    throw bad("的 schedule 不是对象");
+  } else {
+    const type = schedule["type"];
+    if (typeof type !== "string" || !SCHEDULE_TYPES.has(type)) {
+      throw bad(`的 schedule.type 非法：${String(type)}`);
+    }
   }
   /*
    * 值守规矩（可选字段）。**在读取时校验，不在写入时兜底** ——
@@ -175,9 +220,20 @@ function parseTask(value, index, filePath) {
   return value;
 }
 
+/**
+ * 任务的实际触发方式。**只在这一处把「缺省」翻译成 "schedule"** ——
+ * 界面、调度器与文件监视服务都读它，不各写一份 `task.trigger === "file"` 的
+ * 反向判断（两份判定必然漂移，老任务会在某一条路径上被当成「未知类型」）。
+ */
+function triggerTypeOf(task) {
+  return typeof task === "object" && task !== null && task.trigger === "file" ? "file" : "schedule";
+}
+
 export {
 	AutomationStore,
 	SCHEDULE_TYPES,
 	TASK_STATUSES,
+	TRIGGER_TYPES,
 	parseTask,
+	triggerTypeOf,
 };
