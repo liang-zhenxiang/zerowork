@@ -11136,6 +11136,13 @@ textarea:focus-visible {
 	color: var(--danger);
 }
 
+/* 监视不可用：非致命但需要立刻看见，走警示色而不是错误红
+   （目录被删/权限不足时任务本身还在，只是暂时收不到事件）。 */
+.auto-badge-warn {
+	background: color-mix(in srgb, var(--warning) 14%, var(--bg));
+	color: var(--warning);
+}
+
 /* 运行记录区：行内展开，顶部分隔线收束视觉层级。 */
 .auto-runs {
 	display: flex;
@@ -11301,6 +11308,54 @@ textarea:focus-visible {
 	color: var(--text);
 }
 
+/* 触发来源标签：文件变化 / 手动运行 / 定时运行。
+   文字本身已可区分；文件变化再用 accent 色做一层弱强调，不靠颜色单独表意。 */
+.auto-run-trigger {
+	padding: 2px var(--space-2);
+	border-radius: 5px;
+	background: var(--bg-raised);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	flex: 0 0 auto;
+}
+
+.auto-run-trigger-file {
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	color: var(--accent);
+}
+
+/* 文件触发的本次文件列表：与运行报告同属次级面（--bg-raised 内框，不占内容卡）。 */
+.auto-run-files {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	margin: var(--space-1) 0 var(--space-2) var(--space-2);
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.auto-run-file-list {
+	margin: 0;
+	padding-left: var(--space-4);
+	list-style: disc;
+	word-break: break-all;
+}
+
+.auto-run-file-more {
+	color: var(--text-faint);
+}
+
+/* 展开时显示的监视不可用原因（徽标 title 之外的可读通道）。 */
+.auto-row-warn {
+	margin: var(--space-2) 0 0;
+	font-size: var(--text-meta);
+	color: var(--danger);
+	line-height: 1.6;
+}
+
 .run-report {
 	display: flex;
 	flex-direction: column;
@@ -11418,6 +11473,38 @@ textarea:focus-visible {
 	min-height: 84px;
 	resize: vertical;
 	line-height: 1.6;
+}
+
+/* ── 文件触发表单：三个数值字段并排（窄窗自动折列，不横向溢出）与预览结果 ── */
+.auto-watch-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+	gap: var(--space-3);
+}
+
+.auto-preview-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.auto-preview-result {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised);
+	font-size: var(--text-meta);
+}
+
+.auto-preview-list {
+	margin: 0;
+	padding-left: var(--space-4);
+	list-style: disc;
+	color: var(--text-secondary);
+	word-break: break-all;
 }
 
 /* ── 值守规矩（定时任务编辑面板第三节）─────────────────────────────
