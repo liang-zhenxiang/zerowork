@@ -32877,6 +32877,17 @@ import {
 	runBadge,
 	summarizeRun,
 } from "./watch-report-core.js";
+import {
+	DEFAULT_WATCH_EVENTS,
+	FILE_TRIGGER_EVENT_OPTIONS,
+	buildFileTriggerFromDraft,
+	describeRunFiles,
+	fileTriggerNumberDrafts,
+	formatWatchGlob,
+	lastFileTriggerFileCount,
+	runTriggerLabel,
+	watchMetaText,
+} from "./file-trigger-core.js";
 const emptyOptions = {};
 function remarkGfm(options) {
   const self2 = (
@@ -75801,6 +75812,10 @@ function emptyDraft(cwd2) {
     triggerType: "schedule",
     watchDir: "",
     watchGlob: "",
+    watchEvents: [...DEFAULT_WATCH_EVENTS],
+    debounceSeconds: "2",
+    cooldownMinutes: "1",
+    maxRunsPerHour: "6",
     scheduleType: "daily",
     onceAt: "",
     intervalMinutes: "30",
@@ -75864,18 +75879,29 @@ function draftWatch(draft) {
   return Object.keys(watch).length === 0 ? null : watch;
 }
 function draftFromTask(task) {
+  const isFile = task.trigger === "file";
+  // 文件任务可以没有 schedule：缺省时不读取 s.type，回填成安全的定时默认值
   const s = task.schedule;
   const w = task.watch ?? {};
+  const ft = task.fileTrigger ?? {};
+  const numbers = fileTriggerNumberDrafts(ft);
   return {
     id: task.id,
     name: task.name,
     prompt: task.prompt,
-    scheduleType: s.type,
-    onceAt: s.type === "once" ? toLocalInputValue(s.at) : "",
-    intervalMinutes: s.type === "interval" ? String(s.everyMinutes) : "30",
-    dailyTime: s.type === "daily" ? s.time : "09:00",
-    weeklyTime: s.type === "weekly" ? s.time : "09:00",
-    weekdays: s.type === "weekly" ? [...s.weekdays] : [1, 2, 3, 4, 5],
+    triggerType: isFile ? "file" : "schedule",
+    watchDir: isFile ? (typeof ft.dir === "string" ? ft.dir : ".") : "",
+    watchGlob: isFile ? formatWatchGlob(ft.extensions) : "",
+    watchEvents: isFile && Array.isArray(ft.events) ? [...ft.events] : [...DEFAULT_WATCH_EVENTS],
+    debounceSeconds: numbers.debounceSeconds,
+    cooldownMinutes: numbers.cooldownMinutes,
+    maxRunsPerHour: numbers.maxRunsPerHour,
+    scheduleType: s?.type ?? "daily",
+    onceAt: s?.type === "once" ? toLocalInputValue(s.at) : "",
+    intervalMinutes: s?.type === "interval" ? String(s.everyMinutes) : "30",
+    dailyTime: s?.type === "daily" ? s.time : "09:00",
+    weeklyTime: s?.type === "weekly" ? s.time : "09:00",
+    weekdays: s?.type === "weekly" ? [...s.weekdays] : [1, 2, 3, 4, 5],
     cwd: task.cwd,
     watchMinutes: w.minutes === void 0 ? "" : String(w.minutes),
     watchTier: w.tier ?? "follow",
@@ -75888,6 +75914,13 @@ function draftFromTemplate(template, cwd2) {
   return {
     name: template.name,
     prompt: template.prompt,
+    triggerType: "schedule",
+    watchDir: "",
+    watchGlob: "",
+    watchEvents: [...DEFAULT_WATCH_EVENTS],
+    debounceSeconds: "2",
+    cooldownMinutes: "1",
+    maxRunsPerHour: "6",
     scheduleType: s.type,
     onceAt: s.type === "once" ? toLocalInputValue(s.at) : "",
     intervalMinutes: s.type === "interval" ? String(s.everyMinutes) : "30",
@@ -80296,6 +80329,7 @@ function AutomationsView({
   const [draft, setDraft] = reactExports.useState(void 0);
   const [tplOpen, setTplOpen] = reactExports.useState(false);
   const [formError, setFormError] = reactExports.useState(void 0);
+  const [fieldErrors, setFieldErrors] = reactExports.useState({});
   const [saving, setSaving] = reactExports.useState(false);
   /*
    * 全局权限档位 —— 表单里的「值守规矩」要拿它来**如实禁用**够不到的选项。
@@ -80368,16 +80402,23 @@ function AutomationsView({
   );
   const openCreate = reactExports.useCallback(() => {
     setFormError(void 0);
+    setFieldErrors({});
     setDraft(emptyDraft(cwd2 ?? ""));
   }, [cwd2]);
   const openTemplate = reactExports.useCallback((template) => {
     setTplOpen(false);
     setFormError(void 0);
+    setFieldErrors({});
     setDraft(draftFromTemplate(template, cwd2 ?? ""));
   }, [cwd2]);
   const openEdit = reactExports.useCallback((task) => {
     setFormError(void 0);
+    setFieldErrors({});
     setDraft(draftFromTask(task));
+  }, []);
+  const updateDraft = reactExports.useCallback((next) => {
+    setFieldErrors({});
+    setDraft(next);
   }, []);
   const save = reactExports.useCallback(() => {
     if (draft === void 0 || saving) return;
@@ -80398,45 +80439,39 @@ function AutomationsView({
     /* #693 第五十二轮 F1：文件触发器（trigger=file）——schedule 可缺省，
        daemon 端 triggerTypeOf 把缺省读成 schedule，文件任务不参与定时调度。 */
     const isFileTrigger = draft.triggerType === "file";
-    if (!isFileTrigger) {
+    let fileTrigger;
+    let schedule;
+    if (isFileTrigger) {
+      /*
+       * 与「预览匹配」共用同一份构造：dir 用表单的 watchDir（此前写死 "."，
+       * 子目录配置被静默忽略）、extensions 从匹配模式解析、数值按 daemon 范围校验。
+       * 错误按字段就地显示，不靠后端报错回传。
+       */
+      const builtFile = buildFileTriggerFromDraft(draft);
+      if (!builtFile.ok) {
+        setFieldErrors(builtFile.errors);
+        setFormError(void 0);
+        return;
+      }
+      fileTrigger = builtFile.fileTrigger;
+    } else {
       const built = buildSchedule(draft);
       if ("error" in built) {
         setFormError(built.error);
         return;
       }
+      schedule = built.schedule;
     }
-    /* 文件触发器必填校验（F9）：目录与模式。 */
-    if (isFileTrigger) {
-      if (draft.watchDir.trim() === "") {
-        setFormError("请填写监视目录");
-        return;
-      }
-      if (draft.watchGlob.trim() === "") {
-        setFormError("请填写文件匹配模式（如 *.md；留空 = 所有文件）");
-        return;
-      }
-    }
-    const built = isFileTrigger ? { schedule: { type: "daily", time: "09:00" } } : buildSchedule(draft);
-    if ("error" in built) {
-      setFormError(built.error);
-      return;
-    }
+    setFieldErrors({});
+    setFormError(void 0);
     const base = {
       name: name2,
       prompt: draft.prompt,
-      trigger: isFileTrigger ? "file" : void 0,
-      ...isFileTrigger ? { fileTrigger: (() => {
-        /* 用户输入形如 *.md / *.md,*.docx / .md——归一化为 daemon 契约的
-           extensions 数组（每项带点）。空 = 所有非忽略文件。 */
-        const rawGlob = draft.watchGlob.trim();
-        const exts = rawGlob === "" || rawGlob === "*" ? [] : rawGlob.split(",").map((part) => {
-          const trimmed = part.trim().replace(/^\*\*/, "").replace(/^\*/, ".");
-          return trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
-        }).filter((part) => part !== "." && part !== "");
-        return { dir: ".", events: ["create", "modify"], extensions: exts };
-      })() } : {},
-      schedule: built.schedule,
-      cwd: taskCwd
+      cwd: taskCwd,
+      /* 显式声明触发方式：从文件任务切回定时时必须发 "schedule"，
+         缺省会沿用旧任务的文件触发方式（daemon 的三态契约）。 */
+      trigger: isFileTrigger ? "file" : "schedule",
+      ...isFileTrigger ? { fileTrigger } : { schedule }
     };
     /*
      * `watch` 一律显式带上（清空时是 `null`）：不传字段的话 daemon 会保留旧规矩，
@@ -80537,10 +80572,14 @@ function AutomationsView({
       {
         draft,
         error: formError,
+        fieldErrors,
         saving,
-        onChange: setDraft,
+        onChange: updateDraft,
         onSave: save,
-        onCancel: () => setDraft(void 0),
+        onCancel: () => {
+          setDraft(void 0);
+          setFieldErrors({});
+        },
         globalTier: globalSandbox
       }
     ),
@@ -80619,6 +80658,12 @@ function AutomationRow({
   onOpenRun
 }) {
   const runs = [...task.runs].sort((a, b) => b.startedAt - a.startedAt);
+  const watchUnavailable = task.trigger === "file" && task.watchState?.status === "unavailable"
+    ? typeof task.watchState.message === "string" && task.watchState.message !== ""
+      ? task.watchState.message
+      : "监视不可用（原因未记录）"
+    : void 0;
+  const lastFileCount = task.trigger === "file" ? lastFileTriggerFileCount(runs) : void 0;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-main", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -80642,12 +80687,13 @@ function AutomationRow({
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-title", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-row-name", title: task.prompt, children: task.name }),
           task.status === "paused" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-badge", children: "已暂停" }),
-          task.status === "missed" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-badge auto-badge-missed", children: "已错过" })
+          task.status === "missed" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-badge auto-badge-missed", children: "已错过" }),
+          watchUnavailable !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-badge auto-badge-warn", title: watchUnavailable, children: "监视不可用" })
         ] }),
-        /* #693 第五十二轮 F4：文件触发器 meta 显示「目录监视 + 模式」。 */
+        /* #693 第五十二轮 F4：文件触发器 meta 显示「目录监视 + 目录 + 模式」。 */
         task.trigger === "file" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
-          "目录监视",
-          Array.isArray(task.fileTrigger?.extensions) && task.fileTrigger.extensions.length > 0 && [" · ", task.fileTrigger.extensions.join(" / ")],
+          watchMetaText(task.fileTrigger),
+          lastFileCount !== void 0 && [" · 最近触发 ", lastFileCount, " 个文件"],
           runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
         ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           scheduleSummary(task.schedule),
@@ -80656,7 +80702,12 @@ function AutomationRow({
           runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
         ] }),
         /* #597 第四十一轮 F4：展开时显示提示词前 100 字（预览）。 */
-        expanded && jsxRuntimeExports.jsx("p", { className: "auto-row-prompt", children: task.prompt.length > 100 ? `${task.prompt.slice(0, 100)}…` : task.prompt })
+        expanded && jsxRuntimeExports.jsx("p", { className: "auto-row-prompt", children: task.prompt.length > 100 ? `${task.prompt.slice(0, 100)}…` : task.prompt }),
+        /* 监视不可用原因：徽标 title 之外，展开时给可读文本（窄窗/触屏看不到 tooltip）。 */
+        expanded && watchUnavailable !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "auto-row-warn", children: [
+          "监视不可用：",
+          watchUnavailable
+        ] })
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-ops", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy, onClick: onToggle, children: task.status === "active" ? "暂停" : "启用" }),
@@ -80740,8 +80791,12 @@ function RunRow({ run, now, onOpenRun }) {
   const summary = summarizeRun(run);
   const badge = runBadge(summary, run.success);
   const openable = run.sessionId !== "";
+  const triggerLabel = runTriggerLabel(run);
+  const isFileRun = run.trigger?.type === "file";
+  const runFiles = describeRunFiles(run, 10);
   const head = /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-run-time", children: formatMessageTime(run.startedAt, now) }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: isFileRun ? "auto-run-trigger auto-run-trigger-file" : "auto-run-trigger", children: triggerLabel }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `auto-run-badge ${badge.tone}`, children: badge.text }),
     run.error !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-run-error", children: run.error })
   ] });
@@ -80764,6 +80819,17 @@ function RunRow({ run, now, onOpenRun }) {
         onClick: () => setOpen((v) => !v),
         children: open ? "收起" : "报告"
       })
+    ] }),
+    (runFiles.items.length > 0 || runFiles.hidden > 0) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-run-files", children: [
+      runFiles.items.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "auto-run-file-list", children: runFiles.items.map((file, index) => /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { children: [
+        file.path,
+        file.eventLabel !== "" && `（${file.eventLabel}）`
+      ] }, `${file.path}-${index}`)) }),
+      runFiles.hidden > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "auto-run-file-more", children: [
+        "另有 ",
+        runFiles.hidden,
+        " 个"
+      ] })
     ] }),
     open && /* @__PURE__ */ jsxRuntimeExports.jsx(RunReport, { run })
   ] });
@@ -80955,12 +81021,50 @@ function WatchRulesField({ draft, patch: patch2, globalTier }) {
 function AutomationForm({
   draft,
   error,
+  fieldErrors,
   saving,
   onChange,
   onSave,
   onCancel,
   globalTier
 }) {  const patch2 = (part) => onChange({ ...draft, ...part });
+  const errors = fieldErrors ?? {};
+  const [preview, setPreview] = reactExports.useState(void 0);
+  const [previewing, setPreviewing] = reactExports.useState(false);
+  /* 预览结果只对生成它的那组配置有效：任一相关字段变化就清掉旧结果，
+     避免用户改了目录/扩展名之后还看到上一次的列表。 */
+  const previewKey = [
+    draft.cwd,
+    draft.watchDir,
+    draft.watchGlob,
+    Array.isArray(draft.watchEvents) ? draft.watchEvents.join(",") : "",
+    draft.debounceSeconds,
+    draft.cooldownMinutes,
+    draft.maxRunsPerHour
+  ].join("|");
+  reactExports.useEffect(() => {
+    setPreview(void 0);
+  }, [previewKey]);
+  const runPreview = () => {
+    if (previewing) return;
+    const cwd = draft.cwd.trim();
+    if (cwd === "") {
+      setPreview({ ok: false, message: "请先填写工作目录" });
+      return;
+    }
+    const built = buildFileTriggerFromDraft(draft);
+    if (!built.ok) {
+      setPreview({ ok: false, message: Object.values(built.errors)[0] });
+      return;
+    }
+    setPreviewing(true);
+    setPreview(void 0);
+    window.kami.previewAutomationWatch({ cwd, fileTrigger: built.fileTrigger }).then((result) => {
+      setPreview(result);
+    }).catch((e) => {
+      setPreview({ ok: false, message: errorText(e) });
+    }).finally(() => setPreviewing(false));
+  };
   const cardRef = useModalFocus();
   reactExports.useEffect(() => {
     const onKey = (event) => {
@@ -80973,7 +81077,7 @@ function AutomationForm({
     // 遮罩不响应点击关闭：表单内容多，误触一次全丢，只能从按钮退出
     // （与权限弹窗「不许悬空」的考虑一致）。
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-form-card", role: "dialog", "aria-modal": "true", "aria-labelledby": "auto-form-title", ref: cardRef, children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "save-space-title", id: "auto-form-title", children: draft.id === void 0 ? "新建定时任务" : "编辑定时任务" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "save-space-title", id: "auto-form-title", children: draft.id === void 0 ? draft.triggerType === "file" ? "新建文件触发任务" : "新建定时任务" : draft.triggerType === "file" ? "编辑文件触发任务" : "编辑定时任务" }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-name", children: "名称" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -81002,8 +81106,10 @@ function AutomationForm({
           type: "text",
           value: draft.watchDir,
           placeholder: ".（工作区根）或 reports 等",
+          "aria-invalid": errors.watchDir !== void 0 ? "true" : void 0,
           onChange: (e) => patch2({ watchDir: e.currentTarget.value })
-        } )
+        } ),
+        errors.watchDir !== void 0 && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errors.watchDir })
       ] }),
       draft.triggerType === "file" && jsxRuntimeExports.jsxs("div", { className: "field", children: [
         jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-watchglob", children: "文件匹配模式" }),
@@ -81011,9 +81117,98 @@ function AutomationForm({
           id: "auto-watchglob",
           type: "text",
           value: draft.watchGlob,
-          placeholder: "*.md 或 *.md,*.docx（留空 = 所有非忽略文件）",
+          placeholder: "*.md 或 *.md,*.docx（留空或 * = 所有非忽略文件）",
+          "aria-invalid": errors.watchGlob !== void 0 ? "true" : void 0,
           onChange: (e) => patch2({ watchGlob: e.currentTarget.value })
-        } )
+        } ),
+        jsxRuntimeExports.jsx("span", { className: "field-hint", children: "逗号分隔的扩展名；留空或 * 表示所有非忽略文件（仍跳过依赖目录、锁文件与临时文件）。" }),
+        errors.watchGlob !== void 0 && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errors.watchGlob })
+      ] }),
+      draft.triggerType === "file" && jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        jsxRuntimeExports.jsx("span", { className: "field-label", children: "事件类型" }),
+        jsxRuntimeExports.jsx("div", { className: "auto-toggle-row", children: FILE_TRIGGER_EVENT_OPTIONS.map(({ id, label }) => {
+          const selected = Array.isArray(draft.watchEvents) && draft.watchEvents.includes(id);
+          return jsxRuntimeExports.jsx(
+            "button",
+            {
+              type: "button",
+              className: selected ? "mini-btn active" : "mini-btn",
+              "aria-pressed": selected,
+              onClick: () => patch2({
+                watchEvents: selected ? draft.watchEvents.filter((item) => item !== id) : [...(draft.watchEvents ?? []), id]
+              }),
+              children: label
+            },
+            id
+          );
+        }) }),
+        errors.watchEvents !== void 0 && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errors.watchEvents })
+      ] }),
+      draft.triggerType === "file" && jsxRuntimeExports.jsxs("div", { className: "auto-watch-grid", children: [
+        jsxRuntimeExports.jsxs("div", { className: "field", children: [
+          jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-debounce", children: "去抖（秒）" }),
+          jsxRuntimeExports.jsx("input", {
+            id: "auto-debounce",
+            type: "number",
+            min: 0.5,
+            max: 60,
+            step: 0.5,
+            value: draft.debounceSeconds,
+            "aria-invalid": errors.debounceSeconds !== void 0 ? "true" : void 0,
+            onChange: (e) => patch2({ debounceSeconds: e.currentTarget.value })
+          }),
+          jsxRuntimeExports.jsx("span", { className: "field-hint", children: "0.5–60 秒；同一批变化合并后等待这么久再触发。" }),
+          errors.debounceSeconds !== void 0 && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errors.debounceSeconds })
+        ] }),
+        jsxRuntimeExports.jsxs("div", { className: "field", children: [
+          jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-cooldown", children: "冷却（分钟）" }),
+          jsxRuntimeExports.jsx("input", {
+            id: "auto-cooldown",
+            type: "number",
+            min: 0,
+            max: 1440,
+            step: 1,
+            value: draft.cooldownMinutes,
+            "aria-invalid": errors.cooldownMinutes !== void 0 ? "true" : void 0,
+            onChange: (e) => patch2({ cooldownMinutes: e.currentTarget.value })
+          }),
+          jsxRuntimeExports.jsx("span", { className: "field-hint", children: "0–1440 分钟；两次运行开始时刻之间的最小间隔。" }),
+          errors.cooldownMinutes !== void 0 && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errors.cooldownMinutes })
+        ] }),
+        jsxRuntimeExports.jsxs("div", { className: "field", children: [
+          jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-maxruns", children: "每小时上限" }),
+          jsxRuntimeExports.jsx("input", {
+            id: "auto-maxruns",
+            type: "number",
+            min: 1,
+            max: 60,
+            step: 1,
+            value: draft.maxRunsPerHour,
+            "aria-invalid": errors.maxRunsPerHour !== void 0 ? "true" : void 0,
+            onChange: (e) => patch2({ maxRunsPerHour: e.currentTarget.value })
+          }),
+          jsxRuntimeExports.jsx("span", { className: "field-hint", children: "1–60 次；防止自触发风暴的硬上限。" }),
+          errors.maxRunsPerHour !== void 0 && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errors.maxRunsPerHour })
+        ] })
+      ] }),
+      draft.triggerType === "file" && jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        jsxRuntimeExports.jsxs("div", { className: "auto-preview-row", children: [
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: previewing || saving, onClick: runPreview, children: previewing ? "匹配中…" : "预览匹配" }),
+          jsxRuntimeExports.jsx("span", { className: "field-hint", children: "只读检查当前配置会匹配到哪些文件（最多 20 个），不会触发运行。" })
+        ] }),
+        preview !== void 0 && preview.ok === true && jsxRuntimeExports.jsxs("div", { className: "auto-preview-result", role: "status", children: [
+          jsxRuntimeExports.jsxs("span", { className: "field-hint", children: [
+            "共匹配 ",
+            preview.scanned,
+            " 个文件",
+            preview.truncated ? `，仅显示前 ${preview.files.length} 个` : ""
+          ] }),
+          preview.files.length === 0
+            ? jsxRuntimeExports.jsx("span", { className: "field-hint", children: "当前配置下没有匹配的文件。" })
+            : jsxRuntimeExports.jsx("ul", { className: "auto-preview-list", children: preview.files.map((file) => jsxRuntimeExports.jsx("li", { children: file }, file)) }),
+          preview.truncated && jsxRuntimeExports.jsx("span", { className: "field-hint", children: "还有更多匹配文件未列出；保存后监视范围仍以配置为准。" })
+        ] }),
+        preview !== void 0 && preview.ok !== true && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: preview.message })
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-prompt", children: "任务内容" }),
@@ -81028,7 +81223,7 @@ function AutomationForm({
         ),
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "每次运行都是一条全新会话，看不到当前对话的上下文。" })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+      draft.triggerType !== "file" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "调度" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auto-toggle-row", children: SCHEDULE_TYPES.map(({ type, label }) => /* @__PURE__ */ jsxRuntimeExports.jsx(
           "button",
@@ -81042,7 +81237,7 @@ function AutomationForm({
           type
         )) })
       ] }),
-      draft.scheduleType === "once" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+      draft.triggerType !== "file" && draft.scheduleType === "once" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-once", children: "运行时刻" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(
           "input",
@@ -81054,7 +81249,7 @@ function AutomationForm({
           }
         )
       ] }),
-      draft.scheduleType === "interval" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+      draft.triggerType !== "file" && draft.scheduleType === "interval" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-interval", children: "间隔分钟数" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(
           "input",
@@ -81068,7 +81263,7 @@ function AutomationForm({
           }
         )
       ] }),
-      draft.scheduleType === "daily" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+      draft.triggerType !== "file" && draft.scheduleType === "daily" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-daily", children: "时间" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(
           "input",
@@ -81080,7 +81275,7 @@ function AutomationForm({
           }
         )
       ] }),
-      draft.scheduleType === "weekly" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+      draft.triggerType !== "file" && draft.scheduleType === "weekly" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-weekly", children: "时间" }),
           /* @__PURE__ */ jsxRuntimeExports.jsx(

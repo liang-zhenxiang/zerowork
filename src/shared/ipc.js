@@ -887,6 +887,12 @@ const INVOKE = {
   automationToggle: "automation:toggle",
   /** 立即运行一次（进同一串行队列，不影响既有 nextRunAt 的周期语义）。 */
   automationRunNow: "automation:run-now",
+  /**
+   * 预览文件触发器当前会匹配到哪些文件（入参 `{ cwd, fileTrigger }`）。
+   * 纯只读遍历，不写盘、不读文件正文、不触发运行；返回
+   * `{ ok:true, files, scanned, truncated }` 或 `{ ok:false, reason, message }`。
+   */
+  automationPreviewWatch: "automation:preview-watch",
   /* ── 模型对比（一问多答）───────────────────────────────────────── */
   /**
    * 开始一轮对比：同一个问题**并行**问 2–4 个模型（入参 `[models, prompt]`，

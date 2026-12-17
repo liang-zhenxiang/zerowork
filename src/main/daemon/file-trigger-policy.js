@@ -49,8 +49,8 @@
  * 两者都返回：只给码，用户在运行记录里看到的是 `cooldown` 这种天书；
  * 只给句子，调用方又没法据此分支。
  */
-import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
-import { lstatSync, realpathSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 
 /** 三个触发动作。`defer` = 这次不跑，但文件并入下一次待跑。 */
 const FILE_TRIGGER_ACTIONS = Object.freeze(["run", "defer", "drop"]);
@@ -76,6 +76,12 @@ const FILE_TRIGGER_MAX_EXTENSIONS = 16;
 
 /** 待跑文件列表的上限（去重后）。超出只计数，不静默丢。 */
 const FILE_TRIGGER_MAX_PENDING = 50;
+
+/** 「预览匹配」默认最多返回多少个文件（界面列表长度）。 */
+const FILE_TRIGGER_PREVIEW_LIMIT = 20;
+
+/** 「预览匹配」遍历的最大目录深度（相对监视目录，根目录算 0）。 */
+const FILE_TRIGGER_PREVIEW_MAX_DEPTH = 8;
 
 /** 每小时窗口的长度。 */
 const FILE_TRIGGER_HOUR_MS = 3600000;
@@ -122,6 +128,7 @@ const FILE_TRIGGER_REASONS = Object.freeze({
 	CWD_INVALID: "cwd-invalid",
 	DIR_INVALID: "dir-invalid",
 	DIR_OUTSIDE: "dir-outside",
+	DIR_MISSING: "dir-missing",
 	DIR_UNREADABLE: "dir-unreadable",
 	EVENTS_INVALID: "events-invalid",
 	EXTENSIONS_INVALID: "extensions-invalid",
@@ -822,6 +829,145 @@ function completeRun(
 }
 
 /**
+ * 预览「当前配置会触发哪些文件」—— 纯只读遍历，**不调用 matchFileEvent**。
+ *
+ * 为什么单独写而不复用 matchFileEvent：预览回答的是「静态匹配面有多大」，
+ * 与事件类型、冷却、每小时限流、运行中合并都无关。硬套 matchFileEvent 会
+ * 要么需要伪造一条事件（把 create 当 modify 算），要么把冷却状态拖进来
+ * （用户刚保存的任务没有状态，预览结果会随上次运行漂移）。
+ *
+ * 口径与 `matchFileEvent` 的第 3、5、6 步保持一致：
+ *   - 配置先过 `validateFileTrigger`（平台、目录边界、符号链接、数值范围）；
+ *   - 遍历**不跟随符号链接**（目录与文件链接都跳过）；
+ *   - 跳过忽略目录（`.git` / `node_modules` / `.zerowork` / `out` / `release` / `artifacts`）；
+ *   - 文件路径再过 `ignoredPath`（锁文件、临时文件、点开头）与扩展名规则；
+ *   - 深度上限 8 层，避免一次预览把整棵深层目录树读一遍。
+ *
+ * `scanned` 是**命中的文件总数**（含被 `limit` 截掉的部分）；`files` 是前
+ * `limit` 个（默认 20），`truncated` 表示还有更多。目录不存在/不可读/不是目录
+ * 都返回 `{ ok:false, reason, message }`，不静默当成「没有匹配」。
+ *
+ * @param {object} input
+ * @param {string} input.cwd
+ * @param {object} input.fileTrigger
+ * @param {string} [input.platform]
+ * @param {number} [input.limit]
+ * @returns {{ok: true, files: string[], scanned: number, truncated: boolean} |
+ *           {ok: false, reason: string, message: string}}
+ */
+function previewMatchingFiles({
+	cwd,
+	fileTrigger,
+	platform = process.platform,
+	limit = FILE_TRIGGER_PREVIEW_LIMIT,
+} = {}) {
+	const config = validateFileTrigger({ cwd, fileTrigger, platform });
+	if (!config.ok) return fail(config.reason, config.message);
+
+	const cap =
+		Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : FILE_TRIGGER_PREVIEW_LIMIT;
+	const absoluteCwd = resolve(cwd);
+	const absoluteDir = resolve(absoluteCwd, config.value.dir);
+
+	let rootStats;
+	try {
+		rootStats = lstatSync(absoluteDir);
+	} catch (error) {
+		if (error?.code === "ENOENT") {
+			return fail(
+				FILE_TRIGGER_REASONS.DIR_MISSING,
+				`监视目录不存在或已被删除：${config.value.dir}（相对工作目录 ${absoluteCwd}）`,
+			);
+		}
+		return fail(
+			FILE_TRIGGER_REASONS.DIR_UNREADABLE,
+			`无法读取监视目录 ${config.value.dir}：${error?.message ?? String(error)}`,
+		);
+	}
+	if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
+		return fail(
+			FILE_TRIGGER_REASONS.DIR_INVALID,
+			`监视目录不是普通目录：${config.value.dir}`,
+		);
+	}
+
+	const files = [];
+	let scanned = 0;
+
+	/**
+	 * 读一层目录并递归子目录。`depth` 是当前目录相对监视目录的层数（根目录为 0）。
+	 * 子目录不可读时跳过（不因某个无权限子目录让整次预览失败），根目录不可读则抛给外层。
+	 */
+	const walk = (dirPath, relFromCwd, depth) => {
+		let entries;
+		try {
+			entries = readdirSync(dirPath, { withFileTypes: true });
+		} catch (error) {
+			if (depth === 0) throw error;
+			return;
+		}
+		// 固定顺序：不同文件系统的 readdir 顺序不一致，预览结果必须可复现
+		entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+		for (const entry of entries) {
+			const rel = relFromCwd === "" ? entry.name : `${relFromCwd}/${entry.name}`;
+			const absolute = join(dirPath, entry.name);
+
+			let isLink = entry.isSymbolicLink();
+			let isDirectory = entry.isDirectory();
+			let isFile = entry.isFile();
+			if (!isLink && !isDirectory && !isFile) {
+				// 某些文件系统不提供 d_type：回退 lstat 判断
+				try {
+					const stats = lstatSync(absolute);
+					isLink = stats.isSymbolicLink();
+					isDirectory = stats.isDirectory();
+					isFile = stats.isFile();
+				} catch {
+					continue;
+				}
+			}
+			if (isLink) continue;
+
+			if (isDirectory) {
+				if (IGNORED_DIRECTORIES.includes(entry.name.toLowerCase())) continue;
+				// 父路径段命中忽略目录（防御性；正常情况下已被上层跳过）
+				if (ignoredPath(`${rel}/__probe__`) !== undefined) continue;
+				if (depth + 1 >= FILE_TRIGGER_PREVIEW_MAX_DEPTH) continue;
+				walk(absolute, rel, depth + 1);
+				continue;
+			}
+			if (!isFile) continue;
+			if (depth + 1 > FILE_TRIGGER_PREVIEW_MAX_DEPTH) continue;
+
+			if (ignoredPath(rel) !== undefined) continue;
+			const extension = extname(rel).toLowerCase();
+			if (config.value.extensions.length > 0 && !config.value.extensions.includes(extension)) {
+				continue;
+			}
+			scanned += 1;
+			if (files.length < cap) files.push(rel);
+		}
+	};
+
+	try {
+		// 返回路径一律相对任务工作目录（不是相对监视目录）—— 界面与运行记录同一口径
+		walk(absoluteDir, config.value.dir === "." ? "" : config.value.dir, 0);
+	} catch (error) {
+		return fail(
+			FILE_TRIGGER_REASONS.DIR_UNREADABLE,
+			`无法读取监视目录 ${config.value.dir}：${error?.message ?? String(error)}`,
+		);
+	}
+
+	return {
+		ok: true,
+		files,
+		scanned,
+		truncated: scanned > files.length,
+	};
+}
+
+/**
  * 文件触发运行前的提示词自述段。
  *
  * 无人值守会话没有人解释「我为什么跑起来了」：不把触发来源与文件列表写进提示词，
@@ -870,6 +1016,8 @@ export {
 	FILE_TRIGGER_MAX_EXTENSIONS,
 	FILE_TRIGGER_MAX_PENDING,
 	FILE_TRIGGER_PLATFORMS,
+	FILE_TRIGGER_PREVIEW_LIMIT,
+	FILE_TRIGGER_PREVIEW_MAX_DEPTH,
 	FILE_TRIGGER_REASONS,
 	IGNORED_DIRECTORIES,
 	buildFileTriggerPrompt,
@@ -878,5 +1026,6 @@ export {
 	ignoredPath,
 	matchFileEvent,
 	normalizeState,
+	previewMatchingFiles,
 	validateFileTrigger,
 };

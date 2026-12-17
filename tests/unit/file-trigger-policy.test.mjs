@@ -22,6 +22,7 @@ import {
 	emptyFileTriggerState,
 	ignoredPath,
 	matchFileEvent,
+	previewMatchingFiles,
 	validateFileTrigger,
 } from "../../src/main/daemon/file-trigger-policy.js";
 
@@ -562,5 +563,144 @@ describe("completeRun", () => {
 	it("非法状态或时间不会崩", () => {
 		expect(completeRun("nope", { at: NOW }).reason).toBe("invalid-state");
 		expect(completeRun(emptyFileTriggerState(), { at: Number.NaN }).reason).toBe("invalid-state");
+	});
+});
+
+describe("previewMatchingFiles", () => {
+	// 专用工作目录：与上面 matchFileEvent 的夹具分开，避免互相污染
+	const PREVIEW_WS = join(ROOT, "preview-ws");
+	const PREVIEW_OUTSIDE = join(ROOT, "preview-outside");
+	mkdirSync(join(PREVIEW_WS, "reports"), { recursive: true });
+	mkdirSync(join(PREVIEW_WS, "node_modules", "pkg"), { recursive: true });
+	mkdirSync(join(PREVIEW_WS, ".git"), { recursive: true });
+	mkdirSync(join(PREVIEW_WS, "many"), { recursive: true });
+	mkdirSync(join(PREVIEW_WS, "depth", "1", "2", "3", "4", "5", "6"), { recursive: true });
+	mkdirSync(join(PREVIEW_WS, "depth", "1", "2", "3", "4", "5", "6", "7"), { recursive: true });
+	mkdirSync(PREVIEW_OUTSIDE, { recursive: true });
+	writeFileSync(join(PREVIEW_WS, "reports", "a.md"), "正文");
+	writeFileSync(join(PREVIEW_WS, "reports", "b.DOCX"), "正文");
+	writeFileSync(join(PREVIEW_WS, "reports", "~$lock.docx"), "锁文件");
+	writeFileSync(join(PREVIEW_WS, "reports", "temp.tmp"), "临时");
+	writeFileSync(join(PREVIEW_WS, "reports", ".hidden.md"), "隐藏");
+	writeFileSync(join(PREVIEW_WS, "notes.txt"), "正文");
+	writeFileSync(join(PREVIEW_WS, "node_modules", "pkg", "c.md"), "依赖目录");
+	writeFileSync(join(PREVIEW_WS, ".git", "d.md"), "依赖目录");
+	writeFileSync(join(PREVIEW_WS, "depth", "1", "2", "3", "4", "5", "6", "ok.md"), "深度 8");
+	writeFileSync(
+		join(PREVIEW_WS, "depth", "1", "2", "3", "4", "5", "6", "7", "too-deep.md"),
+		"深度 9",
+	);
+	for (let index = 0; index < 25; index += 1) {
+		writeFileSync(join(PREVIEW_WS, "many", `f${String(index).padStart(2, "0")}.md`), "正文");
+	}
+	writeFileSync(join(PREVIEW_OUTSIDE, "secret.md"), "正文");
+	symlinkSync(PREVIEW_OUTSIDE, join(PREVIEW_WS, "escape"));
+	symlinkSync(join(PREVIEW_OUTSIDE, "secret.md"), join(PREVIEW_WS, "linked.md"));
+
+	const baseTrigger = {
+		dir: ".",
+		events: ["create", "modify"],
+		extensions: [],
+		debounceMs: 2000,
+		cooldownMs: 60000,
+		maxRunsPerHour: 6,
+	};
+
+	const preview = (overrides = {}) =>
+		previewMatchingFiles({
+			cwd: PREVIEW_WS,
+			fileTrigger: baseTrigger,
+			platform: "darwin",
+			...overrides,
+		});
+
+	it("返回相对工作目录的匹配文件，跳过忽略目录、锁文件、临时文件、隐藏文件与符号链接", () => {
+		const result = preview({ fileTrigger: { ...baseTrigger, dir: "reports" } });
+		expect(result.ok).toBe(true);
+		expect(result.files).toEqual(["reports/a.md", "reports/b.DOCX"]);
+		expect(result.scanned).toBe(2);
+		expect(result.truncated).toBe(false);
+	});
+
+	it("扩展名过滤大小写不敏感；空数组 = 所有非忽略文件", () => {
+		const onlyDocx = preview({
+			fileTrigger: { ...baseTrigger, extensions: [".docx"] },
+		});
+		expect(onlyDocx.files).toContain("reports/b.DOCX");
+		expect(onlyDocx.files).not.toContain("reports/a.md");
+		expect(onlyDocx.files).not.toContain("notes.txt");
+
+		const all = preview({ limit: 100 });
+		expect(all.files).toContain("notes.txt");
+		expect(all.files).toContain("reports/a.md");
+		// 符号链接、忽略目录里的文件都不出现
+		expect(all.files).not.toContain("linked.md");
+		expect(all.files).not.toContain("node_modules/pkg/c.md");
+		expect(all.files).not.toContain(".git/d.md");
+		expect(all.files.some((file) => file.startsWith("escape/"))).toBe(false);
+	});
+
+	it("深度上限 8 层：第 8 层文件包含、第 9 层排除", () => {
+		const result = preview();
+		expect(result.files).toContain("depth/1/2/3/4/5/6/ok.md");
+		expect(result.files).not.toContain("depth/1/2/3/4/5/6/7/too-deep.md");
+	});
+
+	it("超过 limit 截断：默认 20，truncated 为真且 scanned 是命中总数", () => {
+		const result = preview({
+			fileTrigger: { ...baseTrigger, dir: "many", extensions: [".md"] },
+		});
+		expect(result.ok).toBe(true);
+		expect(result.files).toHaveLength(20);
+		expect(result.scanned).toBe(25);
+		expect(result.truncated).toBe(true);
+	});
+
+	it("自定义 limit 生效", () => {
+		const result = preview({
+			fileTrigger: { ...baseTrigger, dir: "many", extensions: [".md"] },
+			limit: 3,
+		});
+		expect(result.files).toHaveLength(3);
+		expect(result.scanned).toBe(25);
+		expect(result.truncated).toBe(true);
+	});
+
+	it("目录不存在 / 不是目录 / 配置非法都返回可诊断的失败", () => {
+		const missing = preview({
+			fileTrigger: { ...baseTrigger, dir: "deleted" },
+		});
+		expect(missing.ok).toBe(false);
+		expect(missing.reason).toBe("dir-missing");
+		expect(missing.message).toContain("deleted");
+
+		const fileAsDir = preview({
+			fileTrigger: { ...baseTrigger, dir: "notes.txt" },
+		});
+		expect(fileAsDir.ok).toBe(false);
+		expect(fileAsDir.reason).toBe("dir-invalid");
+
+		const outside = preview({
+			fileTrigger: { ...baseTrigger, dir: "../preview-outside" },
+		});
+		expect(outside.ok).toBe(false);
+		expect(outside.reason).toBe("dir-outside");
+
+		const linux = preview({ platform: "linux" });
+		expect(linux.ok).toBe(false);
+		expect(linux.reason).toBe("platform-unsupported");
+
+		const badNumber = preview({
+			fileTrigger: { ...baseTrigger, debounceMs: 1 },
+		});
+		expect(badNumber.ok).toBe(false);
+		expect(badNumber.reason).toBe("number-invalid");
+	});
+
+	it("不调用 matchFileEvent：与冷却/限流/运行状态无关", () => {
+		// 同一份配置在任意时刻预览结果一致；preview 入参根本没有 state/now
+		const first = preview();
+		const second = preview();
+		expect(second).toEqual(first);
 	});
 });
