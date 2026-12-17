@@ -674,6 +674,7 @@ const INVOKE = {
   automationToggle: "automation:toggle",
   /** 立即运行一次（进同一串行队列，不影响既有 nextRunAt 的周期语义）。 */
   automationRunNow: "automation:run-now",
+  automationPreviewWatch: "automation:preview-watch",
   /**
    * 模型对比（一问多答）：开始一轮（入参 `[models, prompt]`，**受理即返回**
    * `{ ok:true, runId }`，各列结果经 PUSH.compareEvent 推）。
@@ -997,6 +998,7 @@ const bridge = {
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),
   toggleAutomation: (id) => ipcRenderer.invoke(INVOKE.automationToggle, id),
   runAutomationNow: (id) => ipcRenderer.invoke(INVOKE.automationRunNow, id),
+  previewAutomationWatch: (input) => ipcRenderer.invoke(INVOKE.automationPreviewWatch, input),
   /**
    * 开始一轮模型对比。**受理即返回** runId —— 各列的流式与终态经
    * `onCompareEvent` 逐条送达（理由见 src/shared/ipc.js 的 compareStart）。

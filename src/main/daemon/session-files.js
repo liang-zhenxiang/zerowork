@@ -59,6 +59,7 @@ import { AutomationStore, triggerTypeOf } from "./automation.js";
 import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
+	previewMatchingFiles,
 	validateFileTrigger,
 } from "./file-trigger-policy.js";
 import { FileTriggerService } from "./file-watcher.js";
@@ -5335,6 +5336,22 @@ const handlers = {
   },
   [INVOKE.automationToggle]: async ([id]) => toggleAutomation(id),
   [INVOKE.automationRunNow]: async ([id]) => automationScheduler.runNow(id),
+  /*
+   * 预览文件触发器的匹配结果：先校验工作目录，再交给纯函数只读遍历。
+   * 配置非法（目录越界、数值越界、平台不支持）由纯函数返回 `{ok:false,...}`，
+   * 不 throw —— 那是用户表单里的可预期状态，界面就地展示原因。
+   */
+  [INVOKE.automationPreviewWatch]: async ([input]) => {
+    const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
+    if (cwd === "") throw new Error("工作目录不能为空");
+    const cwdError = validateWorkspacePath(cwd);
+    if (cwdError !== void 0) throw new Error(cwdError);
+    return previewMatchingFiles({
+      cwd,
+      fileTrigger: input?.fileTrigger,
+      platform: automationStore.platform
+    });
+  },
   /* ── 模型对比（一问多答）──────────────────────────────────────── */
   /**
    * 开始一轮对比。**受理即返回**（各列的流式与终态走 PUSH.compareEvent）。
