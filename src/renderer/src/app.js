@@ -80707,7 +80707,29 @@ function AutomationRow({
         expanded && watchUnavailable !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "auto-row-warn", children: [
           "监视不可用：",
           watchUnavailable
+        ] }),
+      /* #698 第五十三轮 F8：展开区显示文件触发器完整配置（dir/events/extensions），
+         52 轮行内 meta 只显示 extensions 简写——完整配置在这里。 */
+      expanded && task.trigger === "file" && Array.isArray(task.fileTrigger) === false && task.fileTrigger !== void 0 && jsxRuntimeExports.jsxs("div", { className: "auto-run-files auto-trigger-config", children: [
+        jsxRuntimeExports.jsxs("ul", { className: "auto-run-file-list", children: [
+          jsxRuntimeExports.jsxs("li", { children: [
+            "监视目录：",
+            jsxRuntimeExports.jsx("code", { children: task.fileTrigger.dir ?? "." })
+          ] }),
+          jsxRuntimeExports.jsxs("li", { children: [
+            "监听事件：",
+            Array.isArray(task.fileTrigger.events) ? task.fileTrigger.events.join(" / ") : "—"
+          ] }),
+          jsxRuntimeExports.jsxs("li", { children: [
+            "扩展名过滤：",
+            Array.isArray(task.fileTrigger.extensions) && task.fileTrigger.extensions.length > 0 ? task.fileTrigger.extensions.join(" / ") : "（所有非忽略文件）"
+          ] }),
+          jsxRuntimeExports.jsxs("li", { children: [
+            "冷却：",
+            `${Math.round((task.fileTrigger.cooldownMs ?? 60000) / 1000)} 秒 · 每小时上限：${task.fileTrigger.maxRunsPerHour ?? 6} 次`
+          ] })
         ] })
+      ] })
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-ops", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy, onClick: onToggle, children: task.status === "active" ? "暂停" : "启用" }),

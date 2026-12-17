@@ -74,6 +74,14 @@
     "AutomationRow",
     "LibraryRow"
   ],
+  "auto-run-file-list": [
+    "AutomationRow",
+    "RunRow"
+  ],
+  "auto-run-files": [
+    "AutomationRow",
+    "RunRow"
+  ],
   "bar-btn-text": [
     "AssistantActions",
     "CompareView",
