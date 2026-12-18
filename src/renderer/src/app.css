@@ -23516,3 +23516,18 @@ html[data-sidebar-density='compact'] .space-group-header {
 /* ── §77 第五十二轮十连（#693 文件触发器自动化界面） ─────────────── */
 /* F1 触发方式切换 chips 复用 audit-time-chips/audit-chip（无新类）。 */
 /* 表单字段输入沿用 .field / .field-label 既有样式。 */
+
+/* ── §78 第五十四轮十连（#702 自动化页深化与清理） ───────────────── */
+/* F3 触发文件路径复制按钮（text 按钮形态，不与文件列表争宽度）。 */
+.auto-run-file-copy {
+	border: none;
+	background: none;
+	color: var(--accent);
+	padding: 0;
+	font-size: 12px;
+	cursor: pointer;
+	align-self: flex-start;
+}
+.auto-run-file-copy:hover {
+	text-decoration: underline;
+}
