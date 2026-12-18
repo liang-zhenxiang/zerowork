@@ -80694,6 +80694,7 @@ function AutomationRow({
         task.trigger === "file" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           watchMetaText(task.fileTrigger),
           lastFileCount !== void 0 && [" · 最近触发 ", lastFileCount, " 个文件"],
+          runs.length === 0 && [" · 等待文件变化"],
           runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
         ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           scheduleSummary(task.schedule),
@@ -80847,6 +80848,11 @@ function RunRow({ run, now, onOpenRun }) {
         file.path,
         file.eventLabel !== "" && `（${file.eventLabel}）`
       ] }, `${file.path}-${index}`)) }),
+      /* #702 第五十四轮 F3：触发文件路径一键复制（写剪贴板，无安全面；
+         打开任意路径的通道有路径边界问题，本轮不引入）。 */
+      runFiles.items.length > 0 && jsxRuntimeExports.jsx("button", { type: "button", className: "auto-run-file-copy", title: "复制本次触发的全部路径", onClick: () => {
+        navigator.clipboard?.writeText(runFiles.items.map((file) => file.path).join("\n")).catch(() => {});
+      }, children: "复制路径" }),
       runFiles.hidden > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "auto-run-file-more", children: [
         "另有 ",
         runFiles.hidden,
