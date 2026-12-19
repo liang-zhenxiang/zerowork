@@ -8024,6 +8024,14 @@ textarea:focus-visible {
 	color: var(--text-secondary);
 }
 
+/* 桌面行为里的只读状态行（#709 速令浮窗热键）：布局与开关行一致，但不可点、无 hover。 */
+.desktop-status-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+}
+
 /* 但「本机模型服务」区（设置 → 模型）的行**不是**跳转面：那一行只有右侧按钮是
    动作，挂上行 hover 底会让人去点行本身。上面那条是后代选择器，新区块一旦也用
    .provider-list 就会自动命中 —— 显式关掉。属性选择器（不是类名）：0 个新视觉值。

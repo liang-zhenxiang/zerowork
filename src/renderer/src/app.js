@@ -68333,6 +68333,20 @@ function DesktopSection({ busy }) {
   const [error, setError] = reactExports.useState(void 0);
   /* 按 key 记「正在保存」：只禁用那一行，其余开关仍可立即操作。 */
   const [pending, setPending] = reactExports.useState(() => new Set());
+  /* 速令浮窗热键状态（#709）：只读展示注册结果；不可用时给出原因与替代入口。 */
+  const [quickShortcut, setQuickShortcut] = reactExports.useState(void 0);
+  reactExports.useEffect(() => {
+    let disposed = false;
+    void Promise.resolve(window.kami.quickShortcutStatus?.()).then((status) => {
+      if (disposed) return;
+      setQuickShortcut(status !== null && typeof status === "object" ? status : { kind: "failed", accelerator: "", reason: "无法读取热键状态" });
+    }).catch((err) => {
+      if (!disposed) setQuickShortcut({ kind: "failed", accelerator: "", reason: err instanceof Error ? err.message : String(err) });
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
   const refresh = reactExports.useCallback(async () => {
     try {
       setInfo(await window.kami.getDesktopPrefs());
@@ -68406,6 +68420,17 @@ function DesktopSection({ busy }) {
       ] })
     ] }, key);
   };
+  let quickShortcutText = "正在读取热键状态…";
+  if (quickShortcut !== void 0) {
+    const accelerator = typeof quickShortcut.accelerator === "string" && quickShortcut.accelerator !== "" ? quickShortcut.accelerator : "Shift+Alt+Q";
+    if (quickShortcut.kind === "registered") {
+      quickShortcutText = `${accelerator} 已注册 · 在任意应用按它即可唤起速令浮窗；点击浮窗外或按 Esc 隐藏。`;
+    } else {
+      const reason = typeof quickShortcut.reason === "string" && quickShortcut.reason !== "" ? quickShortcut.reason : "热键注册失败";
+      quickShortcutText = `不可用：${reason}。仍可从命令面板（⌘K / Ctrl+K）的「打开速令浮窗」打开。`;
+    }
+  }
+  const quickShortcutBadge = quickShortcut === void 0 ? "读取中" : quickShortcut.kind === "registered" ? "已就绪" : "不可用";
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "settings-section", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("header", { className: "settings-section-head", children: /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "桌面行为" }) }),
     info2 === void 0 ? error !== void 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: error, onRetry: () => void refresh() }) : /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取桌面行为设置…" }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
@@ -68466,6 +68491,17 @@ function DesktopSection({ busy }) {
           )
         ] })
       ] }),
+      /* 速令浮窗热键状态（#709）：只读行，不是开关 —— 不放进 .desktop-toggle-row，
+         免得被「整行可点 + 必带 input」的既有断言当成开关。 */
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "provider-list", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "desktop-status-row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "desktop-toggle-text", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "desktop-toggle-head", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "desktop-toggle-title", children: "速令浮窗热键" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "provider-tag", children: quickShortcutBadge })
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "desktop-toggle-note", children: quickShortcutText })
+        ] })
+      ] }) }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "settings-foot", children: "托盘「退出」与系统退出是同一条链路：执行会话结束 hooks 并把数据落盘。" })
     ] })
   ] });
@@ -81474,6 +81510,7 @@ const PALETTE_KIND_ICONS = {
 function paletteActionEntries(ctx) {
   const actions = [
     { id: "action:new-task", title: "新建任务", subtitle: "开始一个新对话", keywords: ["新任务", "新对话", "开始", "聊天"], run: ctx.newTask },
+    { id: "action:quick-command", title: "打开速令浮窗", subtitle: "全局热键唤起，处理剪贴板或输入内容", keywords: ["速令", "浮窗", "快捷", "quick", "clipboard", "剪贴板"], run: () => { void window.kami.quickToggle?.(); } },
     { id: "action:theme-light", title: "切换外观：浅色", subtitle: "设置 → 通用 → 外观", keywords: ["浅色", "亮色", "主题", "外观", "light"], run: () => ctx.setTheme("light") },
     { id: "action:theme-dark", title: "切换外观：深色", subtitle: "设置 → 通用 → 外观", keywords: ["深色", "暗色", "主题", "外观", "dark"], run: () => ctx.setTheme("dark") },
     { id: "action:theme-system", title: "切换外观：跟随系统", subtitle: "设置 → 通用 → 外观", keywords: ["跟随系统", "系统", "主题", "外观", "system"], run: () => ctx.setTheme("system") },
