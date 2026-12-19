@@ -826,6 +826,24 @@ const INVOKE = {
    */
   quickClipboardRead: "quick:clipboard-read",
   /**
+   * 速令一次性调用（#707）：当前模型做一次性回答，不挂工具、不写会话文件、
+   * 不进侧栏 / 统计。入参 `{ text, action, instruction? }`，受理返回
+   * `{ ok:true, runId }`；流式与终态经 PUSH.quickEvent 推送。
+   * 可预期失败用 `{ ok:false, reason, message }` 表达（不 throw）。
+   */
+  quickRun: "quick:run",
+  /**
+   * 取消一次进行中的速令：入参 `{ runId }`，返回 `{ ok:true }`。
+   * runId 不存在（已跑完 / 不认识）时是 no-op，不报错。
+   */
+  quickCancel: "quick:cancel",
+  /**
+   * 把一次速令的结果存入当前工作区 `速记/`：入参
+   * `{ text, result, action, modelKey? }`，成功 `{ ok:true, path, bytes }`，
+   * 失败 `{ ok:false, reason, message }`。重名追加 `（2）` 不覆盖。
+   */
+  quickSaveNote: "quick:save-note",
+  /**
    * 桌面行为偏好（关闭窗口到托盘 / 完成任务时通知 / 开机自启，#422）。
    * **由 main 本地应答**，读写的也是 main 独占的 `desktop.json` ——
    * 不转发 daemon：daemon 是 `preferences.json` 的唯一写入方，两份配置
@@ -1112,7 +1130,13 @@ const PUSH = {
    * 主进程 → 浮窗：唤起时读到的剪贴板文本 `{ text }`。
    * 只在浮窗显示那一刻推一次；不做后台监听、不推送历史。
    */
-  quickClipboard: "quick:clipboard"
+  quickClipboard: "quick:clipboard",
+  /**
+   * 速令事件流（daemon → 渲染层）：`{ runId, type:"delta"|"done"|"error"|"cancelled",
+   * text?, message? }`。与 compareEvent 同一条边界：**不走 sessionEvent**
+   * （理由见 compareEvent 上方），一次性调用不碰会话状态、用量与台账。
+   */
+  quickEvent: "quick:event"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
 /** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */

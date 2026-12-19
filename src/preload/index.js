@@ -609,6 +609,12 @@ const INVOKE = {
   quickShortcutStatus: "quick:shortcut-status",
   /** 浮窗主动读一次当前剪贴板文本，返回 `{ text }`（不落盘、不写日志）。 */
   quickClipboardRead: "quick:clipboard-read",
+  /** 速令一次性调用（#707）：入参 `{ text, action, instruction? }`，受理回 runId。 */
+  quickRun: "quick:run",
+  /** 取消一次进行中的速令（入参 `{ runId }`；不存在时 no-op）。 */
+  quickCancel: "quick:cancel",
+  /** 把速令结果存入当前工作区 `速记/`（入参 `{ text, result, action, modelKey? }`）。 */
+  quickSaveNote: "quick:save-note",
   /**
    * 桌面行为偏好（关闭窗口到托盘 / 完成任务时通知 / 开机自启，#422）。
    * main 本地应答，读写 main 独占的 desktop.json（与 preferences.json 分开）。
@@ -774,7 +780,9 @@ const PUSH = {
    */
   compareEvent: "compare:event",
   /** 主进程 → 浮窗：唤起时读到的剪贴板文本 `{ text }`（只推一次，不做后台监听）。 */
-  quickClipboard: "quick:clipboard"
+  quickClipboard: "quick:clipboard",
+  /** 速令事件流（`{ runId, type:"delta"|"done"|"error"|"cancelled", ... }`）。 */
+  quickEvent: "quick:event"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -993,6 +1001,12 @@ const bridge = {
   quickShortcutStatus: () => ipcRenderer.invoke(INVOKE.quickShortcutStatus),
   /** 浮窗主动读一次当前剪贴板文本（不落盘、不写日志）。 */
   quickClipboardRead: () => ipcRenderer.invoke(INVOKE.quickClipboardRead),
+  /** 速令一次性调用：受理返回 `{ ok:true, runId }`，流式与终态走 `onQuickEvent`。 */
+  quickRun: (input) => ipcRenderer.invoke(INVOKE.quickRun, input),
+  /** 取消一次进行中的速令（入参 `{ runId }`；不存在时 no-op）。 */
+  quickCancel: (input) => ipcRenderer.invoke(INVOKE.quickCancel, input),
+  /** 把速令结果存入当前工作区 `速记/`；失败用 `{ ok:false, reason, message }` 表达。 */
+  quickSaveNote: (input) => ipcRenderer.invoke(INVOKE.quickSaveNote, input),
   /** #422：桌面行为偏好（main 本地应答）。返回值含能力标志，设置页据此禁用开关。 */
   getDesktopPrefs: () => ipcRenderer.invoke(INVOKE.desktopPrefsGet),
   setDesktopPrefs: (patch) => ipcRenderer.invoke(INVOKE.desktopPrefsSet, patch),
@@ -1049,7 +1063,9 @@ const bridge = {
   onAutomationEvent: (listener) => subscribe(PUSH.automationEvent, listener),
   onRuntimeInstallProgress: (listener) => subscribe(PUSH.runtimeInstallProgress, listener),
   /** 浮窗：唤起时主进程推来的剪贴板文本 `{ text }`。返回取消订阅函数。 */
-  onQuickClipboard: (listener) => subscribe(PUSH.quickClipboard, listener)
+  onQuickClipboard: (listener) => subscribe(PUSH.quickClipboard, listener),
+  /** 速令事件流：`{ runId, type:"delta"|"done"|"error"|"cancelled", ... }`。返回取消订阅函数。 */
+  onQuickEvent: (listener) => subscribe(PUSH.quickEvent, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。

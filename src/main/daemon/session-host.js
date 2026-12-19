@@ -250,19 +250,27 @@ class SessionHost {
       modelRuntime: options.catalog.modelRuntime,
       ...model === void 0 ? {} : { model },
       // 恢复历史会话时由 daemon 注入 open 出来的 manager（含全部落盘条目）；
-      // 缺省开全新会话文件。
-      sessionManager: options.sessionManager ?? SessionManager.create(cwd, getSessionsDir()),
+      // 缺省开全新会话文件。速令这类「一次性、不进历史」的调用传
+      // `inMemorySession: true`：manager 不落盘，连会话文件都不会产生。
+      sessionManager:
+        options.sessionManager ??
+        (options.inMemorySession === true
+          ? SessionManager.inMemory(cwd)
+          : SessionManager.create(cwd, getSessionsDir())),
       settingsManager,
       resourceLoader,
       /*
        * `session_start` 的 reason：resume 与新建不是同一件事（生命周期 hooks
        * 的 `SessionStart` 会把原值交给脚本）。pi 自己的模式在切换会话时会传
        * `new` / `resume`；daemon 没有「切换」这个动作 —— 注入 manager 就是 resume，
-       * 否则是一次全新的启动。
+       * 否则是一次全新的启动。`inMemorySession` 是全新会话（不是恢复）。
        */
       sessionStartEvent: {
         type: "session_start",
-        reason: options.sessionManager === void 0 ? "startup" : "resume"
+        reason:
+          options.sessionManager === void 0
+            ? "startup"
+            : "resume"
       },
       // 仅新会话注入全局默认档；resume 不传（pi 从会话文件还原，见 options 注释）。
       ...options.thinkingLevel === void 0 ? {} : { thinkingLevel: options.thinkingLevel },
