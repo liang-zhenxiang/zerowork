@@ -1,15 +1,18 @@
 /**
- * 速令浮窗界面与交互的端到端测试（#708）。
+ * 速令浮窗界面与交互的端到端测试（#708 / #709）。
  *
  * 覆盖「只有真实启动 Electron 才暴露的那一层」：
  *   ① 浮窗按 `?mode=quick` 挂载第二窗口，不渲染主界面壳（.app / .sidebar），
  *      560×420 内不横向溢出；
  *   ② 唤起时带入剪贴板文本（空剪贴板有明确提示），动作 chips / 自定义指令可用；
- *   ③ 执行速令：mock 模型真的收到请求、结果渲染到结果区；
+ *   ③ 执行速令：mock 模型真的收到请求、请求不带工具、不进会话列表、结果渲染到结果区；
  *   ④ 存入速记：文件写进 `<工作区>/速记/`，界面反馈含文件名；重复保存另存为（2）；
+ *      审计有记录且不含正文；
  *   ⑤ 流式中停止：停止后保留已生成文本；
  *   ⑥ 在对话里继续：浮窗隐藏、主窗口输入框带入完整原文与结果；
- *   ⑦ 浅色 / 深色两张浮窗截图（带像素断言）。
+ *   ⑦ 浅色 / 深色两张浮窗截图（带像素断言）；
+ *   ⑧ 模型不可用时给出可读文案与逃生指引；
+ *   ⑨ 入口可见：命令面板「打开速令浮窗」与设置 → 通用 → 桌面行为的热键状态行。
  *
  * 纯逻辑（就绪判断、事件归约、继续提示词）在 `tests/unit/quick-command-core.test.mjs`
  * 里逐条钉住，这里不重复。
@@ -24,6 +27,8 @@ import { join } from "node:path";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 import { startMockModelServer } from "./mock-model-server.mjs";
 import { decodePng, imageStats } from "./lib/png.mjs";
+
+const MOD = process.platform === "darwin" ? "Meta" : "Control";
 
 const CLIP_TEXT = "速令测试原文：本周完成了三项交付，分别是文档整理、接口联调与回归测试。";
 const STOP_TEXT = "第二段用于停止测试的原文：请生成一段足够长的内容。";
@@ -255,6 +260,7 @@ await h.check("动作 chips 与自定义指令：缺指令时禁用并给出原�
 
 // ── 4. 执行速令（Enter）→ mock 收到请求 → 结果渲染 ──────────────────
 await h.check("Enter 执行速令：mock 收到请求且结果渲染到结果区", async () => {
+	const beforeSessions = await win.evaluate(() => window.kami.listSessions());
 	await quickWin.locator(".quick-input").focus();
 	await quickWin.locator(".quick-input").press("Enter");
 	await waitUntil(() => mockFast.requests.some((request) => request.url?.includes("/chat/completions")), {
@@ -273,6 +279,17 @@ await h.check("Enter 执行速令：mock 收到请求且结果渲染到结果区
 	const body = JSON.stringify(request?.body ?? {});
 	assert.ok(body.includes(CLIP_TEXT), "请求体应包含原文");
 	assert.ok(body.includes("总结"), "请求体应包含总结动作的提示词");
+	const tools = request?.body?.tools;
+	assert.ok(
+		tools === undefined || (Array.isArray(tools) && tools.length === 0),
+		`速令请求不应携带任何工具定义：${JSON.stringify(tools)}`,
+	);
+	const afterSessions = await win.evaluate(() => window.kami.listSessions());
+	assert.equal(
+		afterSessions.length,
+		beforeSessions.length,
+		`一次性速令不应产生会话（前 ${beforeSessions.length} / 后 ${afterSessions.length}）`,
+	);
 });
 
 await h.check("复制结果到剪贴板", async () => {
@@ -372,6 +389,27 @@ await h.check("重复保存：同名速记另存为（2）并提示", async () =
 		files.some((name) => name.includes("（2）.md")),
 		`应生成带（2）的文件：${files.join(", ")}`,
 	);
+});
+
+await h.check("速记审计：有记录且不写正文", async () => {
+	const audit = await win.evaluate(() => window.kami.auditList("file"));
+	const records = Array.isArray(audit?.records) ? audit.records : [];
+	const quickRecords = records.filter(
+		(record) => typeof record?.detail === "string" && record.detail.includes("生成速记"),
+	);
+	assert.ok(quickRecords.length >= 2, `应有至少两条速记审计，实际 ${quickRecords.length} 条`);
+	assert.ok(
+		quickRecords.some((record) => record.detail.includes("（2）")),
+		`重名另存也应有审计：${quickRecords.map((record) => record.detail).join(" / ")}`,
+	);
+	assert.ok(
+		quickRecords.some((record) => record.detail.includes("原文") && record.detail.includes("结果")),
+		"审计应记字数而不是正文",
+	);
+	for (const record of quickRecords) {
+		assert.ok(!record.detail.includes(CLIP_TEXT), `审计不应包含原文：${record.detail}`);
+		assert.ok(!record.detail.includes(FAST_REPLY), `审计不应包含结果正文：${record.detail}`);
+	}
 });
 
 // ── 6. 浅色 / 深色截图 ──────────────────────────────────────────────
@@ -495,6 +533,122 @@ await h.check("流式中停止：保留已生成文本并显示已停止", async
 	assert.ok(kept.length > 0, "停止后应保留已生成文本");
 	assert.ok(SLOW_REPLY.startsWith(kept), `保留的文本应是已生成的前缀：${kept.slice(0, 80)}`);
 	assert.ok(kept.length < SLOW_REPLY.length, "应在流式进行中停止（夹具回复应尚未跑完）");
+});
+
+// ── 9. 模型不可用：可读文案 + 逃生指引 ───────────────────────────────
+await h.check("模型不可用时给出可读文案与指引", async () => {
+	await win.evaluate((provider) => window.kami.removeApiKey(provider), SLOW_PROVIDER);
+	await h.app().evaluate(({ clipboard }, text) => clipboard.writeText(text), "无模型测试文本");
+	await win.evaluate(async () => {
+		let result = await window.kami.quickToggle();
+		if (!result?.visible) result = await window.kami.quickToggle();
+		return result;
+	});
+	await waitUntil(
+		() =>
+			quickWin.evaluate(
+				(expected) => document.querySelector(".quick-input")?.value === expected,
+				"无模型测试文本",
+			),
+		{ timeout: 10_000, desc: "预填无模型测试文本" },
+	);
+	await quickWin.evaluate(() => document.querySelector(".quick-run-btn")?.click());
+	const message = await waitUntil(
+		() =>
+			quickWin.evaluate(() => {
+				const text = document.querySelector(".quick-error")?.textContent ?? "";
+				return text.trim() === "" ? null : text.trim();
+			}),
+		{ timeout: 15_000, desc: "显示模型不可用错误文案" },
+	);
+	assert.ok(message.includes("模型"), `错误文案应说明模型问题：${message}`);
+	assert.ok(message.includes("设置"), `错误文案应给出到设置检查的指引：${message}`);
+	await win.evaluate(({ provider, key }) => window.kami.setApiKey(provider, key), {
+		provider: SLOW_PROVIDER,
+		key: "sk-e2e-dummy",
+	});
+	await win.evaluate((key) => window.kami.setModel(key), `${FAST_PROVIDER}/${FAST_MODEL}`);
+});
+
+// ── 10. 入口可见：命令面板 + 设置热键状态 ────────────────────────────
+await h.check("入口可见：命令面板「打开速令浮窗」与设置热键状态", async () => {
+	const focusMainAndHideQuick = () =>
+		h.app().evaluate(({ BrowserWindow }) => {
+			for (const item of BrowserWindow.getAllWindows()) {
+				if (item.isDestroyed()) continue;
+				if (item.webContents.getURL().includes("mode=quick")) item.hide();
+				else {
+					item.show();
+					item.focus();
+				}
+			}
+		});
+	await focusMainAndHideQuick();
+	await win.keyboard.press(`${MOD}+k`);
+	await waitUntil(
+		() => win.evaluate(() => document.querySelector(".command-palette-input") !== null),
+		{ timeout: 10_000, desc: "命令面板出现" },
+	);
+	await win.locator(".command-palette-input").fill("速令");
+	const option = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const hit = [...document.querySelectorAll('.command-palette [role="option"]')].find((el) =>
+					(el.textContent ?? "").includes("打开速令浮窗"),
+				);
+				return hit === undefined ? null : (hit.textContent ?? "");
+			}),
+		{ timeout: 10_000, desc: "面板里出现「打开速令浮窗」" },
+	);
+	assert.ok(option.includes("打开速令浮窗"), `命令面板动作缺失：${option}`);
+	await win.keyboard.press("Enter");
+	await waitUntil(
+		() =>
+			h.app().evaluate(({ BrowserWindow }) => {
+				const quick = BrowserWindow.getAllWindows().find(
+					(item) => !item.isDestroyed() && item.webContents.getURL().includes("mode=quick"),
+				);
+				return quick !== undefined && quick.isVisible();
+			}),
+		{ timeout: 10_000, desc: "命令面板动作打开速令浮窗" },
+	);
+	await focusMainAndHideQuick();
+	await win.evaluate(() => document.querySelector('[aria-label="设置"]')?.click());
+	await waitUntil(() => win.evaluate(() => document.querySelector(".settings-card") !== null), {
+		timeout: 15_000,
+		desc: "设置对话框出现",
+	});
+	await win.evaluate(() => {
+		const hit = [...document.querySelectorAll(".settings-nav-item")].find(
+			(item) => (item.textContent ?? "").trim() === "通用",
+		);
+		hit?.click();
+	});
+	await h.waitForSettled();
+	const statusRow = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const row = document.querySelector(".desktop-status-row");
+				if (row === null) return null;
+				row.scrollIntoView({ block: "center" });
+				return {
+					title: row.querySelector(".desktop-toggle-title")?.textContent?.trim() ?? "",
+					badge: row.querySelector(".provider-tag")?.textContent?.trim() ?? "",
+					note: row.querySelector(".desktop-toggle-note")?.textContent?.trim() ?? "",
+				};
+			}),
+		{ timeout: 15_000, desc: "桌面行为出现速令浮窗热键状态行" },
+	);
+	assert.equal(statusRow.title, "速令浮窗热键");
+	assert.ok(["已就绪", "不可用"].includes(statusRow.badge), `状态徽标异常：${statusRow.badge}`);
+	if (statusRow.badge === "已就绪") {
+		assert.ok(statusRow.note.includes("Shift+Alt+Q"), `已就绪应显示加速键：${statusRow.note}`);
+	} else {
+		assert.ok(
+			statusRow.note.includes("不可用") && statusRow.note.includes("命令面板"),
+			`不可用应给原因与替代入口：${statusRow.note}`,
+		);
+	}
 });
 
 // 先关应用再关 mock（daemon 与 mock 之间的长连接才会断开，server.close 不会一直等）。
