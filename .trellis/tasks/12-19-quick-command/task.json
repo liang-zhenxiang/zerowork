@@ -1,0 +1,31 @@
+{
+  "id": "quick-command",
+  "name": "quick-command",
+  "title": "全局速令浮窗",
+  "description": "v0.41：全局热键唤起轻量浮窗，对剪贴板文字做总结/翻译/改写并可存入工作区速记（#706-#709）",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-19",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-19-quick-shell",
+    "12-19-quick-daemon",
+    "12-19-quick-ui",
+    "12-19-quick-e2e"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
