@@ -32612,6 +32612,19 @@ function gfm(options) {
  */
 import { remarkMath, rehypeKatex } from "../vendor-katex.js";
 import { rankEntries, matchRank, matchIndices, KIND_WEIGHT } from "./command-palette-core.js";
+// 速令浮窗（#708）：纯逻辑与界面分离，单测直接 import quick-command-core.js。
+import {
+  QUICK_ACTION_CHOICES,
+  QUICK_INPUT_MAX_CHARS,
+  QUICK_RUN_STATUS,
+  applyQuickEvent,
+  buildContinuePrompt,
+  createQuickRunState,
+  formatCharCount,
+  noteFileNameFromPath,
+  quickReadiness,
+  resultStats
+} from "./quick-command-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -85077,6 +85090,389 @@ function setPalettePreference(id) {
 function initPalette() {
 	applyPalette(currentPalette());
 }
+/* ── 速令浮窗（#708）────────────────────────────────────────────────
+ * 与主窗口共用同一渲染入口，按 `?mode=quick` 挂载；不渲染侧栏 / 主界面。
+ * 窗口壳与热键在 main（#706），一次性调用与存入速记在 daemon（#707），
+ * 这里只负责界面、键盘与状态归约（纯逻辑在 quick-command-core.js）。
+ */
+function quickShortcutStatusText(status) {
+  if (status === void 0) return "正在读取热键状态…";
+  if (status.kind === "registered") {
+    return `${typeof status.accelerator === "string" && status.accelerator !== "" ? status.accelerator : "热键"} 已就绪`;
+  }
+  const reason = typeof status.reason === "string" && status.reason !== "" ? status.reason : "";
+  if (status.kind === "unsupported") {
+    return reason !== "" ? `热键不可用：${reason}` : "热键不可用";
+  }
+  return reason !== "" ? `热键注册失败：${reason}` : "热键注册失败";
+}
+function QuickCommandView() {
+  const [shortcut, setShortcut] = reactExports.useState(void 0);
+  const [text, setText] = reactExports.useState("");
+  const [action, setAction] = reactExports.useState("summarize");
+  const [instruction, setInstruction] = reactExports.useState("");
+  const [run, setRun] = reactExports.useState(() => createQuickRunState());
+  const [clipboardEmpty, setClipboardEmpty] = reactExports.useState(false);
+  const [note, setNote] = reactExports.useState(void 0);
+  const [noteTone, setNoteTone] = reactExports.useState("info");
+  const [saveState, setSaveState] = reactExports.useState("idle");
+  const [copied, setCopied] = reactExports.useState(false);
+  const [starting, setStarting] = reactExports.useState(false);
+  const inputRef = reactExports.useRef(null);
+  const instructionRef = reactExports.useRef(null);
+  const busyRef = reactExports.useRef(false);
+  const activeRunIdRef = reactExports.useRef(void 0);
+  const pendingEventsRef = reactExports.useRef([]);
+  const running = run.status === QUICK_RUN_STATUS.RUNNING;
+  const busy = running || starting;
+  const result = run.result;
+  const error = run.error;
+  const cancelled = run.status === QUICK_RUN_STATUS.CANCELLED;
+  const ready = quickReadiness({ text, action, instruction, running: busy });
+  const overLimit = text.trim().length > QUICK_INPUT_MAX_CHARS;
+  const selectedChoice = QUICK_ACTION_CHOICES.find((choice) => choice.id === action) ?? QUICK_ACTION_CHOICES[0];
+  const stats = resultStats(result);
+  reactExports.useEffect(() => {
+    let disposed = false;
+    void Promise.resolve(window.kami.quickShortcutStatus?.()).then((status) => {
+      if (!disposed) setShortcut(status);
+    }).catch(() => {
+      if (!disposed) setShortcut({ kind: "failed", accelerator: "", reason: "无法读取热键状态" });
+    });
+    void Promise.resolve(window.kami.quickClipboardRead?.()).then((payload) => {
+      if (disposed) return;
+      const clip = typeof payload?.text === "string" ? payload.text : "";
+      setClipboardEmpty(clip.trim() === "");
+      setText((prev) => prev === "" ? clip : prev);
+      if (clip !== "") inputRef.current?.focus();
+    }).catch(() => {
+    });
+    const offClipboard = window.kami.onQuickClipboard?.((payload) => {
+      if (disposed || busyRef.current) return;
+      const clip = typeof payload?.text === "string" ? payload.text : "";
+      activeRunIdRef.current = void 0;
+      pendingEventsRef.current = [];
+      setClipboardEmpty(clip.trim() === "");
+      setText(clip);
+      setRun(createQuickRunState());
+      setNote(void 0);
+      setNoteTone("info");
+      setSaveState("idle");
+      setCopied(false);
+      inputRef.current?.focus();
+    });
+    return () => {
+      disposed = true;
+      offClipboard?.();
+    };
+  }, []);
+  reactExports.useEffect(() => {
+    const offEvent = window.kami.onQuickEvent?.((event) => {
+      if (event === null || typeof event !== "object") return;
+      const runId = activeRunIdRef.current;
+      if (runId === void 0) {
+        if (busyRef.current) pendingEventsRef.current.push(event);
+        return;
+      }
+      if (event.runId !== runId) return;
+      setRun((prev) => applyQuickEvent(prev, event));
+      if (event.type === "done" || event.type === "error" || event.type === "cancelled") {
+        busyRef.current = false;
+        setNote(void 0);
+        setNoteTone("info");
+        setCopied(false);
+      }
+    });
+    return () => {
+      offEvent?.();
+    };
+  }, []);
+  reactExports.useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      if (event.isComposing === true || event.keyCode === 229) return;
+      event.preventDefault();
+      void window.kami.quickToggle?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  const resetOutputState = () => {
+    setNote(void 0);
+    setNoteTone("info");
+    setSaveState("idle");
+    setCopied(false);
+  };
+  const runQuick = async () => {
+    if (busyRef.current) return;
+    const check = quickReadiness({ text, action, instruction, running: false });
+    if (!check.ok) {
+      setNote(check.message);
+      setNoteTone("info");
+      return;
+    }
+    busyRef.current = true;
+    activeRunIdRef.current = void 0;
+    pendingEventsRef.current = [];
+    setStarting(true);
+    setRun(createQuickRunState());
+    resetOutputState();
+    try {
+      const response = await window.kami.quickRun({
+        text,
+        action,
+        instruction: action === "custom" ? instruction : void 0
+      });
+      if (response?.ok !== true) {
+        busyRef.current = false;
+        pendingEventsRef.current = [];
+        setRun({
+          runId: void 0,
+          status: QUICK_RUN_STATUS.ERROR,
+          result: "",
+          error: typeof response?.message === "string" && response.message !== "" ? response.message : "速令启动失败，请稍后重试。"
+        });
+        return;
+      }
+      const runId = typeof response.runId === "string" ? response.runId : "";
+      if (runId === "") {
+        busyRef.current = false;
+        pendingEventsRef.current = [];
+        setRun({
+          runId: void 0,
+          status: QUICK_RUN_STATUS.ERROR,
+          result: "",
+          error: "速令启动失败：没有返回运行编号。"
+        });
+        return;
+      }
+      activeRunIdRef.current = runId;
+      let initial = createQuickRunState(runId);
+      for (const pendingEvent of pendingEventsRef.current) {
+        initial = applyQuickEvent(initial, pendingEvent);
+      }
+      pendingEventsRef.current = [];
+      if (initial.status !== QUICK_RUN_STATUS.RUNNING) busyRef.current = false;
+      setRun(initial);
+    } catch (err) {
+      busyRef.current = false;
+      pendingEventsRef.current = [];
+      setRun({
+        runId: void 0,
+        status: QUICK_RUN_STATUS.ERROR,
+        result: "",
+        error: err instanceof Error ? err.message : String(err)
+      });
+    } finally {
+      setStarting(false);
+    }
+  };
+  const stopRun = () => {
+    const runId = run.runId;
+    if (runId === void 0) return;
+    setNote("正在停止…");
+    setNoteTone("info");
+    void Promise.resolve(window.kami.quickCancel?.({ runId })).catch((err) => {
+      setNote(`停止失败：${err instanceof Error ? err.message : String(err)}`);
+      setNoteTone("error");
+    });
+  };
+  const copyResult = () => {
+    if (result === "") return;
+    if (navigator.clipboard === void 0) {
+      setNote("当前环境不支持写入剪贴板，请手动选中文本复制。");
+      setNoteTone("error");
+      return;
+    }
+    void navigator.clipboard.writeText(result).then(() => {
+      setNote("已复制结果到剪贴板");
+      setNoteTone("ok");
+      setCopied(true);
+    }).catch((err) => {
+      setNote(`复制失败：${err instanceof Error ? err.message : String(err)}。可以手动选中文本复制。`);
+      setNoteTone("error");
+    });
+  };
+  const saveNote = async () => {
+    if (result === "" || saveState === "saving") return;
+    setSaveState("saving");
+    setNote("正在存入速记…");
+    setNoteTone("info");
+    try {
+      const saved = await window.kami.quickSaveNote({ text, result, action });
+      if (saved?.ok === true) {
+        const fileName = noteFileNameFromPath(saved.path);
+        const duplicated = /（\d+）\.md$/.test(fileName);
+        setNote(duplicated ? `已有同名速记，已另存为 速记/${fileName}` : `已存入 速记/${fileName}`);
+        setNoteTone("ok");
+      } else {
+        setNote(typeof saved?.message === "string" && saved.message !== "" ? saved.message : "保存速记失败，请稍后重试。");
+        setNoteTone("error");
+      }
+    } catch (err) {
+      setNote(`保存速记失败：${err instanceof Error ? err.message : String(err)}`);
+      setNoteTone("error");
+    } finally {
+      setSaveState("idle");
+    }
+  };
+  const continueInMain = async () => {
+    if (result === "") return;
+    const prompt = buildContinuePrompt({ action, text, result });
+    setNote("正在打开主窗口…");
+    setNoteTone("info");
+    try {
+      const response = await window.kami.quickContinue({ text: prompt });
+      if (response?.ok !== true) {
+        setNote(typeof response?.message === "string" && response.message !== "" ? response.message : "无法在对话里继续，请稍后重试。");
+        setNoteTone("error");
+      }
+    } catch (err) {
+      setNote(`无法在对话里继续：${err instanceof Error ? err.message : String(err)}`);
+      setNoteTone("error");
+    }
+  };
+  const chooseAction = (nextAction) => {
+    if (busyRef.current) return;
+    setAction(nextAction);
+    resetOutputState();
+    if (nextAction === "custom") {
+      window.setTimeout(() => instructionRef.current?.focus(), 0);
+    }
+  };
+  const onInputKeyDown = (event) => {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.nativeEvent?.isComposing === true || event.isComposing === true || event.keyCode === 229) return;
+    event.preventDefault();
+    void runQuick();
+  };
+  const shortcutText = quickShortcutStatusText(shortcut);
+  const shortcutWarn = shortcut !== void 0 && shortcut.kind !== "registered";
+  let tipText = "";
+  let tipTone = "";
+  if (busy) {
+    tipText = "正在生成中，可随时停止。";
+  } else if (ready.ok) {
+    tipText = "Enter 执行 · Shift+Enter 换行";
+  } else if (ready.reason === "empty-text" && clipboardEmpty) {
+    tipText = "剪贴板里没有文本，直接输入或粘贴要处理的内容。";
+  } else {
+    tipText = ready.message ?? "";
+  }
+  if (overLimit) tipTone = "quick-tip--danger";
+  else if (!ready.ok && !busy && ready.reason !== "empty-text") tipTone = "quick-tip--warn";
+  const resultChildren = [];
+  if (result !== "") {
+    resultChildren.push(/* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-text", children: result }, "result"));
+  }
+  if (error !== void 0) {
+    resultChildren.push(/* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-error", role: "alert", children: error }, "error"));
+  }
+  if (cancelled) {
+    resultChildren.push(/* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-cancelled", role: "status", children: result !== "" ? "已停止生成，已保留上面的内容。" : "已停止生成。" }, "cancelled"));
+  }
+  if (busy && result === "") {
+    resultChildren.push(/* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-pending", role: "status", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "spinner quick-spinner", "aria-hidden": true }),
+      "正在生成…"
+    ] }, "pending"));
+  }
+  if (!busy && result === "" && error === void 0 && !cancelled) {
+    resultChildren.push(/* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-empty", children: "结果会显示在这里。输入内容后按 Enter 或点「执行」。" }, "empty"));
+  }
+  let statusNode = null;
+  if (note !== void 0) {
+    statusNode = /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-status quick-status--${noteTone}`, role: noteTone === "error" ? "alert" : "status", title: note, children: note });
+  } else if (busy) {
+    statusNode = /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "quick-status quick-status--running", role: "status", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "spinner quick-spinner", "aria-hidden": true }),
+      "正在生成…"
+    ] });
+  } else if (result !== "") {
+    statusNode = /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "quick-status", children: `共 ${stats.chars} 字` });
+  }
+  const resultActions = [];
+  if (running) {
+    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn quick-btn--stop", onClick: stopRun, children: "停止" }, "stop"));
+  } else if (result !== "") {
+    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn", onClick: copyResult, disabled: busy, children: copied ? "已复制" : "复制" }, "copy"));
+    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn", onClick: saveNote, disabled: busy || saveState === "saving", children: saveState === "saving" ? "保存中…" : "存入速记" }, "save"));
+    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn quick-btn--primary", onClick: continueInMain, disabled: busy, children: "在对话里继续" }, "continue"));
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-shell", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "quick-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-title-wrap", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "quick-mark", "aria-hidden": true, children: "令" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { className: "quick-title", children: "速令" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-hotkey${shortcutWarn ? " quick-hotkey--warn" : ""}`, role: "status", title: shortcutText, children: shortcutText })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "quick-card quick-input-card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
+        ref: inputRef,
+        className: "quick-input",
+        "aria-label": "速令输入",
+        placeholder: "输入或粘贴要处理的内容…",
+        value: text,
+        rows: 3,
+        autoFocus: true,
+        spellCheck: false,
+        onChange: (event) => setText(event.target.value),
+        onKeyDown: onInputKeyDown
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-toolbar", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-actions", role: "group", "aria-label": "速令动作", children: QUICK_ACTION_CHOICES.map((choice) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: `quick-chip${action === choice.id ? " quick-chip--active" : ""}`,
+          "aria-pressed": action === choice.id,
+          "data-action": choice.id,
+          title: choice.placeholder,
+          disabled: busy,
+          onClick: () => chooseAction(choice.id),
+          children: choice.label
+        }, choice.id)) }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-count${overLimit ? " quick-count--over" : ""}`, "aria-label": `已输入 ${text.length} 字`, children: formatCharCount(text.length) })
+      ] }),
+      action === "custom" && /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+        ref: instructionRef,
+        type: "text",
+        className: "quick-instruction",
+        "aria-label": "自定义指令",
+        placeholder: selectedChoice?.placeholder ?? "写下要让模型做什么…",
+        value: instruction,
+        disabled: busy,
+        onChange: (event) => setInstruction(event.target.value),
+        onKeyDown: onInputKeyDown
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-input-foot", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-tip${tipTone !== "" ? ` ${tipTone}` : ""}`, title: tipText, children: tipText }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: "quick-run-btn",
+          disabled: !ready.ok,
+          title: ready.ok ? "执行速令（Enter）" : ready.message,
+          onClick: () => void runQuick(),
+          children: busy ? "执行中…" : "执行"
+        })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "quick-card quick-result-card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-body", "aria-live": "polite", children: resultChildren }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-result-foot", children: [
+        statusNode,
+        resultActions.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-actions", children: resultActions })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+      type: "button",
+      className: "quick-close",
+      "aria-label": "隐藏速令浮窗",
+      title: "隐藏（Esc）",
+      onClick: () => void window.kami.quickToggle?.(),
+      children: "×"
+    })
+  ] });
+}
 /* ══ #350 第十八轮：个性化表达（强调色 / UI 字号档 / 侧栏密度 / 数字格式）══
    四项都是「本机显示偏好」——与 PALETTE 同口径走 localStorage + html data 属性，
    不进 preferences.json（那是跨端语义的配置）。apply 系列在启动时调用一次。 */
@@ -85270,43 +85666,59 @@ try {
   }
 } catch { /* 隐私模式放弃 */ }
 initNightDim();initTheme();initPersonalExpression();
-/* #379 第二十二轮 F1：启动剖析。performance.mark 打点首帧挂载完成；
-   诊断页（AboutSection）可读取这些标记显示「启动耗时」。 */
-try {
-  performance.mark("zerowork:app-mounted");
-  const navEntry = performance.getEntriesByType("navigation")[0];
-  if (navEntry !== void 0) {
-    const mountMs = Math.round(performance.now());
-    window.__zwBootMs = mountMs;
-    window.dispatchEvent(new CustomEvent("zw:boot-profiled", { detail: { mountMs, domInteractive: Math.round(navEntry.domInteractive) } }));
-  }
-} catch {
-}
-/* #379 第二十二轮 F10：启动预热。首帧渲染完成后 idle 时预取一次 listSessions——
-   侧栏首屏本来就要它；预热让「点开侧栏前的空白期」变成数据已就绪期。
-   失败静默（真实调用点会再拉一次并显示错误态）。 */
-if (typeof window.requestIdleCallback === "function") {
-  window.requestIdleCallback(() => {
-    window.kami?.listSessions?.().catch(() => {
-    });
-  }, { timeout: 2000 });
-}
-initPalette();
+/* 速令浮窗（#708）：按 ?mode=quick 挂载独立视图 —— 不渲染侧栏 / 主界面，
+   也不跑主界面的启动预热 / 性能打点 / 调色板初始化。 */
+const quickMode = new URLSearchParams(location.search).get("mode") === "quick";
 const root = document.getElementById("root");
 if (root === null) throw new Error("#root 不存在");
-clientExports.createRoot(root).render(
-  /* @__PURE__ */ jsxRuntimeExports.jsx(reactExports.StrictMode, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorBoundary, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(App, {}) }) })
-);
-/* 启动品牌帧（issue #331 F5）：React 首帧已接管，移除静态层。
-   rAF 两跳确保首帧 paint 完成后再撤，避免闪烁；找不到就跳过（幂等）。 */
-requestAnimationFrame(() => {
+if (quickMode) {
+  document.documentElement.classList.add("quick-mode");
+  document.body.classList.add("quick-mode");
+  clientExports.createRoot(root).render(
+    /* @__PURE__ */ jsxRuntimeExports.jsx(reactExports.StrictMode, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorBoundary, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(QuickCommandView, {}) }) })
+  );
   requestAnimationFrame(() => {
-    document.getElementById("splash-brand")?.remove();
+    requestAnimationFrame(() => {
+      document.getElementById("splash-brand")?.remove();
+    });
   });
-});
-const perfFlag = localStorage.getItem("kbPerf");
-if (perfFlag === "1") {
-  void vitePreload(() => import("./perf-overlay.js"), true ? [] : void 0, import.meta.url).then((module) => module.mountPerfOverlay());
+} else {
+  /* #379 第二十二轮 F1：启动剖析。performance.mark 打点首帧挂载完成；
+     诊断页（AboutSection）可读取这些标记显示「启动耗时」。 */
+  try {
+    performance.mark("zerowork:app-mounted");
+    const navEntry = performance.getEntriesByType("navigation")[0];
+    if (navEntry !== void 0) {
+      const mountMs = Math.round(performance.now());
+      window.__zwBootMs = mountMs;
+      window.dispatchEvent(new CustomEvent("zw:boot-profiled", { detail: { mountMs, domInteractive: Math.round(navEntry.domInteractive) } }));
+    }
+  } catch {
+  }
+  /* #379 第二十二轮 F10：启动预热。首帧渲染完成后 idle 时预取一次 listSessions——
+     侧栏首屏本来就要它；预热让「点开侧栏前的空白期」变成数据已就绪期。
+     失败静默（真实调用点会再拉一次并显示错误态）。 */
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(() => {
+      window.kami?.listSessions?.().catch(() => {
+      });
+    }, { timeout: 2000 });
+  }
+  initPalette();
+  clientExports.createRoot(root).render(
+    /* @__PURE__ */ jsxRuntimeExports.jsx(reactExports.StrictMode, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorBoundary, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(App, {}) }) })
+  );
+  /* 启动品牌帧（issue #331 F5）：React 首帧已接管，移除静态层。
+     rAF 两跳确保首帧 paint 完成后再撤，避免闪烁；找不到就跳过（幂等）。 */
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      document.getElementById("splash-brand")?.remove();
+    });
+  });
+  const perfFlag = localStorage.getItem("kbPerf");
+  if (perfFlag === "1") {
+    void vitePreload(() => import("./perf-overlay.js"), true ? [] : void 0, import.meta.url).then((module) => module.mountPerfOverlay());
+  }
 }
 export {
   ErrorState as E,
