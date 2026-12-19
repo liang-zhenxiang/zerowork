@@ -606,6 +606,15 @@ function startDaemon() {
       case "push":
         // #422：旁路统计运行数 / 决定是否发通知；事件仍原样转发给渲染层。
         trackSessionEventPush(frame.channel, frame.payload);
+        // 速令事件属于浮窗（#707）：浮窗是独立 BrowserWindow，不能只发给主窗口。
+        if (frame.channel === PUSH.quickEvent) {
+          if (quickWindow !== void 0 && !quickWindow.isDestroyed()) {
+            quickWindow.webContents.send(frame.channel, frame.payload);
+          } else {
+            send(frame.channel, frame.payload);
+          }
+          return;
+        }
         send(frame.channel, frame.payload);
         return;
       case "response": {

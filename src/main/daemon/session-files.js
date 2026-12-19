@@ -152,6 +152,11 @@ import {
 	keptSessionTitle,
 	rewriteKeptSessionLines,
 } from "./compare.js";
+/*
+ * 速令（#707）：一次性无工具调用 + 存入速记。与 compare.js 同一取向 ——
+ * 顶层只做声明，跨模块使用放进函数体（本文件顶层求值顺序敏感）。
+ */
+import { createQuickRunner, saveQuickNote } from "./quick-command.js";
 import {
 	loadAgents,
 	loadExperts,
@@ -3033,6 +3038,29 @@ function pushCompareEvent(event) {
   post({ kind: "push", channel: PUSH.compareEvent, payload: event });
 }
 
+/**
+ * 速令的编排单例（#707）。
+ *
+ * 与 compareRunner 同款：进程级单例、无桶上下文、不接权限门 / 台账（不跑工具）。
+ * `getCwd` 取当前工作目录；临时任务待分配（cwd 为空）时回落到任务区目录，
+ * 与 keepCompareColumn 的口径一致 —— 速令宿主不写用户工作区，cwd 只用于建会话。
+ */
+const quickRunner = createQuickRunner({
+  getModelKey: () => activeModelKey,
+  getCatalog,
+  getCwd: () => (currentBucket.cwd !== "" ? currentBucket.cwd : tempTasksDir()),
+  getThinkingLevel: () => readPreferences().thinkingLevel,
+  resources: RESOURCES,
+  isTempCwd,
+  pushEvent: pushQuickEvent,
+  reportError: (message) => eventLog.append({ kind: "quick_error", message })
+});
+
+/** 把一条速令事件推给渲染层（通道形状见 PUSH.quickEvent 的契约注释）。 */
+function pushQuickEvent(event) {
+  post({ kind: "push", channel: PUSH.quickEvent, payload: event });
+}
+
 async function wakeMember(leaderSessionId, memberName, memberSessionId, text) {
   const handle = memberHandlesBySession.get(memberSessionId);
   if (handle === void 0) throw new Error(`成员会话丢失：${memberSessionId}`);
@@ -5385,6 +5413,65 @@ const handlers = {
    * （口径同 compareStart）；成功后新会话经 PUSH.taskListChanged 进侧栏。
    */
   [INVOKE.compareKeep]: async ([runId, columnId]) => keepCompareColumn(runId, columnId),
+  /* ── 速令（#707）：一次性调用与存入速记 ────────────────────────── */
+  /**
+   * 受理一次速令（入参 `{ text, action, instruction? }`）。**受理即返回**
+   * `{ ok:true, runId }`；流式与终态走 PUSH.quickEvent。可预期的失败由编排层
+   * 用 `{ ok:false, reason, message }` 给出，这里原样透传（不 throw）。
+   */
+  [INVOKE.quickRun]: async ([input]) => {
+    const started = await quickRunner.start({
+      text: input?.text,
+      action: input?.action,
+      instruction: input?.instruction
+    });
+    if (!started.ok) return started;
+    // 后台自己跑：`done` 不 await（受理与执行分开的理由同 compareStart）。
+    // 它的 rejection 已在编排层兜住，这里再挂一次只为不让任何 rejection
+    // 变成 unhandledRejection；返回值只给 runId（Promise 不能跨 IPC 结构化克隆）。
+    void started.done.catch((error) => {
+      eventLog.append({
+        kind: "quick_error",
+        message: error instanceof Error ? error.message : String(error)
+      });
+    });
+    return { ok: true, runId: started.runId };
+  },
+  [INVOKE.quickCancel]: async ([input]) =>
+    quickRunner.cancel(typeof input === "string" ? input : input?.runId),
+  /**
+   * 把速令结果存入当前工作区 `<cwd>/速记/`。写盘前先校验工作目录
+   * （`validateWorkspacePath`）；失败一律用 `{ ok:false, reason, message }`
+   * 表达，不 throw。审计只记文件名 / 动作 / 字数，不记正文。
+   */
+  [INVOKE.quickSaveNote]: async ([input]) => {
+    const cwd = currentBucket.cwd;
+    if (cwd === "") {
+      return {
+        ok: false,
+        reason: "invalid-cwd",
+        message: "当前还没有工作目录，无法保存速记。请先选择一个工作空间后再试。"
+      };
+    }
+    const cwdError = validateWorkspacePath(cwd);
+    if (cwdError !== void 0) {
+      return {
+        ok: false,
+        reason: "invalid-cwd",
+        message: `无法写入速记：${cwdError}。请先选择一个可写的工作空间后再试。`
+      };
+    }
+    return saveQuickNote(
+      {
+        cwd,
+        action: input?.action,
+        text: input?.text,
+        result: input?.result,
+        modelKey: input?.modelKey
+      },
+      { onAudit: writeAuditRecord }
+    );
+  },
   /* ── 会话 ─────────────────────────────────────────────────────── */
   [INVOKE.prompt]: async ([request]) => {
     const { text, whileStreaming, images } = request;
