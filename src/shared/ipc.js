@@ -844,6 +844,13 @@ const INVOKE = {
    */
   quickSaveNote: "quick:save-note",
   /**
+   * 从速令浮窗「在对话里继续」（#708）：入参 `{ text }`（非空字符串）。由 main
+   * 本地应答 —— 显示主窗口、经 PUSH.appLaunch 以 `{ kind:"new-task", text }`
+   * 预填首页输入框，并隐藏浮窗。成功返回 `{ ok:true }`，非法入参返回
+   * `{ ok:false, reason, message }`。
+   */
+  quickContinue: "quick:continue",
+  /**
    * 桌面行为偏好（关闭窗口到托盘 / 完成任务时通知 / 开机自启，#422）。
    * **由 main 本地应答**，读写的也是 main 独占的 `desktop.json` ——
    * 不转发 daemon：daemon 是 `preferences.json` 的唯一写入方，两份配置

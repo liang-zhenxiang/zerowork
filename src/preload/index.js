@@ -615,6 +615,8 @@ const INVOKE = {
   quickCancel: "quick:cancel",
   /** 把速令结果存入当前工作区 `速记/`（入参 `{ text, result, action, modelKey? }`）。 */
   quickSaveNote: "quick:save-note",
+  /** 从速令浮窗跳到主窗口新任务并预填（main 本地应答）。 */
+  quickContinue: "quick:continue",
   /**
    * 桌面行为偏好（关闭窗口到托盘 / 完成任务时通知 / 开机自启，#422）。
    * main 本地应答，读写 main 独占的 desktop.json（与 preferences.json 分开）。
@@ -1007,6 +1009,8 @@ const bridge = {
   quickCancel: (input) => ipcRenderer.invoke(INVOKE.quickCancel, input),
   /** 把速令结果存入当前工作区 `速记/`；失败用 `{ ok:false, reason, message }` 表达。 */
   quickSaveNote: (input) => ipcRenderer.invoke(INVOKE.quickSaveNote, input),
+  /** 在对话里继续：主进程显示主窗口、预填新任务并隐藏浮窗。 */
+  quickContinue: (input) => ipcRenderer.invoke(INVOKE.quickContinue, input),
   /** #422：桌面行为偏好（main 本地应答）。返回值含能力标志，设置页据此禁用开关。 */
   getDesktopPrefs: () => ipcRenderer.invoke(INVOKE.desktopPrefsGet),
   setDesktopPrefs: (patch) => ipcRenderer.invoke(INVOKE.desktopPrefsSet, patch),

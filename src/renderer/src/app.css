@@ -23531,3 +23531,417 @@ html[data-sidebar-density='compact'] .space-group-header {
 .auto-run-file-copy:hover {
 	text-decoration: underline;
 }
+
+/* ── §79 速令浮窗界面（#708）──────────────────────────────────────── */
+/* 浮窗加载同一渲染入口，按 ?mode=quick 挂载；类名统一 .quick-*。
+   只引用 :root / [data-theme="dark"] 的既有 token，浅深色自动跟随。 */
+html.quick-mode,
+body.quick-mode {
+	background: var(--bg);
+	overflow: hidden;
+}
+body.quick-mode .skip-link,
+body.quick-mode #splash-brand {
+	display: none;
+}
+.quick-shell {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	width: 100%;
+	height: 100vh;
+	padding: var(--space-4);
+	background: var(--canvas);
+	color: var(--text);
+	font-size: var(--text-body);
+	line-height: 1.6;
+	overflow: hidden;
+	user-select: none;
+}
+.quick-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	flex: 0 0 auto;
+	min-height: 24px;
+	padding-right: var(--space-7);
+}
+.quick-title-wrap {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+.quick-mark {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	border-radius: var(--radius-sm);
+	background: var(--primary);
+	color: var(--primary-text);
+	font-size: var(--text-meta);
+	font-weight: 500;
+	flex: 0 0 auto;
+}
+.quick-title {
+	margin: 0;
+	font-size: var(--text-emphasis);
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	color: var(--text);
+}
+.quick-hotkey {
+	margin-left: auto;
+	min-width: 0;
+	max-width: 280px;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.quick-hotkey--warn {
+	color: var(--warning);
+}
+.quick-close {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	border-radius: var(--radius-sm);
+	color: var(--text-secondary);
+	font-size: 18px;
+	line-height: 1;
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+}
+.quick-close:hover {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+.quick-close:active {
+	transform: scale(0.96);
+}
+.quick-card {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+	box-shadow: var(--shadow-sm);
+}
+.quick-input-card {
+	flex: 0 0 auto;
+	gap: var(--space-3);
+	padding: var(--space-3);
+}
+.quick-input {
+	width: 100%;
+	height: 86px;
+	min-height: 86px;
+	max-height: 86px;
+	resize: none;
+	padding: var(--space-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	color: var(--text);
+	font: inherit;
+	line-height: 1.6;
+	overflow-y: auto;
+	user-select: text;
+	transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+/* 浮窗输入区自绘单圈焦点：全局 textarea:focus-visible 会在卡片内再叠一圈外描边，
+   看起来像三层嵌套边框。这里改成边框变色 + 柔和外光。 */
+.quick-input:focus-visible,
+.quick-instruction:focus-visible {
+	outline: none;
+	border-color: var(--ring);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+.quick-input::placeholder,
+.quick-instruction::placeholder {
+	color: var(--text-faint);
+}
+.quick-toolbar {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+}
+.quick-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	min-width: 0;
+}
+.quick-action-chip {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-1) var(--space-4);
+	border: 1px solid transparent;
+	border-radius: var(--radius-full);
+	background: var(--bg-chip);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	line-height: 1.4;
+	white-space: nowrap;
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+}
+.quick-action-chip:hover:not(:disabled) {
+	background: var(--bg-hover);
+	color: var(--text);
+	border-color: transparent;
+}
+.quick-action-chip:active:not(:disabled) {
+	transform: scale(0.98);
+}
+.quick-action-chip--active,
+.quick-action-chip--active:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--primary) 16%, transparent);
+	color: var(--primary);
+	border-color: color-mix(in srgb, var(--primary) 38%, transparent);
+}
+.quick-action-chip:focus-visible {
+	border-radius: var(--radius-full);
+	outline-offset: 1px;
+}
+.quick-action-chip:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+.quick-count {
+	margin-left: auto;
+	font-size: var(--text-meta);
+	font-family: var(--font-mono);
+	color: var(--text-faint);
+	white-space: nowrap;
+}
+.quick-count--over {
+	color: var(--danger);
+}
+.quick-instruction {
+	width: 100%;
+	padding: var(--space-2);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	color: var(--text);
+	font: inherit;
+	line-height: 1.4;
+	user-select: text;
+	transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+.quick-instruction:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+.quick-input-foot {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+.quick-tip {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.quick-tip--warn {
+	color: var(--warning);
+}
+.quick-tip--danger {
+	color: var(--danger);
+}
+.quick-run-btn {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-1) var(--space-5);
+	border-radius: var(--radius-sm);
+	background: var(--primary);
+	color: var(--primary-text);
+	font-size: var(--text-list);
+	font-weight: 500;
+	line-height: 1.4;
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
+}
+.quick-run-btn:hover:not(:disabled) {
+	background: var(--primary-hover);
+}
+.quick-run-btn:active:not(:disabled) {
+	background: var(--primary-active);
+	transform: scale(0.98);
+}
+.quick-run-btn:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.quick-result-card {
+	flex: 1 1 auto;
+	gap: var(--space-2);
+	padding: var(--space-3);
+}
+.quick-result-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: 0 var(--space-2);
+	overflow-y: auto;
+	font-size: var(--text-body);
+}
+.quick-result-body:focus-visible {
+	outline-offset: -2px;
+	border-radius: var(--radius-sm);
+}
+.quick-result-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+	color: var(--text);
+	line-height: 1.6;
+	user-select: text;
+}
+.quick-empty,
+.quick-pending,
+.quick-cancelled {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	line-height: 1.5;
+}
+.quick-empty,
+.quick-pending {
+	margin-top: auto;
+	margin-bottom: auto;
+}
+.quick-error {
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+	border-left: 3px solid var(--danger);
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--danger) 10%, transparent);
+	color: var(--text);
+	font-size: var(--text-meta);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+.quick-result-foot {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-height: 26px;
+}
+.quick-status {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: var(--text-meta);
+	line-height: 1.4;
+	color: var(--text-secondary);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.quick-status--ok,
+.quick-status--error {
+	color: var(--text);
+}
+.quick-status--ok::before,
+.quick-status--error::before {
+	content: "";
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	margin-right: var(--space-1);
+	vertical-align: 1px;
+	background: var(--ok);
+}
+.quick-status--error::before {
+	background: var(--danger);
+}
+.quick-status--running {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+.quick-result-actions {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+.quick-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	line-height: 1.4;
+	white-space: nowrap;
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+}
+.quick-btn:hover:not(:disabled) {
+	background: var(--bg-hover);
+	color: var(--text);
+	border-color: var(--border-strong);
+}
+.quick-btn:active:not(:disabled) {
+	transform: scale(0.98);
+}
+.quick-btn:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+.quick-btn--stop {
+	border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+	color: var(--danger);
+}
+.quick-btn--done {
+	color: var(--text);
+	border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+.quick-btn--stop:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+	color: var(--danger);
+	border-color: var(--danger);
+}
+.quick-btn--primary {
+	border-color: transparent;
+	background: var(--primary);
+	color: var(--primary-text);
+}
+.quick-btn--primary:hover:not(:disabled) {
+	background: var(--primary-hover);
+	color: var(--primary-text);
+	border-color: transparent;
+}
+.quick-spinner {
+	width: 12px;
+	height: 12px;
+}

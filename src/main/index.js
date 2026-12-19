@@ -148,6 +148,7 @@ const MAIN_HANDLED = [
   INVOKE.quickToggle,
   INVOKE.quickShortcutStatus,
   INVOKE.quickClipboardRead,
+  INVOKE.quickContinue,
   // 桌面行为偏好由 main 独占读写（desktop.json），daemon 不知道也不该知道。
   INVOKE.desktopPrefsGet,
   INVOKE.desktopPrefsSet,
@@ -893,7 +894,7 @@ function ensureQuickWindow() {
     maximizable: false,
     fullscreenable: false,
     title: "ZeroWork 速令",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#ffffff",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#070b14" : "#f2f6fb",
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.mjs"),
       // 与主窗口同一条安全基线：能力只能经 preload 白名单桥暴露。
@@ -940,7 +941,7 @@ function pushQuickClipboard(win, text) {
   else deliver();
 }
 /** 热键 / IPC 共用的切换入口：可见且聚焦 → 隐藏；否则定位到光标附近并显示。 */
-function toggleQuickWindow() {
+async function toggleQuickWindow() {
   const win = ensureQuickWindow();
   if (decideQuickToggle({ visible: win.isVisible(), focused: win.isFocused() }) === "hide") {
     win.hide();
@@ -952,9 +953,11 @@ function toggleQuickWindow() {
   win.show();
   win.focus();
   // 只在唤起这一刻读一次剪贴板；不写日志（内容可能含敏感信息）。
+  // Electron 45 的 clipboard.readText() 是 Promise；直接塞进 IPC 会因不可克隆而失败。
   let text;
   try {
-    text = clipboard.readText();
+    const value = await clipboard.readText();
+    text = typeof value === "string" ? value : "";
   } catch {
     text = "";
   }
@@ -966,7 +969,7 @@ function setupQuickShortcut() {
     platform: process.platform,
     accelerator: DEFAULT_QUICK_SHORTCUT,
     register: (accelerator) => globalShortcut.register(accelerator, () => {
-      toggleQuickWindow();
+      void toggleQuickWindow();
     })
   });
   if (quickShortcutState.kind === "failed") {
@@ -1015,13 +1018,35 @@ function registerIpc() {
   // 速令浮窗（#706）：切换、热键状态与主动读剪贴板都在 main 本地应答。
   ipcMain.handle(INVOKE.quickToggle, () => toggleQuickWindow());
   ipcMain.handle(INVOKE.quickShortcutStatus, () => quickShortcutState);
-  ipcMain.handle(INVOKE.quickClipboardRead, () => {
-    // 只读当前剪贴板文本：不写日志、不落盘。
+  ipcMain.handle(INVOKE.quickClipboardRead, async () => {
+    // 只读当前剪贴板文本：不写日志、不落盘。Electron 45 起 readText() 是 Promise。
     try {
-      return { text: clipboard.readText() };
+      const value = await clipboard.readText();
+      return { text: typeof value === "string" ? value : "" };
     } catch {
       return { text: "" };
     }
+  });
+  /* 速令「在对话里继续」（#708）：显示主窗口、经既有 appLaunch 通道预填新任务，
+     再把浮窗藏起来。主窗口若刚被重建，等页面加载完再推，避免推送丢失。 */
+  ipcMain.handle(INVOKE.quickContinue, (_event, input) => {
+    const text = input?.text;
+    if (typeof text !== "string" || text.trim() === "") {
+      return {
+        ok: false,
+        reason: "empty-text",
+        message: "没有可带入对话的内容。请先生成结果后再试。"
+      };
+    }
+    showWindow();
+    const deliver = () => send(PUSH.appLaunch, { kind: "new-task", text });
+    if (window !== void 0 && !window.isDestroyed() && window.webContents.isLoading()) {
+      window.webContents.once("did-finish-load", deliver);
+    } else {
+      deliver();
+    }
+    if (quickWindow !== void 0 && !quickWindow.isDestroyed()) quickWindow.hide();
+    return { ok: true };
   });
   /*
    * #422 桌面行为偏好：读写全部在 main（desktop.json 是 main 独占的）。
