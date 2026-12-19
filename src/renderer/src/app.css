@@ -23953,3 +23953,47 @@ body.quick-mode #splash-brand {
 	width: 12px;
 	height: 12px;
 }
+
+/* ── §79 第五十六轮十连（#715 速令浮窗体验打磨） ─────────────────── */
+/* F3 丢弃确认弹层（Esc 有输入时先确认）。 */
+.quick-confirm-backdrop {
+	position: fixed;
+	inset: 0;
+	background: var(--backdrop);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	z-index: 10;
+}
+.quick-confirm {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	padding: var(--space-4);
+	max-width: 280px;
+	box-shadow: var(--shadow-lg);
+}
+.quick-confirm-text {
+	margin: 0 0 var(--space-3);
+	color: var(--text);
+	font-size: 13px;
+}
+.quick-confirm-actions {
+	display: flex;
+	gap: var(--space-2);
+	justify-content: flex-end;
+}
+.quick-confirm-btn {
+	border: 1px solid var(--border);
+	background: var(--surface-2);
+	color: var(--text);
+	border-radius: var(--radius-md);
+	padding: 4px 12px;
+	font-size: 12px;
+	cursor: pointer;
+}
+.quick-confirm-btn--danger {
+	background: var(--error);
+	border-color: var(--error);
+	color: var(--accent-contrast);
+}
