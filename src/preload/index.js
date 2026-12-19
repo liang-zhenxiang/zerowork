@@ -603,6 +603,12 @@ const INVOKE = {
    * （与 daemonStatus 同一条透出路径的理由）。
    */
   globalShortcutStatus: "app:global-shortcut-status",
+  /** 速令浮窗（#706）：显示/隐藏浮窗（main 本地应答）。 */
+  quickToggle: "quick:toggle",
+  /** 速令热键注册状态：`{ kind, accelerator, reason? }`（main 本地应答）。 */
+  quickShortcutStatus: "quick:shortcut-status",
+  /** 浮窗主动读一次当前剪贴板文本，返回 `{ text }`（不落盘、不写日志）。 */
+  quickClipboardRead: "quick:clipboard-read",
   /**
    * 桌面行为偏好（关闭窗口到托盘 / 完成任务时通知 / 开机自启，#422）。
    * main 本地应答，读写 main 独占的 desktop.json（与 preferences.json 分开）。
@@ -766,7 +772,9 @@ const PUSH = {
    * 都会触发 evictIdleHosts 一类全局副作用 / 渲染层把后台会话折进 ref 不重渲染），
    * 完整理由与 file:line 写在 `src/shared/ipc.js` 的同名常量上方。
    */
-  compareEvent: "compare:event"
+  compareEvent: "compare:event",
+  /** 主进程 → 浮窗：唤起时读到的剪贴板文本 `{ text }`（只推一次，不做后台监听）。 */
+  quickClipboard: "quick:clipboard"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -979,6 +987,12 @@ const bridge = {
   searchSessions: (query, options) => ipcRenderer.invoke(INVOKE.sessionSearch, query, options),
   runLedger: (sessionId) => ipcRenderer.invoke(INVOKE.runLedger, sessionId),
   globalShortcutStatus: () => ipcRenderer.invoke(INVOKE.globalShortcutStatus),
+  /** 速令浮窗（#706）：显示/隐藏浮窗（命令面板/托盘/E2E 用）。 */
+  quickToggle: () => ipcRenderer.invoke(INVOKE.quickToggle),
+  /** 速令热键注册状态（热键失败/平台不支持时界面据此说明，而不是假装可用）。 */
+  quickShortcutStatus: () => ipcRenderer.invoke(INVOKE.quickShortcutStatus),
+  /** 浮窗主动读一次当前剪贴板文本（不落盘、不写日志）。 */
+  quickClipboardRead: () => ipcRenderer.invoke(INVOKE.quickClipboardRead),
   /** #422：桌面行为偏好（main 本地应答）。返回值含能力标志，设置页据此禁用开关。 */
   getDesktopPrefs: () => ipcRenderer.invoke(INVOKE.desktopPrefsGet),
   setDesktopPrefs: (patch) => ipcRenderer.invoke(INVOKE.desktopPrefsSet, patch),
@@ -1033,7 +1047,9 @@ const bridge = {
   onDaemonReady: (listener) => subscribe(PUSH.daemonReady, () => listener()),
   onDaemonDown: (listener) => subscribe(PUSH.daemonDown, listener),
   onAutomationEvent: (listener) => subscribe(PUSH.automationEvent, listener),
-  onRuntimeInstallProgress: (listener) => subscribe(PUSH.runtimeInstallProgress, listener)
+  onRuntimeInstallProgress: (listener) => subscribe(PUSH.runtimeInstallProgress, listener),
+  /** 浮窗：唤起时主进程推来的剪贴板文本 `{ text }`。返回取消订阅函数。 */
+  onQuickClipboard: (listener) => subscribe(PUSH.quickClipboard, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。

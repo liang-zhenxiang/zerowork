@@ -4,9 +4,10 @@ import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, delimiter, basename, extname } from "node:path";
 import { URL } from "node:url";
-import { app, Menu, BrowserWindow, session, ipcMain, shell, utilityProcess, globalShortcut, dialog, nativeTheme, Tray, Notification, nativeImage } from "electron";
+import { app, Menu, BrowserWindow, session, ipcMain, shell, utilityProcess, globalShortcut, dialog, nativeTheme, Tray, Notification, nativeImage, screen, clipboard } from "electron";
 import {
   DEFAULT_GLOBAL_SHORTCUT,
+  DEFAULT_QUICK_SHORTCUT,
   INVOKE,
   PUSH,
   PDF_EXTENSION,
@@ -15,6 +16,7 @@ import {
 } from "../shared/ipc.js";
 import { DESKTOP_DEFAULTS, readDesktopPreferences, writeDesktopPreferences } from "./desktop-preferences.js";
 import { addRunning, isQuietHours, removeRunning, runningCount, shouldHideOnClose, shouldNotifyCompletion } from "./desktop-behavior.js";
+import { QUICK_WINDOW_SIZE, computeQuickBounds, decideQuickToggle, quickShortcutStatus as evaluateQuickShortcutStatus } from "./quick-window.js";
 /**
  * 应用的唯一标识。**必须与 `electron-builder.yml` 的 `appId` 完全一致** ——
  * 那个值是安装器的身份（macOS 的 CFBundleIdentifier、Windows 的 AUMID、
@@ -142,6 +144,10 @@ class GlobalToggleShortcutController {
 const MAIN_HANDLED = [
   INVOKE.daemonStatus,
   INVOKE.globalShortcutStatus,
+  // 速令浮窗（#706）：窗口、全局热键与剪贴板都住在主进程，不转发 daemon。
+  INVOKE.quickToggle,
+  INVOKE.quickShortcutStatus,
+  INVOKE.quickClipboardRead,
   // 桌面行为偏好由 main 独占读写（desktop.json），daemon 不知道也不该知道。
   INVOKE.desktopPrefsGet,
   INVOKE.desktopPrefsSet,
@@ -203,6 +209,16 @@ let quitFinished = false;
 let daemonStatus = { kind: "starting" };
 let globalShortcutStatus;
 let toggleShortcut;
+/* ── 速令浮窗（#706）─────────────────────────────────────────────────
+ * 懒创建：只有用户第一次唤出速令（热键 / IPC）才建 BrowserWindow；
+ * 关闭/失焦只 hide 不销毁，退出时统一注销热键并 destroy。
+ * 剪贴板只在「显示」那一刻读一次并推给浮窗 —— 不做后台监听、不落盘。 */
+let quickWindow;
+let quickShortcutState = {
+  kind: "failed",
+  accelerator: DEFAULT_QUICK_SHORTCUT,
+  reason: "热键尚未注册"
+};
 const pending = /* @__PURE__ */ new Map();
 function send(channel, payload) {
   if (window?.isDestroyed() === false) window.webContents.send(channel, payload);
@@ -738,6 +754,13 @@ function createWindow() {
     ensureTray();
   });
   window.once("ready-to-show", () => window?.show());
+  /*
+   * 非 macOS 上主窗口真的关闭（没被 closeToTray 拦下）时，顺带收掉隐藏的
+   * 速令浮窗 —— 否则 `window-all-closed` 永远不会触发，应用会留在后台。
+   */
+  window.on("closed", () => {
+    if (process.platform !== "darwin" && !quitStarted) disposeQuickWindow();
+  });
   const openExternally = (url) => {
     void shell.openExternal(url);
   };
@@ -840,6 +863,133 @@ function setupGlobalShortcut() {
   );
   toggleShortcut.register();
 }
+/*
+ * ── 速令浮窗（#706）─────────────────────────────────────────────────
+ * 窗口壳与全局热键；界面本身由 #708 按 `?mode=quick` 挂载。
+ * 与主窗口共用同一渲染入口、preload 与 session（CSP 在 defaultSession 上
+ * 统一生效），不加载远程内容。
+ */
+function ensureQuickWindow() {
+  if (quickWindow !== void 0 && !quickWindow.isDestroyed()) return quickWindow;
+  const devServer = process.env["ELECTRON_RENDERER_URL"];
+  const win = new BrowserWindow({
+    width: QUICK_WINDOW_SIZE.width,
+    height: QUICK_WINDOW_SIZE.height,
+    show: false,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    title: "ZeroWork 速令",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#ffffff",
+    webPreferences: {
+      preload: join(import.meta.dirname, "../preload/index.mjs"),
+      // 与主窗口同一条安全基线：能力只能经 preload 白名单桥暴露。
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+  quickWindow = win;
+  win.on("blur", () => {
+    if (!win.isDestroyed()) win.hide();
+  });
+  win.on("closed", () => {
+    if (quickWindow === win) quickWindow = void 0;
+  });
+  const openExternally = (url) => {
+    void shell.openExternal(url);
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openExternally(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (details) => {
+    if (isAppUrl(details.url, devServer)) return;
+    details.preventDefault();
+    openExternally(details.url);
+  });
+  if (devServer !== void 0) {
+    const url = new URL(devServer);
+    url.searchParams.set("mode", "quick");
+    void win.loadURL(url.toString());
+  } else {
+    void win.loadFile(join(__dirname, "../renderer/index.html"), { query: { mode: "quick" } });
+  }
+  return win;
+}
+function pushQuickClipboard(win, text) {
+  const deliver = () => {
+    if (win.isDestroyed()) return;
+    win.webContents.send(PUSH.quickClipboard, { text });
+  };
+  // 首次唤起时页面可能还没加载完：等 did-finish-load 再推，避免推送丢失。
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", deliver);
+  else deliver();
+}
+/** 热键 / IPC 共用的切换入口：可见且聚焦 → 隐藏；否则定位到光标附近并显示。 */
+function toggleQuickWindow() {
+  const win = ensureQuickWindow();
+  if (decideQuickToggle({ visible: win.isVisible(), focused: win.isFocused() }) === "hide") {
+    win.hide();
+    return { visible: false };
+  }
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  win.setBounds(computeQuickBounds({ cursor, display, size: QUICK_WINDOW_SIZE }));
+  win.show();
+  win.focus();
+  // 只在唤起这一刻读一次剪贴板；不写日志（内容可能含敏感信息）。
+  let text;
+  try {
+    text = clipboard.readText();
+  } catch {
+    text = "";
+  }
+  pushQuickClipboard(win, text);
+  return { visible: true };
+}
+function setupQuickShortcut() {
+  quickShortcutState = evaluateQuickShortcutStatus({
+    platform: process.platform,
+    accelerator: DEFAULT_QUICK_SHORTCUT,
+    register: (accelerator) => globalShortcut.register(accelerator, () => {
+      toggleQuickWindow();
+    })
+  });
+  if (quickShortcutState.kind === "failed") {
+    console.warn(`[main] 速令热键 "${quickShortcutState.accelerator}" 注册失败，可能被其他程序占用`);
+    appendMainEventLog({
+      kind: "global_shortcut",
+      event: "quick_register_failed",
+      accelerator: quickShortcutState.accelerator
+    });
+  } else if (quickShortcutState.kind === "unsupported") {
+    console.warn(`[main] 速令热键不可用：${quickShortcutState.reason}`);
+    appendMainEventLog({
+      kind: "global_shortcut",
+      event: "quick_register_unsupported",
+      accelerator: quickShortcutState.accelerator,
+      reason: quickShortcutState.reason
+    });
+  }
+}
+function disposeQuickWindow() {
+  if (quickShortcutState.kind === "registered") {
+    try {
+      globalShortcut.unregister(DEFAULT_QUICK_SHORTCUT);
+    } catch {
+      // 退出路径不因热键注销失败而中断。
+    }
+  }
+  if (quickWindow !== void 0 && !quickWindow.isDestroyed()) {
+    quickWindow.destroy();
+  }
+  quickWindow = void 0;
+}
 function registerIpc() {
   // 应用版本号：**同步**通道（ipcMain.on + returnValue）——渲染层 preload 用
   // sendSync 在首帧前取值（理由见 preload 里该字段的注释）。它不走 callDaemon
@@ -853,6 +1003,17 @@ function registerIpc() {
   }
   ipcMain.handle(INVOKE.daemonStatus, () => daemonStatus);
   ipcMain.handle(INVOKE.globalShortcutStatus, () => globalShortcutStatus);
+  // 速令浮窗（#706）：切换、热键状态与主动读剪贴板都在 main 本地应答。
+  ipcMain.handle(INVOKE.quickToggle, () => toggleQuickWindow());
+  ipcMain.handle(INVOKE.quickShortcutStatus, () => quickShortcutState);
+  ipcMain.handle(INVOKE.quickClipboardRead, () => {
+    // 只读当前剪贴板文本：不写日志、不落盘。
+    try {
+      return { text: clipboard.readText() };
+    } catch {
+      return { text: "" };
+    }
+  });
   /*
    * #422 桌面行为偏好：读写全部在 main（desktop.json 是 main 独占的）。
    * 写入后立即生效（托盘 / 登录项），再把完整状态与能力标志回给渲染层 ——
@@ -1115,8 +1276,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     });
     setupGlobalShortcut();
+    setupQuickShortcut();
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      // 隐藏的速令浮窗也算在 getAllWindows() 里，不能再用「窗口数为 0」判断。
+      if (window === void 0 || window.isDestroyed()) createWindow();
     });
   });
   app.on("window-all-closed", () => {
@@ -1168,6 +1331,7 @@ if (!app.requestSingleInstanceLock()) {
       });
   });
   app.on("will-quit", () => {
+    disposeQuickWindow();
     toggleShortcut?.dispose();
     // 托盘是常驻资源：进程退出前显式销毁，避免 Windows 上留下「幽灵图标」。
     destroyTray();
