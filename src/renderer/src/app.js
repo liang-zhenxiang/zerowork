@@ -85114,6 +85114,7 @@ function QuickCommandView() {
   const [run, setRun] = reactExports.useState(() => createQuickRunState());
   const [clipboardEmpty, setClipboardEmpty] = reactExports.useState(false);
   const [note, setNote] = reactExports.useState(void 0);
+  const [noteDetail, setNoteDetail] = reactExports.useState(void 0);
   const [noteTone, setNoteTone] = reactExports.useState("info");
   const [saveState, setSaveState] = reactExports.useState("idle");
   const [copied, setCopied] = reactExports.useState(false);
@@ -85123,6 +85124,9 @@ function QuickCommandView() {
   const busyRef = reactExports.useRef(false);
   const activeRunIdRef = reactExports.useRef(void 0);
   const pendingEventsRef = reactExports.useRef([]);
+  /* 本次结果对应的输入快照：用户执行后可能继续编辑原文或切换动作，
+     保存 / 在对话里继续必须使用产出该结果的原文与动作，而不是界面上的现值。 */
+  const runSourceRef = reactExports.useRef(void 0);
   const running = run.status === QUICK_RUN_STATUS.RUNNING;
   const busy = running || starting;
   const result = run.result;
@@ -85155,7 +85159,9 @@ function QuickCommandView() {
       setClipboardEmpty(clip.trim() === "");
       setText(clip);
       setRun(createQuickRunState());
+      runSourceRef.current = void 0;
       setNote(void 0);
+      setNoteDetail(void 0);
       setNoteTone("info");
       setSaveState("idle");
       setCopied(false);
@@ -85188,6 +85194,11 @@ function QuickCommandView() {
     };
   }, []);
   reactExports.useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  reactExports.useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key !== "Escape") return;
       if (event.isComposing === true || event.keyCode === 229) return;
@@ -85199,6 +85210,7 @@ function QuickCommandView() {
   }, []);
   const resetOutputState = () => {
     setNote(void 0);
+    setNoteDetail(void 0);
     setNoteTone("info");
     setSaveState("idle");
     setCopied(false);
@@ -85208,9 +85220,12 @@ function QuickCommandView() {
     const check = quickReadiness({ text, action, instruction, running: false });
     if (!check.ok) {
       setNote(check.message);
+      setNoteDetail(void 0);
       setNoteTone("info");
       return;
     }
+    const source = { text, action, instruction: action === "custom" ? instruction : "" };
+    runSourceRef.current = source;
     busyRef.current = true;
     activeRunIdRef.current = void 0;
     pendingEventsRef.current = [];
@@ -85219,9 +85234,9 @@ function QuickCommandView() {
     resetOutputState();
     try {
       const response = await window.kami.quickRun({
-        text,
-        action,
-        instruction: action === "custom" ? instruction : void 0
+        text: source.text,
+        action: source.action,
+        instruction: source.action === "custom" ? source.instruction : void 0
       });
       if (response?.ok !== true) {
         busyRef.current = false;
@@ -85281,63 +85296,81 @@ function QuickCommandView() {
     if (result === "") return;
     if (navigator.clipboard === void 0) {
       setNote("当前环境不支持写入剪贴板，请手动选中文本复制。");
+      setNoteDetail(void 0);
       setNoteTone("error");
       return;
     }
     void navigator.clipboard.writeText(result).then(() => {
       setNote("已复制结果到剪贴板");
+      setNoteDetail(void 0);
       setNoteTone("ok");
       setCopied(true);
     }).catch((err) => {
       setNote(`复制失败：${err instanceof Error ? err.message : String(err)}。可以手动选中文本复制。`);
+      setNoteDetail(void 0);
       setNoteTone("error");
     });
   };
   const saveNote = async () => {
     if (result === "" || saveState === "saving") return;
+    const source = runSourceRef.current ?? { text, action };
     setSaveState("saving");
     setNote("正在存入速记…");
+    setNoteDetail(void 0);
     setNoteTone("info");
     try {
-      const saved = await window.kami.quickSaveNote({ text, result, action });
+      const saved = await window.kami.quickSaveNote({ text: source.text, result, action: source.action });
       if (saved?.ok === true) {
         const fileName = noteFileNameFromPath(saved.path);
-        const duplicated = /（\d+）\.md$/.test(fileName);
-        setNote(duplicated ? `已有同名速记，已另存为 速记/${fileName}` : `已存入 速记/${fileName}`);
+        const detail = fileName === "" ? "速记" : `速记/${fileName}`;
+        const duplicated = /（(\d+)）\.md$/.exec(fileName);
+        setNote(duplicated !== null ? `已有同名速记，已另存为（${duplicated[1]}）` : `已存入 ${detail}`);
+        setNoteDetail(detail);
         setNoteTone("ok");
+        setSaveState("saved");
       } else {
         setNote(typeof saved?.message === "string" && saved.message !== "" ? saved.message : "保存速记失败，请稍后重试。");
+        setNoteDetail(void 0);
         setNoteTone("error");
+        setSaveState("idle");
       }
     } catch (err) {
       setNote(`保存速记失败：${err instanceof Error ? err.message : String(err)}`);
+      setNoteDetail(void 0);
       setNoteTone("error");
-    } finally {
       setSaveState("idle");
     }
   };
   const continueInMain = async () => {
     if (result === "") return;
-    const prompt = buildContinuePrompt({ action, text, result });
+    const source = runSourceRef.current ?? { action, text };
+    const prompt = buildContinuePrompt({ action: source.action, text: source.text, result });
     setNote("正在打开主窗口…");
+    setNoteDetail(void 0);
     setNoteTone("info");
     try {
       const response = await window.kami.quickContinue({ text: prompt });
       if (response?.ok !== true) {
         setNote(typeof response?.message === "string" && response.message !== "" ? response.message : "无法在对话里继续，请稍后重试。");
+        setNoteDetail(void 0);
         setNoteTone("error");
       }
     } catch (err) {
       setNote(`无法在对话里继续：${err instanceof Error ? err.message : String(err)}`);
+      setNoteDetail(void 0);
       setNoteTone("error");
     }
   };
   const chooseAction = (nextAction) => {
     if (busyRef.current) return;
     setAction(nextAction);
+    setRun(createQuickRunState());
+    runSourceRef.current = void 0;
     resetOutputState();
     if (nextAction === "custom") {
       window.setTimeout(() => instructionRef.current?.focus(), 0);
+    } else {
+      inputRef.current?.focus();
     }
   };
   const onInputKeyDown = (event) => {
@@ -85382,8 +85415,8 @@ function QuickCommandView() {
   }
   let statusNode = null;
   if (note !== void 0) {
-    statusNode = /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-status quick-status--${noteTone}`, role: noteTone === "error" ? "alert" : "status", title: note, children: note });
-  } else if (busy) {
+    statusNode = /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-status quick-status--${noteTone}`, role: noteTone === "error" ? "alert" : "status", title: noteDetail ?? note, children: note });
+  } else if (busy && result !== "") {
     statusNode = /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "quick-status quick-status--running", role: "status", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "spinner quick-spinner", "aria-hidden": true }),
       "正在生成…"
@@ -85395,8 +85428,8 @@ function QuickCommandView() {
   if (running) {
     resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn quick-btn--stop", onClick: stopRun, children: "停止" }, "stop"));
   } else if (result !== "") {
-    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn", onClick: copyResult, disabled: busy, children: copied ? "已复制" : "复制" }, "copy"));
-    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn", onClick: saveNote, disabled: busy || saveState === "saving", children: saveState === "saving" ? "保存中…" : "存入速记" }, "save"));
+    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: `quick-btn${copied ? " quick-btn--done" : ""}`, onClick: copyResult, disabled: busy, children: copied ? "✓ 已复制" : "复制" }, "copy"));
+    resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn", onClick: saveNote, disabled: busy || saveState === "saving", children: saveState === "saving" ? "保存中…" : saveState === "saved" ? "再存一份" : "存入速记" }, "save"));
     resultActions.push(/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-btn quick-btn--primary", onClick: continueInMain, disabled: busy, children: "在对话里继续" }, "continue"));
   }
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-shell", children: [
@@ -85417,13 +85450,14 @@ function QuickCommandView() {
         rows: 3,
         autoFocus: true,
         spellCheck: false,
+        readOnly: busy,
         onChange: (event) => setText(event.target.value),
         onKeyDown: onInputKeyDown
       }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-toolbar", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-actions", role: "group", "aria-label": "速令动作", children: QUICK_ACTION_CHOICES.map((choice) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
           type: "button",
-          className: `quick-chip${action === choice.id ? " quick-chip--active" : ""}`,
+          className: `quick-action-chip${action === choice.id ? " quick-action-chip--active" : ""}`,
           "aria-pressed": action === choice.id,
           "data-action": choice.id,
           title: choice.placeholder,
@@ -85431,7 +85465,7 @@ function QuickCommandView() {
           onClick: () => chooseAction(choice.id),
           children: choice.label
         }, choice.id)) }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-count${overLimit ? " quick-count--over" : ""}`, "aria-label": `已输入 ${text.length} 字`, children: formatCharCount(text.length) })
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-count${overLimit ? " quick-count--over" : ""}`, "aria-label": `已输入 ${text.trim().length} 字`, children: formatCharCount(text.trim().length) })
       ] }),
       action === "custom" && /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
         ref: instructionRef,
@@ -85457,7 +85491,7 @@ function QuickCommandView() {
       ] })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "quick-card quick-result-card", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-body", "aria-live": "polite", children: resultChildren }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-body", role: "region", "aria-label": "速令结果", "aria-busy": busy, tabIndex: 0, children: resultChildren }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-result-foot", children: [
         statusNode,
         resultActions.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-actions", children: resultActions })

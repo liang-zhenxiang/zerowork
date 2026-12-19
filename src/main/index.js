@@ -894,7 +894,7 @@ function ensureQuickWindow() {
     maximizable: false,
     fullscreenable: false,
     title: "ZeroWork 速令",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#ffffff",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#070b14" : "#f2f6fb",
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.mjs"),
       // 与主窗口同一条安全基线：能力只能经 preload 白名单桥暴露。

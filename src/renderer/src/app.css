@@ -23557,6 +23557,7 @@ body.quick-mode #splash-brand {
 	font-size: var(--text-body);
 	line-height: 1.6;
 	overflow: hidden;
+	user-select: none;
 }
 .quick-head {
 	display: flex;
@@ -23607,16 +23608,16 @@ body.quick-mode #splash-brand {
 }
 .quick-close {
 	position: absolute;
-	top: var(--space-3);
-	right: var(--space-3);
+	top: 14px;
+	right: 14px;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 24px;
-	height: 24px;
+	width: 28px;
+	height: 28px;
 	border-radius: var(--radius-sm);
 	color: var(--text-secondary);
-	font-size: var(--text-body);
+	font-size: 18px;
 	line-height: 1;
 	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
 }
@@ -23644,11 +23645,11 @@ body.quick-mode #splash-brand {
 }
 .quick-input {
 	width: 100%;
-	height: 72px;
-	min-height: 72px;
-	max-height: 72px;
+	height: 86px;
+	min-height: 86px;
+	max-height: 86px;
 	resize: none;
-	padding: var(--space-2) var(--space-3);
+	padding: var(--space-2);
 	border: 1px solid var(--border);
 	border-radius: var(--radius-sm);
 	background: var(--surface-2);
@@ -23656,7 +23657,16 @@ body.quick-mode #splash-brand {
 	font: inherit;
 	line-height: 1.6;
 	overflow-y: auto;
-	transition: border-color var(--dur-fast) var(--ease-standard);
+	user-select: text;
+	transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+/* 浮窗输入区自绘单圈焦点：全局 textarea:focus-visible 会在卡片内再叠一圈外描边，
+   看起来像三层嵌套边框。这里改成边框变色 + 柔和外光。 */
+.quick-input:focus-visible,
+.quick-instruction:focus-visible {
+	outline: none;
+	border-color: var(--ring);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 22%, transparent);
 }
 .quick-input::placeholder,
 .quick-instruction::placeholder {
@@ -23675,7 +23685,7 @@ body.quick-mode #splash-brand {
 	flex-wrap: wrap;
 	min-width: 0;
 }
-.quick-chip {
+.quick-action-chip {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -23687,21 +23697,27 @@ body.quick-mode #splash-brand {
 	font-size: var(--text-meta);
 	line-height: 1.4;
 	white-space: nowrap;
-	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
 }
-.quick-chip:hover:not(:disabled) {
+.quick-action-chip:hover:not(:disabled) {
 	background: var(--bg-hover);
 	color: var(--text);
+	border-color: transparent;
 }
-.quick-chip:active:not(:disabled) {
+.quick-action-chip:active:not(:disabled) {
 	transform: scale(0.98);
 }
-.quick-chip--active,
-.quick-chip--active:hover:not(:disabled) {
-	background: var(--primary-active);
-	color: var(--primary-text);
+.quick-action-chip--active,
+.quick-action-chip--active:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--primary) 16%, transparent);
+	color: var(--primary);
+	border-color: color-mix(in srgb, var(--primary) 38%, transparent);
 }
-.quick-chip:disabled {
+.quick-action-chip:focus-visible {
+	border-radius: var(--radius-full);
+	outline-offset: 1px;
+}
+.quick-action-chip:disabled {
 	opacity: 0.55;
 	cursor: not-allowed;
 }
@@ -23717,14 +23733,15 @@ body.quick-mode #splash-brand {
 }
 .quick-instruction {
 	width: 100%;
-	padding: var(--space-2) var(--space-3);
+	padding: var(--space-2);
 	border: 1px solid var(--border);
 	border-radius: var(--radius-sm);
 	background: var(--surface-2);
 	color: var(--text);
 	font: inherit;
 	line-height: 1.4;
-	transition: border-color var(--dur-fast) var(--ease-standard);
+	user-select: text;
+	transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
 .quick-instruction:disabled {
 	opacity: 0.55;
@@ -23763,7 +23780,7 @@ body.quick-mode #splash-brand {
 	font-size: var(--text-list);
 	font-weight: 500;
 	line-height: 1.4;
-	transition: background var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
 }
 .quick-run-btn:hover:not(:disabled) {
 	background: var(--primary-hover);
@@ -23787,8 +23804,13 @@ body.quick-mode #splash-brand {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-2);
+	padding: 0 var(--space-2);
 	overflow-y: auto;
 	font-size: var(--text-body);
+}
+.quick-result-body:focus-visible {
+	outline-offset: -2px;
+	border-radius: var(--radius-sm);
 }
 .quick-result-text {
 	white-space: pre-wrap;
@@ -23808,12 +23830,18 @@ body.quick-mode #splash-brand {
 	color: var(--text-secondary);
 	line-height: 1.5;
 }
+.quick-empty,
+.quick-pending {
+	margin-top: auto;
+	margin-bottom: auto;
+}
 .quick-error {
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+	border-left: 3px solid var(--danger);
 	border-radius: var(--radius-sm);
 	background: color-mix(in srgb, var(--danger) 10%, transparent);
-	color: var(--danger);
+	color: var(--text);
 	font-size: var(--text-meta);
 	line-height: 1.5;
 	overflow-wrap: anywhere;
@@ -23831,17 +23859,27 @@ body.quick-mode #splash-brand {
 	font-size: var(--text-meta);
 	line-height: 1.4;
 	color: var(--text-secondary);
-	overflow-wrap: anywhere;
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
+	white-space: nowrap;
 	overflow: hidden;
+	text-overflow: ellipsis;
 }
-.quick-status--ok {
-	color: var(--ok);
-}
+.quick-status--ok,
 .quick-status--error {
-	color: var(--danger);
+	color: var(--text);
+}
+.quick-status--ok::before,
+.quick-status--error::before {
+	content: "";
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	margin-right: var(--space-1);
+	vertical-align: 1px;
+	background: var(--ok);
+}
+.quick-status--error::before {
+	background: var(--danger);
 }
 .quick-status--running {
 	display: inline-flex;
@@ -23883,6 +23921,10 @@ body.quick-mode #splash-brand {
 .quick-btn--stop {
 	border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
 	color: var(--danger);
+}
+.quick-btn--done {
+	color: var(--text);
+	border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
 }
 .quick-btn--stop:hover:not(:disabled) {
 	background: color-mix(in srgb, var(--danger) 12%, transparent);

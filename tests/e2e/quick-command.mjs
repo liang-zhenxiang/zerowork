@@ -224,7 +224,7 @@ await h.check("唤起时带入剪贴板文本（onQuickClipboard 覆盖输入）
 // ── 3. 动作 chips 与自定义指令 ───────────────────────────────────────
 await h.check("动作 chips 与自定义指令：缺指令时禁用并给出原因", async () => {
 	const chips = await quickWin.evaluate(() =>
-		[...document.querySelectorAll(".quick-chip")].map((el) => ({
+		[...document.querySelectorAll(".quick-action-chip")].map((el) => ({
 			id: el.getAttribute("data-action"),
 			label: el.textContent?.trim() ?? "",
 			pressed: el.getAttribute("aria-pressed"),
@@ -235,7 +235,7 @@ await h.check("动作 chips 与自定义指令：缺指令时禁用并给出原�
 		["总结", "翻译", "改写", "自定义"],
 	);
 	assert.equal(chips[0].pressed, "true", "默认应选中「总结」");
-	await quickWin.evaluate(() => document.querySelector('.quick-chip[data-action="custom"]')?.click());
+	await quickWin.evaluate(() => document.querySelector('.quick-action-chip[data-action="custom"]')?.click());
 	await waitUntil(() => quickWin.evaluate(() => document.querySelector(".quick-instruction") !== null), {
 		timeout: 5000,
 		desc: "自定义指令输入框出现",
@@ -246,7 +246,7 @@ await h.check("动作 chips 与自定义指令：缺指令时禁用并给出原�
 	}));
 	assert.equal(missing.disabled, true, "自定义缺指令时执行按钮应禁用");
 	assert.ok(missing.tip.includes("指令"), `应说明缺指令原因：${missing.tip}`);
-	await quickWin.evaluate(() => document.querySelector('.quick-chip[data-action="summarize"]')?.click());
+	await quickWin.evaluate(() => document.querySelector('.quick-action-chip[data-action="summarize"]')?.click());
 	await waitUntil(() => quickWin.evaluate(() => document.querySelector(".quick-instruction") === null), {
 		timeout: 5000,
 		desc: "切回总结后指令输入框消失",
@@ -304,6 +304,10 @@ await h.check("存入速记：写出文件并显示含文件名的成功反馈",
 			),
 		{ timeout: 10_000, desc: "存入速记按钮可用" },
 	);
+	// 结果产出后继续编辑输入框：保存必须用产出该结果的原文快照，
+	// 而不是界面上被改过的现值。
+	const EDITED_TEXT = "编辑后的文本不应写进速记";
+	await quickWin.fill(".quick-input", EDITED_TEXT);
 	await quickWin.evaluate(() => {
 		const button = [...document.querySelectorAll(".quick-btn")].find(
 			(el) => (el.textContent ?? "").trim() === "存入速记",
@@ -327,7 +331,8 @@ await h.check("存入速记：写出文件并显示含文件名的成功反馈",
 	assert.ok(files.length >= 1, "速记目录里没有 .md 文件");
 	assert.ok(status.includes(files[0]), `成功反馈里应包含文件名 ${files[0]}：${status}`);
 	const content = readFileSync(join(noteDir, files[0]), "utf8");
-	assert.ok(content.includes(CLIP_TEXT), "速记文件应包含原文");
+	assert.ok(content.includes(CLIP_TEXT), "速记文件应包含原文快照");
+	assert.ok(!content.includes(EDITED_TEXT), "速记文件不应包含结果产出后改过的输入");
 	assert.ok(content.includes(FAST_REPLY), "速记文件应包含结果");
 	assert.ok(content.includes("总结"), "速记文件应包含动作");
 });
@@ -337,14 +342,14 @@ await h.check("重复保存：同名速记另存为（2）并提示", async () =
 		() =>
 			quickWin.evaluate(() =>
 				[...document.querySelectorAll(".quick-btn")].some(
-					(el) => (el.textContent ?? "").trim() === "存入速记" && !el.disabled,
+					(el) => (el.textContent ?? "").trim() === "再存一份" && !el.disabled,
 				),
 			),
-		{ timeout: 10_000, desc: "存入速记按钮恢复可用" },
+		{ timeout: 10_000, desc: "「再存一份」按钮可用" },
 	);
 	await quickWin.evaluate(() => {
 		const button = [...document.querySelectorAll(".quick-btn")].find(
-			(el) => (el.textContent ?? "").trim() === "存入速记",
+			(el) => (el.textContent ?? "").trim() === "再存一份",
 		);
 		button?.click();
 	});
@@ -372,6 +377,8 @@ await h.check("重复保存：同名速记另存为（2）并提示", async () =
 // ── 6. 浅色 / 深色截图 ──────────────────────────────────────────────
 await h.check("浅色 / 深色截图", async () => {
 	await ensureQuickShown();
+	// 前一步验证快照时改过输入框；截图前恢复成与结果对应的原文。
+	await quickWin.fill(".quick-input", CLIP_TEXT);
 	await quickWin.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
 	await waitUntil(
 		() => quickWin.evaluate(() => document.querySelector(".quick-shell") !== null),
@@ -390,6 +397,8 @@ await h.check("浅色 / 深色截图", async () => {
 			),
 		{ timeout: 5000, desc: "深色主题生效（浮窗底色变化）" },
 	);
+	// 主题切换有 150ms 过渡：等动画结束再截图，避免拍到文字已翻色、底色未到位的中间态。
+	await quickWin.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
 	await shootQuick("quick-dark");
 	await quickWin.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
 	await waitUntil(
