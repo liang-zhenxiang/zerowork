@@ -85145,7 +85145,15 @@ function quickShortcutStatusText(status) {
 }
 function QuickCommandView() {
   const [shortcut, setShortcut] = reactExports.useState(void 0);
-  const [text, setText] = reactExports.useState("");
+  /* #715 第五十六轮 F2：输入草稿——隐藏浮窗不清空打到一半的内容，
+     sessionStorage 按窗口会话保留（浮窗是独立 WebContents，会话内有效）。 */
+  const [text, setText] = reactExports.useState(() => {
+    try {
+      return window.sessionStorage.getItem("zw:quick-draft") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [action, setAction] = reactExports.useState("summarize");
   const [instruction, setInstruction] = reactExports.useState("");
   const [run, setRun] = reactExports.useState(() => createQuickRunState());
@@ -85156,6 +85164,12 @@ function QuickCommandView() {
   const [saveState, setSaveState] = reactExports.useState("idle");
   const [copied, setCopied] = reactExports.useState(false);
   const [starting, setStarting] = reactExports.useState(false);
+  /* #715 第五十六轮 F3：丢弃确认弹层（Esc 有输入时先确认）。
+     Esc handler 的 useEffect 依赖是 []（挂一次），闭包里的 state 都是首轮
+     值——用 ref 桥接最新值。 */
+  const [confirmDiscard, setConfirmDiscard] = reactExports.useState(false);
+  const confirmTextRef = reactExports.useRef(void 0);
+  const quickEscStateRef = reactExports.useRef({ text: "", result: "", busy: false });
   const inputRef = reactExports.useRef(null);
   const instructionRef = reactExports.useRef(null);
   const busyRef = reactExports.useRef(false);
@@ -85190,10 +85204,15 @@ function QuickCommandView() {
     });
     const offClipboard = window.kami.onQuickClipboard?.((payload) => {
       if (disposed || busyRef.current) return;
+      /* #715 第五十六轮 F2/F3：确认丢弃时不覆盖（用户正在决定去留）；
+         剪贴板为空时也不清输入——每次唤起都推一次剪贴板，空覆盖会把
+         草稿吞掉。只有「有新剪贴板内容」才替换。 */
+      if (confirmDiscard) return;
       const clip = typeof payload?.text === "string" ? payload.text : "";
+      setClipboardEmpty(clip.trim() === "");
+      if (clip.trim() === "") return;
       activeRunIdRef.current = void 0;
       pendingEventsRef.current = [];
-      setClipboardEmpty(clip.trim() === "");
       setText(clip);
       setRun(createQuickRunState());
       runSourceRef.current = void 0;
@@ -85240,11 +85259,29 @@ function QuickCommandView() {
       if (event.key !== "Escape") return;
       if (event.isComposing === true || event.keyCode === 229) return;
       event.preventDefault();
+      /* #715 第五十六轮 F3：有未发送的输入时先确认，防止热键误触把打到一半的内容藏掉。 */
+      if (confirmTextRef.current !== void 0) return;
+      const latest = quickEscStateRef.current;
+      if (latest.text.trim() !== "" && latest.result === "" && !latest.busy) {
+        confirmTextRef.current = latest.text;
+        setConfirmDiscard(true);
+        return;
+      }
       void window.kami.quickToggle?.();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+  /* #715 第五十六轮 F2：草稿持久化（输入变化即存，成功执行后清空）。 */
+  reactExports.useEffect(() => {
+    try {
+      if (text.trim() === "") window.sessionStorage.removeItem("zw:quick-draft");
+      else window.sessionStorage.setItem("zw:quick-draft", text);
+    } catch {}
+  }, [text]);
+  reactExports.useEffect(() => {
+    quickEscStateRef.current = { text, result, busy };
+  }, [text, result, busy]);
   const resetOutputState = () => {
     setNote(void 0);
     setNoteDetail(void 0);
@@ -85534,12 +85571,35 @@ function QuickCommandView() {
         resultActions.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-result-actions", children: resultActions })
       ] })
     ] }),
+    confirmDiscard && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-confirm-backdrop", role: "presentation", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-confirm", role: "alertdialog", "aria-label": "确认丢弃输入", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "quick-confirm-text", children: "输入还没执行，确认丢弃并隐藏？" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-confirm-actions", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-confirm-btn", onClick: () => {
+          confirmTextRef.current = void 0;
+          setConfirmDiscard(false);
+        }, children: "继续编辑" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "quick-confirm-btn quick-confirm-btn--danger", onClick: () => {
+          confirmTextRef.current = void 0;
+          setConfirmDiscard(false);
+          setText("");
+          void window.kami.quickToggle?.();
+        }, children: "丢弃并隐藏" })
+      ] })
+    ] }) }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
       type: "button",
       className: "quick-close",
       "aria-label": "隐藏速令浮窗",
       title: "隐藏（Esc）",
-      onClick: () => void window.kami.quickToggle?.(),
+      onClick: () => {
+        const latest = quickEscStateRef.current;
+        if (latest.text.trim() !== "" && latest.result === "" && !latest.busy && !confirmDiscard) {
+          confirmTextRef.current = latest.text;
+          setConfirmDiscard(true);
+          return;
+        }
+        void window.kami.quickToggle?.();
+      },
       children: "×"
     })
   ] });
