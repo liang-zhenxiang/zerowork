@@ -811,6 +811,21 @@ const INVOKE = {
    */
   globalShortcutStatus: "app:global-shortcut-status",
   /**
+   * 速令浮窗（#706）：显示/隐藏浮窗。由 main 本地应答 —— 窗口与全局热键
+   * 都在主进程，daemon 不知道也不该知道（与 globalShortcutStatus 同一条理由）。
+   */
+  quickToggle: "quick:toggle",
+  /**
+   * 查询速令热键注册状态：`{ kind:"registered"|"failed"|"unsupported",
+   * accelerator, reason? }`。由 main 本地应答。
+   */
+  quickShortcutStatus: "quick:shortcut-status",
+  /**
+   * 浮窗主动读一次当前剪贴板文本，返回 `{ text }`。只在唤起路径上由浮窗调用，
+   * 不落盘、不写日志（剪贴板内容可能含敏感信息）。
+   */
+  quickClipboardRead: "quick:clipboard-read",
+  /**
    * 桌面行为偏好（关闭窗口到托盘 / 完成任务时通知 / 开机自启，#422）。
    * **由 main 本地应答**，读写的也是 main 独占的 `desktop.json` ——
    * 不转发 daemon：daemon 是 `preferences.json` 的唯一写入方，两份配置
@@ -1092,11 +1107,19 @@ const PUSH = {
    * 每列**恰好一条**终态（`assistant_done` / `column_failed` / `column_cancelled`）
    * 是编排层的契约：界面上不存在「一直转、收不掉」的列。
    */
-  compareEvent: "compare:event"
+  compareEvent: "compare:event",
+  /**
+   * 主进程 → 浮窗：唤起时读到的剪贴板文本 `{ text }`。
+   * 只在浮窗显示那一刻推一次；不做后台监听、不推送历史。
+   */
+  quickClipboard: "quick:clipboard"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
+/** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */
+const DEFAULT_QUICK_SHORTCUT = "Shift+Alt+Q";
 export {
   DEFAULT_GLOBAL_SHORTCUT,
+  DEFAULT_QUICK_SHORTCUT,
   INVOKE,
   LEGACY_DOC_EXTENSIONS,
   OFFICE_EXTENSIONS,
