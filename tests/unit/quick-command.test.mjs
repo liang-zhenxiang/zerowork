@@ -44,7 +44,19 @@ describe("buildQuickPrompt —— 提示词构造", () => {
 		expect(custom.ok).toBe(true);
 		expect(custom.prompt).toContain("改成三条要点");
 		expect(custom.prompt).toContain(text);
-		expect(QUICK_ACTIONS).toEqual(["summarize", "translate", "rewrite", "custom"]);
+		expect(QUICK_ACTIONS).toEqual(["summarize", "translate", "rewrite", "custom", "playbook"]);
+	});
+
+	it("playbook 内部动作使用组装后的提示词拼「待处理文本」，缺提示词则拒绝", () => {
+		const text = "待处理的剪贴板文本";
+		const prompt = "# 剧本：要点速记\n\n整理成三条要点";
+		const built = buildQuickPrompt({ action: "playbook", text, instruction: prompt });
+		expect(built.ok).toBe(true);
+		expect(built.prompt).toBe(`${prompt}\n\n待处理文本：\n${text}`);
+
+		const missing = buildQuickPrompt({ action: "playbook", text, instruction: "  " });
+		expect(missing).toMatchObject({ ok: false, reason: "missing-instruction" });
+		expect(missing.message).toContain("剧本");
 	});
 
 	it("空文本 / 超长 / custom 缺指令 / 未知动作都明确拒绝（回返回值，不抛）", () => {
@@ -92,6 +104,9 @@ describe("deriveQuickNoteName —— 速记文件名", () => {
 		);
 		expect(deriveQuickNoteName({ action: "custom", text: "自定义", now })).toBe(
 			"2026-12-19 0905 自定义-自定义",
+		);
+		expect(deriveQuickNoteName({ action: "playbook", text: "要点速记", now })).toBe(
+			"2026-12-19 0905 剧本-要点速记",
 		);
 	});
 

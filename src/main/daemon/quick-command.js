@@ -27,8 +27,13 @@ import { join, resolve } from "node:path";
 import { clipAuditDetail, writeAuditRecord } from "./audit.js";
 import { SessionHost } from "./session-host.js";
 
-/** 速令动作的闭集（界面与 daemon 共用这一份判据）。 */
-const QUICK_ACTIONS = Object.freeze(["summarize", "translate", "rewrite", "custom"]);
+/**
+ * 速令动作的闭集（界面与 daemon 共用这一份判据）。
+ *
+ * `playbook` 是内部动作：界面不把它列进可见的四个动作 chips，只在速令浮窗
+ * 选中工作区剧本时使用（`instruction` 传剧本组装后的提示词）。
+ */
+const QUICK_ACTIONS = Object.freeze(["summarize", "translate", "rewrite", "custom", "playbook"]);
 
 /** 输入原文上限（字符）。 */
 const QUICK_INPUT_MAX_CHARS = 20000;
@@ -64,7 +69,8 @@ const QUICK_ACTION_LABELS = Object.freeze({
   summarize: "总结",
   translate: "翻译",
   rewrite: "改写",
-  custom: "自定义"
+  custom: "自定义",
+  playbook: "剧本"
 });
 
 /** 动作的中文标签（未知动作原样返回，避免把诊断信息吞掉）。 */
@@ -83,7 +89,8 @@ const QUICK_PROMPT_TEMPLATES = {
   rewrite: (text) =>
     `请把下面的内容改写得更清晰、更简洁，保持原意与关键信息不变。只输出改写后的文本。\n\n原文：\n${text}`,
   custom: (text, instruction) =>
-    `请按照下面的指令处理原文，只输出处理结果。\n\n指令：\n${instruction}\n\n原文：\n${text}`
+    `请按照下面的指令处理原文，只输出处理结果。\n\n指令：\n${instruction}\n\n原文：\n${text}`,
+  playbook: (text, instruction) => `${instruction}\n\n待处理文本：\n${text}`
 };
 
 /**
@@ -123,13 +130,16 @@ function buildQuickPrompt(input = {}) {
     };
   }
   let instructionText = "";
-  if (action === "custom") {
+  if (action === "custom" || action === "playbook") {
     instructionText = instruction.trim();
     if (instructionText === "") {
       return {
         ok: false,
         reason: QUICK_REASONS.MISSING_INSTRUCTION,
-        message: "自定义速令需要填写指令。请写下要模型做什么，再发送。"
+        message:
+          action === "playbook"
+            ? "剧本速令缺少剧本提示词。请选择剧本后重试。"
+            : "自定义速令需要填写指令。请写下要模型做什么，再发送。"
       };
     }
   }
