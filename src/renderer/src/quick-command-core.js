@@ -37,10 +37,20 @@ export const QUICK_RUN_STATUS = Object.freeze({
 
 const ACTION_IDS = new Set(QUICK_ACTION_CHOICES.map((choice) => choice.id));
 
+/**
+ * 内部动作（不进入可见的动作 chips）：速令浮窗选中工作区剧本时使用。
+ * 与 daemon `QUICK_ACTIONS` 里的 `playbook` 对应；就绪判断与动作标签都接受它。
+ */
+const INTERNAL_ACTION_LABELS = Object.freeze({ playbook: "剧本" });
+const VALID_ACTION_IDS = new Set([...ACTION_IDS, ...Object.keys(INTERNAL_ACTION_LABELS)]);
+
 /** 动作的中文标签（未知动作原样返回，避免把诊断信息吞掉）。 */
 function actionLabel(action) {
 	const hit = QUICK_ACTION_CHOICES.find((choice) => choice.id === action);
 	if (hit !== undefined) return hit.label;
+	if (typeof action === "string" && INTERNAL_ACTION_LABELS[action] !== undefined) {
+		return INTERNAL_ACTION_LABELS[action];
+	}
 	return typeof action === "string" && action.trim() !== "" ? action.trim() : "速令";
 }
 
@@ -63,7 +73,7 @@ export function quickReadiness(input = {}) {
 			message: "正在生成中，请先等待完成或停止当前速令。",
 		};
 	}
-	if (typeof action !== "string" || !ACTION_IDS.has(action)) {
+	if (typeof action !== "string" || !VALID_ACTION_IDS.has(action)) {
 		return {
 			ok: false,
 			reason: "invalid-action",

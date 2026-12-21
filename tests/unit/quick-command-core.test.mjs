@@ -78,6 +78,14 @@ describe("quickReadiness —— 执行前的就绪判断", () => {
 		expect(quickReadiness({ text: "内容", action: "translate", instruction: "" })).toEqual({ ok: true });
 	});
 
+	it("内部动作 playbook：非 custom 动作不要求指令，且动作标签显示「剧本」", () => {
+		expect(quickReadiness({ text: "要处理的文本", action: "playbook" })).toEqual({ ok: true });
+		expect(quickReadiness({ text: "  ", action: "playbook" }).reason).toBe("empty-text");
+		expect(
+			buildContinuePrompt({ action: "playbook", text: "原文", result: "结果" }),
+		).toContain("速令 · 剧本");
+	});
+
 	it("未知动作不可执行", () => {
 		for (const action of ["", "unknown", undefined, null, 1]) {
 			const result = quickReadiness({ text: "内容", action });
