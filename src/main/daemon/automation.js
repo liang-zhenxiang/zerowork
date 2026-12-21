@@ -29,6 +29,7 @@ import { statSync } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { getAutomationsFile } from "./config-paths.js";
 import { validateFileTrigger } from "./file-trigger-policy.js";
+import { isValidPlaybookId } from "./playbook-core.js";
 import { parseWatchPolicy } from "./watch-policy.js";
 
 const TASK_STATUSES = /* @__PURE__ */ new Set(["active", "paused", "missed"]);
@@ -215,6 +216,32 @@ function parseTask(value, index, filePath, platform = process.platform) {
       parseWatchPolicy(watch);
     } catch (error) {
       throw bad(`的 watch 规矩非法：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /*
+   * 剧本绑定（可选字段）：`{ id, inputs }`。与 watch 同一条纪律 ——
+   * tasks.json 用户能直接改，形状不对必须在 load() 阶段就响亮报错，
+   * 而不是等某次无人值守运行才失败。这里只校验形状，不读磁盘：剧本是否存在
+   * 由保存时与运行时的读取判定（运行时会写可诊断的失败运行记录）。
+   */
+  const playbook = record["playbook"];
+  if (playbook !== void 0) {
+    if (typeof playbook !== "object" || playbook === null || Array.isArray(playbook)) {
+      throw bad("的 playbook 绑定不是对象（应为 { id, inputs }）");
+    }
+    if (!isValidPlaybookId(playbook["id"])) {
+      throw bad(`的 playbook.id 非法：${JSON.stringify(playbook["id"])}（只允许 Unicode 字母、数字与连字符，最长 64 个字符）`);
+    }
+    const inputs = playbook["inputs"];
+    if (inputs !== void 0) {
+      if (typeof inputs !== "object" || inputs === null || Array.isArray(inputs)) {
+        throw bad("的 playbook.inputs 必须是键值对象（输入项 key → 文本值）");
+      }
+      for (const [key, value] of Object.entries(inputs)) {
+        if (typeof value !== "string") {
+          throw bad(`的 playbook.inputs.${key} 必须是文本（实际是 ${typeof value}）`);
+        }
+      }
     }
   }
   return value;

@@ -674,6 +674,19 @@ const INVOKE = {
   runtimeCancelInstall: "runtimes:cancel-install",
   /** 重置并重新安装（内核的幂等链路，需联网、可能几分钟）。返回更新后的完整清单。 */
   runtimeReset: "runtimes:reset",
+  /* ── 工作区剧本（Playbook，#719）—— 与 shared/ipc.js 手工副本同步 ── */
+  /** 列出当前工作区的剧本（无工作区返回 no-workspace 失败）。 */
+  playbookList: "playbook:list",
+  /** 保存（新建或覆盖）一份剧本。 */
+  playbookSave: "playbook:save",
+  /** 删除一份剧本（入参 `{ id }`）。 */
+  playbookDelete: "playbook:delete",
+  /** 内置示例（不写盘）。 */
+  playbookSamples: "playbook:samples",
+  /** 校验输入并组装剧本提示词。 */
+  playbookCompose: "playbook:compose",
+  /** 在当前工作区新建任务并运行剧本（失败用 `{ ok:false, reason, message }`）。 */
+  playbookRun: "playbook:run",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1025,6 +1038,13 @@ const bridge = {
   runtimeInstall: (id) => ipcRenderer.invoke(INVOKE.runtimeInstall, id),
   runtimeCancelInstall: (id) => ipcRenderer.invoke(INVOKE.runtimeCancelInstall, id),
   runtimeReset: (id) => ipcRenderer.invoke(INVOKE.runtimeReset, id),
+  /** 工作区剧本：列表 / 保存 / 删除 / 示例 / 组装 / 运行（失败均用返回值表达）。 */
+  playbookList: () => ipcRenderer.invoke(INVOKE.playbookList),
+  playbookSave: (input) => ipcRenderer.invoke(INVOKE.playbookSave, input),
+  playbookDelete: (input) => ipcRenderer.invoke(INVOKE.playbookDelete, input),
+  playbookSamples: () => ipcRenderer.invoke(INVOKE.playbookSamples),
+  playbookCompose: (input) => ipcRenderer.invoke(INVOKE.playbookCompose, input),
+  playbookRun: (input) => ipcRenderer.invoke(INVOKE.playbookRun, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),

@@ -56,6 +56,15 @@ import {
 	versionsDir,
 } from "./config-paths.js";
 import { AutomationStore, triggerTypeOf } from "./automation.js";
+import { isValidPlaybookId, validatePlaybookInputs } from "./playbook-core.js";
+import {
+	deletePlaybook,
+	listPlaybooks,
+	readPlaybook,
+	samplePlaybooks,
+	savePlaybook,
+} from "./playbooks.js";
+import { composeAutomationPlaybookPrompt, composePlaybookRun } from "./playbook-run.js";
 import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
@@ -1085,9 +1094,16 @@ function createAutomationRunExecutor(deps) {
      * 列表上限与待跑上限同源（50），溢出由 buildFileTriggerPrompt 写成「另有 N 个」。
      */
     const fileTrigger = entry?.trigger?.type === "file" ? entry.trigger : void 0;
-    const prompt = fileTrigger === void 0
-      ? task.prompt
-      : buildFileTriggerPrompt(task.prompt, fileTrigger.files, fileTrigger.overflow ?? 0);
+    /*
+     * 剧本绑定的溯源信息：绑定存在就至少带 id（读取失败时运行记录里也要能看出
+     * 是哪个剧本不可用）；读取成功后再补上 name。
+     */
+    let playbookMeta =
+      task.playbook !== void 0 && task.playbook !== null && typeof task.playbook === "object"
+        ? { id: task.playbook.id }
+        : void 0;
+    const outcomeWithPlaybook = (result) =>
+      playbookMeta === void 0 ? result : { ...result, playbook: playbookMeta };
     let host;
     let sessionId = "";
     /*
@@ -1152,6 +1168,23 @@ function createAutomationRunExecutor(deps) {
       const cwd = task.cwd;
       const cwdError = validateWorkspacePath(cwd);
       if (cwdError !== void 0) throw new Error(`任务的工作目录不可用：${cwdError}`);
+      /*
+       * 绑定剧本时由剧本组装提示词；读不到 / 输入不合法就**在这里抛出**，
+       * 由外层 catch 落成失败运行记录 —— 绝不回落到空提示词或旧文本。
+       * 文件触发的前缀由 fileTriggerPrompt 包装在最终提示词前（不论是否绑定剧本）。
+       */
+      const composed = composeAutomationPlaybookPrompt(task, {
+        readPlaybook,
+        ...(fileTrigger === void 0
+          ? {}
+          : {
+              fileTriggerPrompt: (base) =>
+                buildFileTriggerPrompt(base, fileTrigger.files, fileTrigger.overflow ?? 0),
+            }),
+      });
+      if (!composed.ok) throw new Error(composed.message);
+      if (composed.playbook !== void 0) playbookMeta = composed.playbook;
+      const prompt = composed.prompt;
       mkdirSync(cwd, { recursive: true });
       let runError;
       let cancelled = false;
@@ -1202,31 +1235,31 @@ function createAutomationRunExecutor(deps) {
       boundary.timedOut = timedOut;
       boundary.stoppedByBoundary = stoppedByBoundary;
       if (timedOut) {
-        return {
+        return outcomeWithPlaybook({
           sessionId,
           success: false,
           error: `运行超过 ${Math.round(limitMs / 6e4)} 分钟被叫停`,
           boundary
-        };
+        });
       }
       if (stoppedByBoundary) {
-        return {
+        return outcomeWithPlaybook({
           sessionId,
           success: false,
           error: "越界即停：这次运行碰到了值守规矩，已当场停下",
           boundary
-        };
+        });
       }
-      if (runError !== void 0) return { sessionId, success: false, error: runError, boundary };
-      if (cancelled) return { sessionId, success: false, error: "运行被中断", boundary };
-      return { sessionId, success: true, boundary };
+      if (runError !== void 0) return outcomeWithPlaybook({ sessionId, success: false, error: runError, boundary });
+      if (cancelled) return outcomeWithPlaybook({ sessionId, success: false, error: "运行被中断", boundary });
+      return outcomeWithPlaybook({ sessionId, success: true, boundary });
     } catch (error) {
-      return {
+      return outcomeWithPlaybook({
         sessionId,
         success: false,
         error: error instanceof Error ? error.message : String(error),
         boundary
-      };
+      });
     } finally {
       // 无人值守 run 结束即会话结束：给 SessionEnd hooks 一次收尾机会（2s 预算）。
       await shutdownHost(host, "quit");
@@ -1870,6 +1903,11 @@ class AutomationScheduler {
        * 不编一个空的出来 —— 编出来会让用户以为「有边界、只是没用上」。
        */
       ...outcome.boundary === void 0 ? {} : { boundary: outcome.boundary },
+      /*
+       * 剧本标识（仅绑定了剧本的任务有）。与 boundary 同一条口径：老记录没有
+       * 该字段不补空壳 —— 界面据此区分「跑的是普通任务」与「跑的是哪个剧本」。
+       */
+      ...outcome.playbook === void 0 ? {} : { playbook: { ...outcome.playbook } },
       /*
        * 触发来源：定时 / 手动 / 文件变化。老记录没有该字段（一律来自定时），
        * 所以这里只增不删。文件列表复制一份 —— 记录落盘后不该再被内存里的
@@ -2516,11 +2554,23 @@ function pushAutomationChanged() {
   post({ kind: "push", channel: PUSH.automationEvent, payload: { kind: "changed" } });
 }
 
+function samePlaybookBinding(left, right) {
+  if (left === void 0 && right === void 0) return true;
+  if (left === void 0 || right === void 0) return false;
+  if (left.id !== right.id) return false;
+  const leftInputs = left.inputs ?? {};
+  const rightInputs = right.inputs ?? {};
+  const leftKeys = Object.keys(leftInputs);
+  const rightKeys = Object.keys(rightInputs);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    (key) => Object.prototype.hasOwnProperty.call(rightInputs, key) && leftInputs[key] === rightInputs[key]
+  );
+}
+
 function saveAutomation(input) {
   const name = input.name.trim();
   if (name === "") throw new Error("任务名称不能为空");
-  const prompt = input.prompt.trim();
-  if (prompt === "") throw new Error("任务内容不能为空");
   const cwd = input.cwd.trim();
   if (cwd === "") throw new Error("工作目录不能为空");
   const cwdError = validateWorkspacePath(cwd);
@@ -2529,6 +2579,55 @@ function saveAutomation(input) {
   const existing = input.id === void 0 ? void 0 : automationStore.get(input.id);
   if (input.id !== void 0 && existing === void 0) {
     throw new Error("定时任务不存在，可能已被删除");
+  }
+  /*
+   * 剧本绑定：与 watch 同一条三态契约。
+   *
+   *   - `undefined` = 这次请求没声明 → 沿用原有绑定（编辑别的字段不会顺手抹掉）
+   *   - `null`      = 明确清空
+   *   - 对象         = 校验后落盘：id 合法 → 剧本存在且可读 → 输入项校验通过
+   *
+   * 绑定的 inputs 存的是**校验后的值**（去空白、补默认值、只留已声明 key）——
+   * 与运行时的 `validatePlaybookInputs` 同一份口径，避免保存时与运行时两套结果。
+   */
+  let playbook;
+  if (input.playbook === void 0) {
+    playbook = existing?.playbook;
+  } else if (input.playbook === null) {
+    playbook = void 0;
+  } else {
+    const raw = input.playbook;
+    if (typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("剧本绑定格式不正确：应为 { id, inputs } 对象，或用 null 清除绑定");
+    }
+    const playbookId = raw.id;
+    if (!isValidPlaybookId(playbookId)) {
+      throw new Error(
+        `剧本 id 不合法：${JSON.stringify(playbookId)}（只允许 Unicode 字母、数字与连字符，最长 64 个字符）`
+      );
+    }
+    const rawInputs = raw.inputs;
+    if (
+      rawInputs !== void 0 &&
+      rawInputs !== null &&
+      (typeof rawInputs !== "object" || Array.isArray(rawInputs))
+    ) {
+      throw new Error("剧本输入必须是键值对象（输入项 key → 文本值）");
+    }
+    const read = readPlaybook({ cwd, id: playbookId });
+    if (!read.ok) throw new Error(`无法绑定剧本：${read.message}`);
+    const checked = validatePlaybookInputs(read.playbook, rawInputs ?? {});
+    if (!checked.ok) throw new Error(`剧本输入不合法：${checked.message}`);
+    playbook = { id: playbookId, inputs: checked.values };
+  }
+  /*
+   * 任务内容：未绑定剧本时必填（与引入前一致）；绑定剧本时可留空，
+   * 非空时作为剧本提示词后的「补充说明」。
+   */
+  const rawPrompt = input.prompt === void 0 ? existing?.prompt ?? "" : input.prompt;
+  const prompt = typeof rawPrompt === "string" ? rawPrompt.trim() : "";
+  if (prompt === "" && playbook === void 0) {
+    throw new Error("任务内容不能为空（未绑定剧本时必填；绑定剧本时可留作补充说明）");
   }
   /*
    * 触发方式三态：undefined = 沿用（新建 = 定时）、"schedule" / "file" = 显式声明。
@@ -2620,9 +2719,22 @@ function saveAutomation(input) {
     nextRunAt,
     lastRunAt: existing?.lastRunAt,
     ...fileTriggerState === void 0 ? {} : { fileTriggerState },
-    ...watch === void 0 ? {} : { watch }
+    ...watch === void 0 ? {} : { watch },
+    ...playbook === void 0 ? {} : { playbook }
   };
   automationStore.upsert(task);
+  /*
+   * 绑定变化进既有事件日志：只记 id，不记输入正文（输入里可能有敏感内容）。
+   * 清除绑定记 `playbookId: null`，与「新建任务从未绑定」区分开。
+   */
+  const previousPlaybook = existing?.playbook;
+  if (!samePlaybookBinding(previousPlaybook, playbook) && (previousPlaybook !== void 0 || playbook !== void 0)) {
+    eventLog.append({
+      kind: "automation_playbook_saved",
+      taskId: task.id,
+      playbookId: playbook?.id ?? null
+    });
+  }
   // 保存即重建监视：改目录、改扩展名、改启停都走同一条入口（幂等）。
   fileTriggerService.syncTask(task.id);
   pushAutomationChanged();
@@ -5023,6 +5135,126 @@ async function keepCompareColumn(runId, columnId) {
 
 const runtimeInstalls = /* @__PURE__ */ new Map();
 
+/*
+ * 当前工作区的剧本根（与 hooksRootFor 同口径：worktree 用源仓库，其余用 cwd）。
+ * **没选工作区 / 临时任务目录不算工作区** —— 返回 undefined，由 IPC 回
+ * `no-workspace` 失败，而不是静默退到 effectiveWorkspaceRoot 或默认目录。
+ */
+function playbookWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return hooksRootFor(cwd, currentBucket.worktree);
+}
+
+function playbookNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 手动运行剧本前的模型门（与速令 / 自动化同口径，且必须在 newTask 之前）。 */
+async function checkPlaybookModel() {
+  const modelKey = activeModelKey;
+  if (typeof modelKey !== "string" || modelKey.trim() === "") {
+    return {
+      ok: false,
+      reason: "no-model",
+      message: "还没有选择模型，请先到设置里配置 API Key 并选择模型后再试。"
+    };
+  }
+  let catalog;
+  try {
+    catalog = await getCatalog();
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "catalog-error",
+      message: `读取模型目录失败：${error instanceof Error ? error.message : String(error)}。请到设置里检查模型配置后重试。`
+    };
+  }
+  if (typeof catalog?.isUsable !== "function" || !catalog.isUsable(modelKey)) {
+    return {
+      ok: false,
+      reason: "model-unavailable",
+      message: "选中的模型当前不可用，请到设置里检查 API Key 或重新选择模型后再试。"
+    };
+  }
+  return void 0;
+}
+
+/** 剧本 IPC 的兜底：可预期的失败已由返回值表达，意外异常也不许抛到渲染层。 */
+async function safePlaybookCall(action, fn, failureReason = "internal-error") {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "playbook_error", action, message });
+    return { ok: false, reason: failureReason, message: `${action}失败：${message}` };
+  }
+}
+
+/*
+ * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
+ * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
+ */
+async function sendPromptToBucket(bucket, text, options = {}) {
+  const { whileStreaming, images } = options;
+  bucket.lastUsedAt = Date.now();
+  const promptText = await expandSkillInvocation(text, bucket.conversation.state.expertId);
+  if (bucket.running) {
+    const host = await getHost(bucket);
+    await host.prompt(promptText, whileStreaming ?? "followUp", images);
+    return;
+  }
+  let settleAccepted;
+  let failAccepted;
+  const accepted = new Promise((resolve2, reject) => {
+    settleAccepted = resolve2;
+    failAccepted = reject;
+  });
+  let acceptedSettled = false;
+  void accepted.then(
+    () => {
+      acceptedSettled = true;
+    },
+    () => {
+      acceptedSettled = true;
+    }
+  );
+  const onRunStarted = () => settleAccepted();
+  let waiters = runStartWaiters.get(bucket);
+  if (waiters === void 0) {
+    waiters = /* @__PURE__ */ new Set();
+    runStartWaiters.set(bucket, waiters);
+  }
+  waiters.add(onRunStarted);
+  try {
+    void enqueue(bucket, async () => {
+      let host;
+      try {
+        host = await getHost(bucket);
+      } catch (error) {
+        if (!acceptedSettled) failAccepted(error);
+        throw error;
+      }
+      try {
+        await host.prompt(promptText, whileStreaming, images);
+        if (!acceptedSettled) settleAccepted();
+      } catch (error) {
+        if (!acceptedSettled) failAccepted(error);
+        throw error;
+      } finally {
+        waiters?.delete(onRunStarted);
+      }
+    }).catch(() => {});
+  } catch {
+  }
+  await accepted;
+}
+
 const handlers = {
   /*
    * 应用退出前的统一收尾：main 的 `before-quit` 调它，等 daemon 把每个活会话
@@ -5346,6 +5578,78 @@ const handlers = {
     writeFileSync(outputPath, buffer);
     return { outputPath };
   },
+  /* ── 工作区剧本（Playbook，#719）──────────────────────────────── */
+  /**
+   * 列出当前工作区的剧本。无工作区直接回 `no-workspace` —— 不静默读默认目录，
+   * 否则界面会拿另一份工作区的剧本当成本工作区的。
+   */
+  [INVOKE.playbookList]: async () =>
+    safePlaybookCall("列出剧本", () => {
+      const root = playbookWorkspaceRoot();
+      if (root === void 0) return playbookNoWorkspace();
+      const listed = listPlaybooks({ cwd: root });
+      if (!listed.ok) return listed;
+      return { ...listed, root, hasWorkspace: true };
+    }),
+  /** 内置示例永不需要工作区（只读内存，不写盘）。 */
+  [INVOKE.playbookSamples]: async () =>
+    safePlaybookCall("读取剧本示例", () => ({ ok: true, samples: samplePlaybooks() })),
+  [INVOKE.playbookSave]: async ([input]) =>
+    safePlaybookCall("保存剧本", () => {
+      const root = playbookWorkspaceRoot();
+      if (root === void 0) return playbookNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const saved = savePlaybook({ ...payload, cwd: root });
+      if (!saved.ok) return saved;
+      // 事件日志只记 id 与名称，不记正文（正文可能含用户粘贴的敏感内容）。
+      eventLog.append({ kind: "playbook_saved", id: saved.playbook.id, name: saved.playbook.name });
+      return saved;
+    }),
+  [INVOKE.playbookDelete]: async ([input]) =>
+    safePlaybookCall("删除剧本", () => {
+      const root = playbookWorkspaceRoot();
+      if (root === void 0) return playbookNoWorkspace();
+      const id = typeof input === "string" ? input : input?.id;
+      const deleted = deletePlaybook({ cwd: root, id });
+      if (!deleted.ok) return deleted;
+      eventLog.append({ kind: "playbook_deleted", id: deleted.id });
+      return deleted;
+    }),
+  [INVOKE.playbookCompose]: async ([input]) =>
+    safePlaybookCall("组装剧本提示词", () => {
+      const root = playbookWorkspaceRoot();
+      if (root === void 0) return playbookNoWorkspace();
+      return composePlaybookRun({ cwd: root, id: input?.id, inputs: input?.inputs });
+    }),
+  /**
+   * 手动运行：校验输入 → 校验模型（**在 newTask 之前**，失败不留空会话）→
+   * 新建当前工作区任务 → 写 playbook_run 溯源 → 走既有 prompt 流程发送。
+   * 失败一律以返回值表达，不抛到渲染层。
+   */
+  [INVOKE.playbookRun]: async ([input]) =>
+    safePlaybookCall(
+      "运行剧本",
+      async () => {
+        const root = playbookWorkspaceRoot();
+        if (root === void 0) return playbookNoWorkspace();
+        const composed = composePlaybookRun({ cwd: root, id: input?.id, inputs: input?.inputs });
+        if (!composed.ok) return composed;
+        const modelError = await checkPlaybookModel();
+        if (modelError !== void 0) return modelError;
+        /*
+         * 剧本文件按工作区源仓库定位（worktree 取 sourceCwd），但新任务留在
+         * 用户当前所在的目录 —— 在 worktree 里运行剧本不该把会话切去源仓库。
+         */
+        const taskCwd = currentBucket.cwd;
+        await newTask(taskCwd);
+        const bucket = currentBucket;
+        const host = await getHost(bucket);
+        host.markPlaybookRun({ id: composed.playbook.id, name: composed.playbook.name });
+        await sendPromptToBucket(bucket, composed.prompt);
+        return { ok: true, sessionId: host.state.sessionId, playbook: composed.playbook };
+      },
+      "run-failed"
+    ),
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   [INVOKE.automationList]: async () => automationStore.list(),
   [INVOKE.automationSave]: async ([input]) => saveAutomation(input),
@@ -5499,59 +5803,7 @@ const handlers = {
       });
       return;
     }
-    const bucket = currentBucket;
-    bucket.lastUsedAt = Date.now();
-    const promptText = await expandSkillInvocation(text, bucket.conversation.state.expertId);
-    if (bucket.running) {
-      const host = await getHost(bucket);
-      await host.prompt(promptText, whileStreaming ?? "followUp", images);
-      return;
-    }
-    let settleAccepted;
-    let failAccepted;
-    const accepted = new Promise((resolve2, reject) => {
-      settleAccepted = resolve2;
-      failAccepted = reject;
-    });
-    let acceptedSettled = false;
-    void accepted.then(
-      () => {
-        acceptedSettled = true;
-      },
-      () => {
-        acceptedSettled = true;
-      }
-    );
-    const onRunStarted = () => settleAccepted();
-    let waiters = runStartWaiters.get(bucket);
-    if (waiters === void 0) {
-      waiters = /* @__PURE__ */ new Set();
-      runStartWaiters.set(bucket, waiters);
-    }
-    waiters.add(onRunStarted);
-    try {
-      void enqueue(bucket, async () => {
-        let host;
-        try {
-          host = await getHost(bucket);
-        } catch (error) {
-          if (!acceptedSettled) failAccepted(error);
-          throw error;
-        }
-        try {
-          await host.prompt(promptText, whileStreaming, images);
-          if (!acceptedSettled) settleAccepted();
-        } catch (error) {
-          if (!acceptedSettled) failAccepted(error);
-          throw error;
-        } finally {
-          waiters?.delete(onRunStarted);
-        }
-      }).catch(() => {
-      });
-    } catch {
-    }
-    await accepted;
+    await sendPromptToBucket(currentBucket, text, { whileStreaming, images });
   },
   /**
    * 中断。**不走 getHost** —— 没有会话时中断本就是空操作，
