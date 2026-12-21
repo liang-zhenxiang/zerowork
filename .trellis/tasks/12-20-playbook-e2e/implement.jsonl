@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/testing/index.md", "reason": "E2E 断言与等待规范"}
+{"file": ".trellis/spec/daemon/index.md", "reason": "daemon 行为与失败语义"}
