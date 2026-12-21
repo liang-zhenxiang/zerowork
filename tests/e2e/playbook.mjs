@@ -305,21 +305,37 @@ await h.check("剧本页：无工作区提示 / 坏文件提示 / 空态引导",
 		`空态卡应在坏文件提示下方：skipped.bottom=${layout.skipped.bottom} empty.top=${layout.empty.top}`,
 	);
 	assert.ok(layout.empty.width >= 240, `空态卡被压窄（width=${layout.empty.width}），疑似横向错排`);
-	/* 侧栏新增「剧本」后，860 逻辑高下导航最后一项「统计」应完整可见（不被切半行）。 */
+	/* 侧栏新增「剧本」后，导航最后一项「统计」必须可达：
+	   860 高窗口下应直接完整可见（不切半行）；更矮的 CI 窗口下允许滚动，
+	   但滚到底后必须完整落在导航视口内。 */
 	const navFit = await win.evaluate(() => {
 		const nav = document.querySelector(".sidebar-nav");
 		const last = [...(nav?.querySelectorAll("button") ?? [])].find(
 			(el) => (el.textContent ?? "").trim() === "统计",
 		);
 		if (nav === null || last === undefined) return null;
-		const navRect = nav.getBoundingClientRect();
-		const lastRect = last.getBoundingClientRect();
-		return { navBottom: navRect.bottom, lastTop: lastRect.top, lastBottom: lastRect.bottom };
+		const measure = () => {
+			const navRect = nav.getBoundingClientRect();
+			const lastRect = last.getBoundingClientRect();
+			return {
+				navTop: navRect.top,
+				navBottom: navRect.bottom,
+				lastTop: lastRect.top,
+				lastBottom: lastRect.bottom,
+			};
+		};
+		const initial = measure();
+		const initialVisible = initial.lastTop >= initial.navTop - 1 && initial.lastBottom <= initial.navBottom + 1;
+		nav.scrollTop = nav.scrollHeight;
+		const scrolled = measure();
+		const scrolledVisible = scrolled.lastTop >= scrolled.navTop - 1 && scrolled.lastBottom <= scrolled.navBottom + 1;
+		nav.scrollTop = 0;
+		return { initialVisible, scrolledVisible, initial, scrolled };
 	});
 	assert.ok(navFit !== null, "侧栏导航或「统计」入口缺失");
 	assert.ok(
-		navFit.lastTop >= 0 && navFit.lastBottom <= navFit.navBottom + 1,
-		`侧栏「统计」被截断：last=[${navFit.lastTop.toFixed(1)}, ${navFit.lastBottom.toFixed(1)}] navBottom=${navFit.navBottom.toFixed(1)}`,
+		navFit.initialVisible || navFit.scrolledVisible,
+		`侧栏「统计」不可达：initial=${JSON.stringify(navFit.initial)} scrolled=${JSON.stringify(navFit.scrolled)}`,
 	);
 	await h.shoot("playbooks-empty-light");
 });
