@@ -523,6 +523,14 @@ class SessionHost {
     this.session.sessionManager.appendCustomEntry("automation_run", { taskId });
   }
   /**
+   * 手动运行剧本的溯源标记（playbook_run custom 条目，只记 id 与 name）。
+   * **不写输入正文**：会话文件已经会带上组装后的首条消息，溯源信息只需回答
+   * 「这次运行的是哪个剧本」。调用时机与 automation_run 相同：建好宿主后、prompt 前。
+   */
+  markPlaybookRun({ id, name } = {}) {
+    this.session.sessionManager.appendCustomEntry("playbook_run", { id, name });
+  }
+  /**
    * 子代理 run 的溯源标记（subagent_run custom 条目，agent 名定位这次会话
    * 是哪个子代理跑的）。子代理会话与主会话同落 sessions 目录，没有这条
    * 条目就会在会话列表里混入一条看不出来历的「普通会话」。

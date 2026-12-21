@@ -913,6 +913,32 @@ const INVOKE = {
   runtimeCancelInstall: "runtimes:cancel-install",
   /** 重置并重新安装（内核的幂等链路，需联网、可能几分钟）。返回更新后的完整清单。 */
   runtimeReset: "runtimes:reset",
+  /* ── 工作区剧本（Playbook，#719）──────────────────────────────── */
+  /**
+   * 列出当前工作区的剧本：`{ ok:true, playbooks, skipped, root, hasWorkspace:true }`。
+   * 无工作区时返回 `{ ok:false, reason:"no-workspace", message }`，不静默读默认目录。
+   */
+  playbookList: "playbook:list",
+  /**
+   * 保存（新建或覆盖）一份剧本：入参 `{ id?, name, description, quick, inputs, body }`。
+   * 成功返回 `{ ok:true, playbook }`；失败 `{ ok:false, reason, message }`。
+   */
+  playbookSave: "playbook:save",
+  /** 删除一份剧本：入参 `{ id }`，成功 `{ ok:true, id }`。 */
+  playbookDelete: "playbook:delete",
+  /** 内置示例（3 个，不写盘）：`{ ok:true, samples }`。 */
+  playbookSamples: "playbook:samples",
+  /**
+   * 校验输入并组装剧本提示词：入参 `{ id, inputs }`，
+   * 成功 `{ ok:true, prompt, playbook:{ id, name } }`。
+   */
+  playbookCompose: "playbook:compose",
+  /**
+   * 在当前工作区新建任务并运行剧本：入参 `{ id, inputs }`，
+   * 成功 `{ ok:true, sessionId, playbook:{ id, name } }`。
+   * 模型不可用 / 剧本缺失 / 输入不合法一律 `{ ok:false, reason, message }`（不 throw）。
+   */
+  playbookRun: "playbook:run",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",

@@ -271,3 +271,50 @@ describe("buildFileTriggerPrompt —— 提示词里的触发上下文", () => {
 		expect(prompt).toContain("- b.docx\n");
 	});
 });
+
+describe("运行记录带剧本标识（只增字段）", () => {
+	it("outcome.playbook 写入 runRecord；未绑定剧本的旧形态不出现该字段", async () => {
+		const { scheduler, store } = createScheduler(
+			[scheduleTask({ id: "task-playbook" }), scheduleTask({ id: "task-plain" })],
+			{
+				execute: async (task) =>
+					task.id === "task-plain"
+						? { sessionId: "session-plain", success: true }
+						: {
+								sessionId: "session-playbook",
+								success: true,
+								playbook: { id: "weekly-report", name: "周报汇总" },
+							},
+			},
+		);
+
+		scheduler.runNow("task-playbook");
+		await scheduler.whenIdle();
+		expect(store.get("task-playbook").runs[0].playbook).toEqual({
+			id: "weekly-report",
+			name: "周报汇总",
+		});
+
+		scheduler.runNow("task-plain");
+		await scheduler.whenIdle();
+		expect("playbook" in store.get("task-plain").runs[0]).toBe(false);
+	});
+
+	it("运行失败时也保留剧本 id（至少能看出是哪个剧本不可用）", async () => {
+		const { scheduler, store } = createScheduler([scheduleTask({ id: "task-fail" })], {
+			execute: async () => ({
+				sessionId: "",
+				success: false,
+				error: "剧本不可用：找不到剧本：missing",
+				playbook: { id: "missing" },
+			}),
+		});
+
+		scheduler.runNow("task-fail");
+		await scheduler.whenIdle();
+		const run = store.get("task-fail").runs[0];
+		expect(run.success).toBe(false);
+		expect(run.error).toContain("剧本不可用");
+		expect(run.playbook).toEqual({ id: "missing" });
+	});
+});
