@@ -81576,6 +81576,7 @@ function PlaybookCard({
   deleting,
   onRun,
   onEdit,
+  onDuplicate,
   onRequestDelete,
   onConfirmDelete,
   onCancelDelete
@@ -81609,6 +81610,8 @@ function PlaybookCard({
             /* @__PURE__ */ jsxRuntimeExports.jsx(IconEdit, { size: 13 }),
             "编辑"
           ] }),
+          /* #731 第五十七轮 F6：复制剧本为新剧本（名称加「副本」后缀）。 */
+          jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", "aria-label": `复制剧本「${book.name}」`, onClick: onDuplicate, children: "复制" }),
           /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger", "aria-label": `删除剧本「${book.name}」`, onClick: onRequestDelete, children: "删除" })
         ] }) })
   ] });
@@ -81880,8 +81883,29 @@ function PlaybookRunDialog({ playbook, onClose, onRan }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [busy, onClose]);
+  /* #731 第五十七轮 F1：变量变化后自动刷新已打开的预览（400ms 防抖）。
+     首屏仍用手动「预览」按钮——没点过预览就自动跑 IPC 会打扰。 */
+  const previewTimerRef = reactExports.useRef(void 0);
+  reactExports.useEffect(() => () => {
+    if (previewTimerRef.current !== void 0) window.clearTimeout(previewTimerRef.current);
+  }, []);
+  const schedulePreviewRefresh = (values2) => {
+    if (preview === void 0) return;
+    if (previewTimerRef.current !== void 0) window.clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = window.setTimeout(() => {
+      const checked = validatePlaybookRunValues(playbook, values2);
+      if (checked?.ok !== true) return;
+      window.kami.playbookCompose({ id: playbook.id, inputs: checked.values }).then((response) => {
+        if (response?.ok === true && typeof response.prompt === "string") setPreview(response.prompt);
+      }).catch(() => {});
+    }, 400);
+  };
   const updateValue = (key, value) => {
-    setValues((prev) => ({ ...prev, [key]: value }));
+    setValues((prev) => {
+      const next = { ...prev, [key]: value };
+      schedulePreviewRefresh(next);
+      return next;
+    });
     setErrors((prev) => {
       if (prev[key] === void 0) return prev;
       const next = { ...prev };
@@ -82032,6 +82056,12 @@ function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onChanged }) {
   }, [onChanged]);
   const openCreate = reactExports.useCallback(() => {
     setEditor({ draft: emptyPlaybookDraft(), error: void 0, fieldErrors: {}, saving: false, confirmingDelete: false, deleting: false });
+  }, []);
+  /* #731 第五十七轮 F6：复制剧本——复用编辑器，名称加「副本」后缀、id 清空，
+     保存时走「新建」路径（daemon 按 slug 重名自动追加编号）。 */
+  const duplicatePlaybook = reactExports.useCallback((book) => {
+    const draft = { ...playbookDraftFromPlaybook(book), id: void 0, name: `${book.name} 副本` };
+    setEditor({ draft, error: void 0, fieldErrors: {}, saving: false, confirmingDelete: false, deleting: false });
   }, []);
   const openEdit = reactExports.useCallback((book) => {
     setEditor({ draft: playbookDraftFromPlaybook(book), error: void 0, fieldErrors: {}, saving: false, confirmingDelete: false, deleting: false });
@@ -82219,6 +82249,7 @@ function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onChanged }) {
                     deleting: deletingId === book.id,
                     onRun: () => onRunPlaybook?.(book),
                     onEdit: () => openEdit(book),
+                    onDuplicate: () => void duplicatePlaybook(book),
                     onRequestDelete: () => setConfirmDeleteId(book.id),
                     onConfirmDelete: () => void deleteBook(book.id),
                     onCancelDelete: () => setConfirmDeleteId((current) => current === book.id ? void 0 : current)

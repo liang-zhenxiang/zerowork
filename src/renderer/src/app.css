@@ -24579,3 +24579,6 @@ body.quick-mode #splash-brand {
 	opacity: 0.55;
 	cursor: not-allowed;
 }
+
+/* ── §80 第五十七轮十连（#731 剧本页体验打磨） ───────────────────── */
+/* F6 复制按钮复用 mini-btn；F1 预览自动刷新无新类（复用既有预览块）。 */
