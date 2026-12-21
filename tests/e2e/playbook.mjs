@@ -11,13 +11,20 @@
  *      任务行显示剧本名、切回手写提示词恢复必填、剧本被删后提示「已不存在」；
  *   ⑦ 速令浮窗：无可用 quick 剧本时不显示入口；有则显示「剧本」chip，
  *      选中后以内部动作 playbook 一次性运行（无工具、不产生会话）；
- *   ⑧ 浅色 / 深色截图（含窄窗口不横向溢出）。
+ *   ⑧ 浅色 / 深色截图（含窄窗口不横向溢出）；
+ *   ⑨ 手动运行后的会话文件：`playbook_run` 溯源只记 id / name，首条 user 消息是
+ *      插值后的完整提示词（剧本名、输入值、步骤正文）；
+ *   ⑩ 绑定剧本的自动化任务：`runAutomationNow` 按剧本 + 补充说明组装提示词，
+ *      运行记录带 `playbook: { id, name }` 且 success；删除被绑定的剧本后再运行，
+ *      该次运行失败并写明原因，且不发出模型请求（不静默发空提示词）；
+ *   ⑪ 无模型状态：移除当前 provider 的 API Key 后运行显示可读错误、不创建空会话
+ *      （随后恢复 Key）。
  *
  * 纯逻辑（草稿转换 / 校验 / 过滤 / 摘要）在 tests/unit/playbook-ui-core.test.mjs 里钉死，
  * 这里只验真实 IPC / DOM / 主题 / 布局。
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 import { startMockModelServer } from "./mock-model-server.mjs";
@@ -30,10 +37,16 @@ const REPLY = "MOCK_PLAYBOOK_已整理完成。";
 const QUICK_TEXT = "速令剧本测试文本：本周交付了剧本页、运行表单与三处入口。";
 const QUICK_PLAYBOOK = "要点速记";
 const SAMPLE_PLAYBOOK = "周报汇总";
+const MANUAL_SOURCE_TEXT = "本周完成了剧本页、运行表单与三处入口的开发";
+const STEPS_LINE = "按「本周完成 / 进行中 / 风险与阻塞 / 下周计划」四部分组织";
+const BINDING_TASK = "剧本绑定运行任务";
+const BINDING_SOURCE = "自动化剧本输入内容";
+const BINDING_SUPPLEMENT = "请把周报压缩到一页内，并标注风险项。";
 
 const h = createHarness({ name: "playbook" });
 mkdirSync(h.WORKSPACE_DIR, { recursive: true });
 const PLAYBOOK_DIR = join(h.WORKSPACE_DIR, ".zerowork", "playbooks");
+const SESSIONS_DIR = join(h.CONFIG_DIR, "sessions");
 mkdirSync(PLAYBOOK_DIR, { recursive: true });
 // 一个解析失败的文件：列表必须跳过它并给出可折叠提示，其余剧本照常可用。
 writeFileSync(join(PLAYBOOK_DIR, "broken.md"), "没有 frontmatter 的坏文件\n", "utf8");
@@ -138,6 +151,39 @@ const setTheme = async (theme) => {
 };
 
 const readPlaybookFile = (id) => readFileSync(join(PLAYBOOK_DIR, `${id}.md`), "utf8");
+
+/** 读 sessions 目录下的全部 JSONL（坏行跳过）—— 断言会话落盘的真实现场。 */
+const readSessionFiles = () =>
+	(existsSync(SESSIONS_DIR) ? readdirSync(SESSIONS_DIR).filter((name) => name.endsWith(".jsonl")) : []).map((file) => {
+		const records = readFileSync(join(SESSIONS_DIR, file), "utf8")
+			.trim()
+			.split("\n")
+			.flatMap((line) => {
+				try {
+					return [JSON.parse(line)];
+				} catch {
+					return [];
+				}
+			});
+		return { file, records };
+	});
+
+const recordText = (content) => {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part) => (typeof part?.text === "string" ? part.text : ""))
+		.filter((text) => text !== "")
+		.join("\n");
+};
+
+const firstUserMessageText = (records) => {
+	const entry = records.find((record) => record?.type === "message" && record.message?.role === "user");
+	return entry === undefined ? "" : recordText(entry.message.content);
+};
+
+let manualPreviewText = "";
+let bindingTaskId = "";
 
 let quickWin;
 const showQuickWithClipboard = async (text) => {
@@ -528,21 +574,25 @@ await h.check("运行表单：必填校验 → 预览组装提示词 → 运行�
 		{ timeout: 10_000, desc: "必填输入校验错误出现" },
 	);
 
-	const sourceText = "本周完成了剧本页、运行表单与三处入口的开发";
-	await setInput("#playbook-run-source", sourceText);
+	await setInput("#playbook-run-source", MANUAL_SOURCE_TEXT);
 	await clickButton("预览", ".playbook-run-card");
 	await waitUntil(
 		() =>
-			win.evaluate((expected) => {
-				const preview = document.querySelector(".playbook-run-preview")?.textContent ?? "";
-				return (
-					preview.includes("# 剧本：周报汇总") &&
-					preview.includes(expected) &&
-					preview.includes("直属领导")
-				);
-			}, sourceText),
+			win.evaluate(
+				({ expected, stepsLine }) => {
+					const preview = document.querySelector(".playbook-run-preview")?.textContent ?? "";
+					return (
+						preview.includes("# 剧本：周报汇总") &&
+						preview.includes(expected) &&
+						preview.includes("直属领导") &&
+						preview.includes(stepsLine)
+					);
+				},
+				{ expected: MANUAL_SOURCE_TEXT, stepsLine: STEPS_LINE },
+			),
 		{ timeout: 15_000, desc: "预览显示组装后的提示词" },
 	);
+	manualPreviewText = await win.evaluate(() => document.querySelector(".playbook-run-preview")?.textContent ?? "");
 	await h.shoot("playbook-run-preview-light");
 
 	const beforeRequests = mock.requests.length;
@@ -557,12 +607,126 @@ await h.check("运行表单：必填校验 → 预览组装提示词 → 运行�
 	});
 	const body = JSON.stringify(mock.requests[mock.requests.length - 1]?.body ?? {});
 	assert.ok(body.includes("# 剧本：周报汇总"), "请求应包含剧本提示词");
-	assert.ok(body.includes(sourceText), "请求应包含填写的输入值");
+	assert.ok(body.includes(MANUAL_SOURCE_TEXT), "请求应包含填写的输入值");
 	await waitUntil(
 		() =>
 			win.evaluate((reply) => (document.querySelector(".stream")?.textContent ?? "").includes(reply), REPLY),
 		{ timeout: 30_000, desc: "对话流出现模型回复" },
 	);
+});
+
+/* ── 6b. 手动运行的会话溯源与首条消息 ──────────────────────────────── */
+await h.check("手动运行溯源：playbook_run 只记 id/name，首条消息为完整提示词", async () => {
+	const session = await waitUntil(
+		() => {
+			const found = readSessionFiles().find((item) => {
+				const trace = item.records.find(
+					(record) =>
+						record?.type === "custom" &&
+						record.customType === "playbook_run" &&
+						record.data?.id === SAMPLE_PLAYBOOK &&
+						record.data?.name === SAMPLE_PLAYBOOK,
+				);
+				return trace !== undefined && firstUserMessageText(item.records).includes(`# 剧本：${SAMPLE_PLAYBOOK}`)
+					? item
+					: null;
+			});
+			return found ?? null;
+		},
+		{ timeout: 20_000, interval: 500, desc: "会话文件出现 playbook_run 溯源与首条 user 消息" },
+	);
+	const trace = session.records.find(
+		(record) => record?.type === "custom" && record.customType === "playbook_run",
+	);
+	assert.deepEqual(
+		trace.data,
+		{ id: SAMPLE_PLAYBOOK, name: SAMPLE_PLAYBOOK },
+		`playbook_run 只应记 id 与 name：${JSON.stringify(trace.data)}`,
+	);
+	assert.ok(
+		!JSON.stringify(trace.data).includes(MANUAL_SOURCE_TEXT),
+		"playbook_run 条目不应写入输入正文",
+	);
+
+	const firstText = firstUserMessageText(session.records);
+	assert.ok(firstText.includes(`# 剧本：${SAMPLE_PLAYBOOK}`), `首条消息应含剧本名：${firstText.slice(0, 200)}`);
+	assert.ok(firstText.includes(MANUAL_SOURCE_TEXT), `首条消息应含插值后的输入值：${firstText.slice(0, 400)}`);
+	assert.ok(firstText.includes("直属领导"), "首条消息应含默认输入值（汇报对象）");
+	assert.ok(firstText.includes(STEPS_LINE), "首条消息应含插值后的步骤正文");
+	assert.ok(!firstText.includes("{{source}}") && !firstText.includes("{{audience}}"), "首条消息不应残留未展开的占位符");
+	assert.ok(manualPreviewText !== "", "运行前应已捕获提示词预览");
+	assert.ok(firstText.includes(manualPreviewText), "首条消息应包含预览到的完整提示词");
+});
+
+/* ── 6c. 无模型状态：可读错误且不创建空会话 ─────────────────────────── */
+await h.check("无模型状态：运行剧本显示可读错误、不创建空会话", async () => {
+	await openNav("剧本");
+	await waitPlaybookPage();
+	await waitUntil(
+		() =>
+			win.evaluate(
+				(name) =>
+					[...document.querySelectorAll(".playbook-card-name")].some(
+						(el) => (el.textContent ?? "").trim() === name,
+					),
+				QUICK_PLAYBOOK,
+			),
+		{ timeout: 15_000, desc: "画廊加载出 quick 剧本卡片" },
+	);
+	await clickCardButton(QUICK_PLAYBOOK, "运行");
+	await waitUntil(() => win.evaluate(() => document.querySelector(".playbook-run-card") !== null), {
+		timeout: 10_000,
+		desc: "quick 剧本运行表单打开",
+	});
+	const beforeSessions = await win.evaluate(() => globalThis.kami.listSessions());
+	const removed = await win.evaluate(async (provider) => {
+		try {
+			await globalThis.kami.removeApiKey(provider);
+			return true;
+		} catch (error) {
+			return String(error?.message ?? error);
+		}
+	}, PROVIDER);
+	assert.equal(removed, true, `移除 API Key 失败：${removed}`);
+
+	try {
+		await clickButton("运行", ".playbook-run-card");
+		const errorText = await waitUntil(
+			() =>
+				win.evaluate(() => {
+					const text = document.querySelector(".playbook-run-card .playbook-run-error")?.textContent ?? "";
+					return text.includes("模型") && text.includes("设置") ? text : null;
+				}),
+			{ timeout: 15_000, desc: "运行表单显示可读的模型错误（模型不可用 / 到设置检查）" },
+		);
+		assert.ok(
+			errorText.includes("不可用") || errorText.includes("还没有选择模型"),
+			`错误文案应说明模型不可用：${errorText}`,
+		);
+		assert.equal(
+			await win.evaluate(() => document.querySelector(".playbook-run-card") !== null),
+			true,
+			"运行失败后应留在运行表单",
+		);
+		const afterSessions = await win.evaluate(() => globalThis.kami.listSessions());
+		assert.equal(
+			afterSessions.length,
+			beforeSessions.length,
+			"模型不可用时不应创建空会话（listSessions 数量应不变）",
+		);
+	} finally {
+		await win.evaluate(
+			async ({ provider, key }) => {
+				await globalThis.kami.setApiKey(provider, key);
+			},
+			{ provider: PROVIDER, key: "sk-e2e-dummy" },
+		);
+	}
+	await clickButton("取消", ".playbook-run-card");
+	await waitUntil(() => win.evaluate(() => document.querySelector(".playbook-run-card") === null), {
+		timeout: 10_000,
+		desc: "运行表单关闭",
+	});
 });
 
 /* ── 7. 命令面板：打开剧本 + 动态运行剧本条目 ─────────────────────── */
@@ -781,6 +945,78 @@ await h.check("自动化编辑：切回手写提示词恢复 prompt 必填；取
 	});
 });
 
+await h.check("自动化执行：绑定剧本按剧本与补充说明运行，运行记录带剧本标识", async () => {
+	const created = await win.evaluate(
+		async (input) => {
+			const k = globalThis.kami;
+			const value = await k.listAutomations();
+			const list = Array.isArray(value) ? value : (value?.tasks ?? []);
+			for (const task of list) {
+				if (task.name === input.name) await k.deleteAutomation(task.id).catch(() => {});
+			}
+			const task = await k.saveAutomation(input);
+			return { id: task.id, playbook: task.playbook, prompt: task.prompt };
+		},
+		{
+			name: BINDING_TASK,
+			prompt: BINDING_SUPPLEMENT,
+			cwd: h.WORKSPACE_DIR,
+			schedule: { type: "interval", everyMinutes: 60 },
+			playbook: { id: SAMPLE_PLAYBOOK, inputs: { source: BINDING_SOURCE } },
+		},
+	);
+	bindingTaskId = created.id;
+	assert.ok(bindingTaskId, "保存绑定剧本的自动化任务应返回 id");
+	assert.deepEqual(
+		created.playbook,
+		{ id: SAMPLE_PLAYBOOK, inputs: { source: BINDING_SOURCE, audience: "直属领导" } },
+		`任务应保存校验后的剧本绑定（含默认输入值）：${JSON.stringify(created.playbook)}`,
+	);
+	assert.equal(created.prompt, BINDING_SUPPLEMENT, "绑定剧本时 prompt 作为补充说明保存");
+
+	const beforeRequests = mock.requests.length;
+	await win.evaluate(async (id) => {
+		await globalThis.kami.runAutomationNow(id);
+	}, bindingTaskId);
+	const run = await waitUntil(
+		() =>
+			win.evaluate(
+				async ({ id, name }) => {
+					const value = await globalThis.kami.listAutomations();
+					const list = Array.isArray(value) ? value : (value?.tasks ?? []);
+					const task = list.find((item) => item.id === id || item.name === name);
+					const runs = task?.runs ?? [];
+					const latest = runs[runs.length - 1];
+					return latest?.finishedAt !== undefined ? latest : null;
+				},
+				{ id: bindingTaskId, name: BINDING_TASK },
+			),
+		{ timeout: 120_000, interval: 1000, desc: "绑定剧本的自动化运行记录落盘" },
+	);
+	assert.equal(run.success, true, `绑定剧本的自动化运行失败：${run.error ?? "（无错误说明）"}`);
+	assert.deepEqual(
+		run.playbook,
+		{ id: SAMPLE_PLAYBOOK, name: SAMPLE_PLAYBOOK },
+		`运行记录应带剧本标识：${JSON.stringify(run.playbook)}`,
+	);
+
+	const request = await waitUntil(
+		() => {
+			const hit = mock.requests.slice(beforeRequests).find((item) =>
+				JSON.stringify(item?.body ?? {}).includes(BINDING_SUPPLEMENT),
+			);
+			return hit ?? null;
+		},
+		{ timeout: 30_000, desc: "mock 收到自动化绑定剧本组装后的提示词（含补充说明）" },
+	);
+	const body = JSON.stringify(request.body ?? {});
+	assert.ok(body.includes(`# 剧本：${SAMPLE_PLAYBOOK}`), "自动化请求应包含剧本名");
+	assert.ok(body.includes(BINDING_SOURCE), "自动化请求应包含剧本输入值");
+	assert.ok(body.includes("直属领导"), "自动化请求应包含默认输入值");
+	assert.ok(body.includes("## 补充说明"), "自动化请求应包含补充说明段");
+	assert.ok(body.includes(BINDING_SUPPLEMENT), "自动化请求应包含补充说明正文");
+});
+
 await h.check("删除剧本（二次确认）后，自动化任务行与编辑表单提示已不存在", async () => {
 	await openNav("剧本");
 	await waitPlaybookPage();
@@ -848,6 +1084,56 @@ await h.check("删除剧本（二次确认）后，自动化任务行与编辑�
 		timeout: 10_000,
 		desc: "取消后表单关闭",
 	});
+});
+
+await h.check("自动化执行：绑定剧本被删除后运行失败并写明原因，不静默发空提示词", async () => {
+	assert.ok(bindingTaskId, "绑定剧本的任务未创建");
+	const beforeState = await win.evaluate(
+		async ({ id, name }) => {
+			const value = await globalThis.kami.listAutomations();
+			const list = Array.isArray(value) ? value : (value?.tasks ?? []);
+			const task = list.find((item) => item.id === id || item.name === name);
+			return { runCount: (task?.runs ?? []).length };
+		},
+		{ id: bindingTaskId, name: BINDING_TASK },
+	);
+	const beforeRequests = mock.requests.length;
+	await win.evaluate(async (id) => {
+		await globalThis.kami.runAutomationNow(id);
+	}, bindingTaskId);
+	const latest = await waitUntil(
+		async () => {
+			const state = await win.evaluate(
+				async ({ id, name }) => {
+					const value = await globalThis.kami.listAutomations();
+					const list = Array.isArray(value) ? value : (value?.tasks ?? []);
+					const task = list.find((item) => item.id === id || item.name === name);
+					const runs = task?.runs ?? [];
+					return { count: runs.length, latest: runs[runs.length - 1] ?? null };
+				},
+				{ id: bindingTaskId, name: BINDING_TASK },
+			);
+			return state.count > beforeState.runCount && state.latest?.finishedAt !== undefined
+				? state.latest
+				: null;
+		},
+		{ timeout: 30_000, interval: 500, desc: "绑定失效后的失败运行记录落盘" },
+	);
+	assert.equal(latest.success, false, "绑定剧本被删除后该次运行应失败");
+	const errorText = String(latest.error ?? "");
+	assert.ok(errorText.includes("剧本不可用"), `错误应说明剧本不可用：${errorText}`);
+	assert.ok(errorText.includes("找不到"), `错误应说明找不到剧本：${errorText}`);
+	assert.ok(errorText.includes(SAMPLE_PLAYBOOK), `错误应指出是哪个剧本：${errorText}`);
+	assert.deepEqual(
+		latest.playbook,
+		{ id: SAMPLE_PLAYBOOK },
+		`失败运行记录仍应标出剧本身份：${JSON.stringify(latest.playbook)}`,
+	);
+	assert.equal(
+		mock.requests.length,
+		beforeRequests,
+		`绑定失效时不应发出模型请求（mock 收到 ${mock.requests.length - beforeRequests} 条新请求）`,
+	);
 });
 
 /* ── 9. 速令浮窗的 quick 剧本入口与执行 ───────────────────────────── */
