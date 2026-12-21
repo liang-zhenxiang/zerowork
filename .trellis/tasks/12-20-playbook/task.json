@@ -1,0 +1,31 @@
+{
+  "id": "playbook",
+  "name": "playbook",
+  "title": "工作区剧本（Playbook）",
+  "description": "v0.42：工作区可复用的本地办公剧本——模型存储、运行与自动化绑定、剧本页与入口、端到端与文档（#718-#721）",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-20",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-20-playbook-core",
+    "12-20-playbook-runner",
+    "12-20-playbook-ui",
+    "12-20-playbook-e2e"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
