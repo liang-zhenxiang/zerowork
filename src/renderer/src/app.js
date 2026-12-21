@@ -13388,6 +13388,7 @@ const NAV_ITEMS$1 = [
   { icon: IconProject, label: "项目", ready: true, view: "projects" },
   { icon: IconSkill, label: "专家·技能·连接器", ready: true, view: "skills" },
   { icon: IconAutomation, label: "自动化", ready: true, view: "automations" },
+  { icon: IconPlan, label: "剧本", ready: true, view: "playbooks" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13532,6 +13533,7 @@ function Sidebar({
   onOpenKnowledge,
   onOpenSkills,
   onOpenAutomations,
+  onOpenPlaybooks,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -14993,6 +14995,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
       onClick: () => {
         if (label === "专家·技能·连接器") onOpenSkills();
         else if (label === "自动化") onOpenAutomations();
+        else if (label === "剧本") onOpenPlaybooks();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32625,6 +32628,29 @@ import {
   quickReadiness,
   resultStats
 } from "./quick-command-core.js";
+// 工作区剧本（Playbook）的界面侧纯逻辑：草稿 ↔ 提交字段、客户端校验、搜索过滤、
+// 摘要与运行输入校验都在 playbook-core.js，单测直接 import 它。
+import {
+	PLAYBOOK_INPUT_MAX,
+	addPlaybookInput,
+	eligibleQuickPlaybooks,
+	emptyPlaybookDraft,
+	filterPlaybooks,
+	formatMiddleEllipsis,
+	initialPlaybookInputValues,
+	movePlaybookInput,
+	playbookBindingLabel,
+	playbookDraftFromPlaybook,
+	playbookDraftFromSample,
+	playbookInputSummary,
+	playbookRunFailureText,
+	playbookSlugFromName,
+	playbookSubmissionFromDraft,
+	playbookUpdatedLabel,
+	removePlaybookInput,
+	updatePlaybookInput,
+	validatePlaybookRunValues
+} from "./playbook-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -75857,6 +75883,10 @@ function emptyDraft(cwd2) {
   return {
     name: "",
     prompt: "",
+    /* 内容来源：手写提示词 / 运行剧本（#720）。默认手写，行为与引入前一致。 */
+    contentSource: "prompt",
+    playbookId: "",
+    playbookInputs: {},
     /* #693 第五十二轮 F1：触发类型（schedule 缺省 / file 文件监视）。 */
     triggerType: "schedule",
     watchDir: "",
@@ -75934,10 +75964,21 @@ function draftFromTask(task) {
   const w = task.watch ?? {};
   const ft = task.fileTrigger ?? {};
   const numbers = fileTriggerNumberDrafts(ft);
+  const binding =
+    task.playbook !== void 0 && task.playbook !== null && typeof task.playbook === "object"
+      ? task.playbook
+      : void 0;
+  const bindingInputs =
+    binding !== void 0 && binding.inputs !== void 0 && binding.inputs !== null && typeof binding.inputs === "object" && !Array.isArray(binding.inputs)
+      ? { ...binding.inputs }
+      : {};
   return {
     id: task.id,
     name: task.name,
     prompt: task.prompt,
+    contentSource: binding !== void 0 ? "playbook" : "prompt",
+    playbookId: binding !== void 0 && typeof binding.id === "string" ? binding.id : "",
+    playbookInputs: bindingInputs,
     triggerType: isFile ? "file" : "schedule",
     watchDir: isFile ? (typeof ft.dir === "string" ? ft.dir : ".") : "",
     watchGlob: isFile ? formatWatchGlob(ft.extensions) : "",
@@ -75963,6 +76004,9 @@ function draftFromTemplate(template, cwd2) {
   return {
     name: template.name,
     prompt: template.prompt,
+    contentSource: "prompt",
+    playbookId: "",
+    playbookInputs: {},
     triggerType: "schedule",
     watchDir: "",
     watchGlob: "",
@@ -80387,6 +80431,20 @@ function AutomationsView({
    * WatchRulesField 内部按「未知」处理；**不猜也不默认**成宽松档。
    */
   const [globalSandbox, setGlobalSandbox] = reactExports.useState(void 0);
+  /*
+   * 当前工作区的剧本列表（自动化表单的「运行剧本」来源与任务行的剧本名解析）。
+   * 列表由 daemon 按当前工作区读取；失败静默为空，不阻塞任务管理页其余功能。
+   */
+  const [playbooks, setPlaybooks] = reactExports.useState(void 0);
+  const loadPlaybooks = reactExports.useCallback(() => {
+    Promise.resolve(window.kami.playbookList?.()).then((result) => {
+      if (result?.ok === true) setPlaybooks(Array.isArray(result.playbooks) ? result.playbooks : []);
+      else setPlaybooks([]);
+    }).catch(() => setPlaybooks([]));
+  }, []);
+  reactExports.useEffect(() => {
+    void loadPlaybooks();
+  }, [loadPlaybooks, cwd2]);
   /* #597 第四十一轮 F7：自动化导出（JSON，Blob 下载）。 */
   const exportAutomations = reactExports.useCallback((all2) => {
     const payload = JSON.stringify((all2 ?? []).map((t) => ({ name: t.name, prompt: t.prompt, schedule: t.schedule, enabled: t.status === "active" })), null, 2);
@@ -80476,7 +80534,8 @@ function AutomationsView({
       setFormError("请填写任务名称");
       return;
     }
-    if (draft.prompt.trim() === "") {
+    const usesPlaybook = draft.contentSource === "playbook";
+    if (!usesPlaybook && draft.prompt.trim() === "") {
       setFormError("请填写任务内容");
       return;
     }
@@ -80484,6 +80543,39 @@ function AutomationsView({
     if (taskCwd === "") {
       setFormError("请填写工作目录");
       return;
+    }
+    /*
+     * 剧本绑定显式三态：未绑定发 null（清除旧绑定）；绑定发 { id, inputs }。
+     * 先按当前工作区列表做可诊断的校验，最终判据仍在 daemon（保存时会重读剧本）。
+     */
+    let playbookField = null;
+    if (usesPlaybook) {
+      const playbookId = draft.playbookId.trim();
+      if (playbookId === "") {
+        setFormError("请选择要运行的剧本");
+        return;
+      }
+      const list = Array.isArray(playbooks) ? playbooks : null;
+      const selected = list === null ? void 0 : list.find((item) => item.id === playbookId);
+      if (list !== null && selected === void 0) {
+        setFormError(`无法绑定剧本「${playbookId}」：该剧本已不存在，请重新选择剧本或切回手写提示词`);
+        return;
+      }
+      if (selected !== void 0) {
+        const checked = validatePlaybookRunValues(selected, draft.playbookInputs ?? {});
+        if (!checked.ok) {
+          const nextErrors = {};
+          for (const [key, message] of Object.entries(checked.errors)) {
+            nextErrors[`playbookInputs.${key}`] = message;
+          }
+          setFieldErrors(nextErrors);
+          setFormError(checked.message);
+          return;
+        }
+        playbookField = { id: playbookId, inputs: checked.values };
+      } else {
+        playbookField = { id: playbookId, inputs: { ...(draft.playbookInputs ?? {}) } };
+      }
     }
     /* #693 第五十二轮 F1：文件触发器（trigger=file）——schedule 可缺省，
        daemon 端 triggerTypeOf 把缺省读成 schedule，文件任务不参与定时调度。 */
@@ -80527,14 +80619,16 @@ function AutomationsView({
      * 用户把规矩删干净再保存，会以为删了其实没删。
      */
     const watch = draftWatch(draft);
-    const input = draft.id === void 0 ? { ...base, watch } : { id: draft.id, ...base, watch };
+    const input = draft.id === void 0
+      ? { ...base, watch, playbook: playbookField }
+      : { id: draft.id, ...base, watch, playbook: playbookField };
     setSaving(true);
     setFormError(void 0);
     window.kami.saveAutomation(input).then(() => {
       setDraft(void 0);
       void load();
     }).catch((e) => setFormError(errorText(e))).finally(() => setSaving(false));
-  }, [draft, saving, load]);
+  }, [draft, saving, load, playbooks]);
   const now = Date.now();
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("main", { className: "settings", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-head", children: [
@@ -80612,7 +80706,8 @@ function AutomationsView({
         onRunNow: () => runNow(task),
         onEdit: () => openEdit(task),
         onDelete: () => runRowAction(() => window.kami.deleteAutomation(task.id)),
-        onOpenRun: onResumeSession
+        onOpenRun: onResumeSession,
+        playbookLabel: playbookBindingLabel(playbooks, task.playbook)
       },
       task.id
     )) }) }),
@@ -80629,7 +80724,8 @@ function AutomationsView({
           setDraft(void 0);
           setFieldErrors({});
         },
-        globalTier: globalSandbox
+        globalTier: globalSandbox,
+        playbooks
       }
     ),
     tplOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -80704,7 +80800,8 @@ function AutomationRow({
   onRunNow,
   onEdit,
   onDelete,
-  onOpenRun
+  onOpenRun,
+  playbookLabel
 }) {
   const runs = [...task.runs].sort((a, b) => b.startedAt - a.startedAt);
   const watchUnavailable = task.trigger === "file" && task.watchState?.status === "unavailable"
@@ -80742,11 +80839,13 @@ function AutomationRow({
         /* #693 第五十二轮 F4：文件触发器 meta 显示「目录监视 + 目录 + 模式」。 */
         task.trigger === "file" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           watchMetaText(task.fileTrigger),
+          playbookLabel !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "auto-row-playbook", children: [" · ", playbookLabel] }),
           lastFileCount !== void 0 && [" · 最近触发 ", lastFileCount, " 个文件"],
           runs.length === 0 && [" · 等待文件变化"],
           runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
         ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-row-meta", children: [
           scheduleSummary(task.schedule),
+          playbookLabel !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "auto-row-playbook", children: [" · ", playbookLabel] }),
           " · 下次运行 ",
           task.nextRunAt === void 0 ? "—" : formatMessageTime(task.nextRunAt, now),
           runs.length > 0 && [" · 上次运行 ", formatMessageTime(runs[0].startedAt, now)]
@@ -80869,6 +80968,11 @@ function RunRow({ run, now, onOpenRun }) {
   const head = /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-run-time", children: formatMessageTime(run.startedAt, now) }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: isFileRun ? "auto-run-trigger auto-run-trigger-file" : "auto-run-trigger", children: triggerLabel }),
+    run.playbook !== void 0 && run.playbook !== null && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", {
+      className: "auto-run-trigger auto-run-playbook",
+      title: `本次运行绑定剧本：${run.playbook.name ?? run.playbook.id ?? ""}`,
+      children: ["剧本：", run.playbook.name ?? run.playbook.id ?? ""]
+    }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `auto-run-badge ${badge.tone}`, children: badge.text }),
     run.error !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-run-error", children: run.error })
   ] });
@@ -81103,9 +81207,17 @@ function AutomationForm({
   onChange,
   onSave,
   onCancel,
-  globalTier
+  globalTier,
+  playbooks
 }) {  const patch2 = (part) => onChange({ ...draft, ...part });
   const errors = fieldErrors ?? {};
+  const playbookList = Array.isArray(playbooks) ? playbooks : null;
+  const selectedPlaybook = playbookList?.find((item) => item.id === draft.playbookId);
+  const playbookMissing =
+    draft.contentSource === "playbook" &&
+    draft.playbookId !== "" &&
+    playbookList !== null &&
+    selectedPlaybook === void 0;
   const [preview, setPreview] = reactExports.useState(void 0);
   const [previewing, setPreviewing] = reactExports.useState(false);
   /* 预览结果只对生成它的那组配置有效：任一相关字段变化就清掉旧结果，
@@ -81167,6 +81279,50 @@ function AutomationForm({
             onChange: (e) => patch2({ name: e.currentTarget.value })
           }
         )
+      ] }),
+      /* 内容来源（#720）：手写提示词 / 运行剧本（二选一）。 */
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "内容来源" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "auto-toggle-row", role: "group", "aria-label": "内容来源", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: draft.contentSource !== "playbook" ? "mini-btn active" : "mini-btn", "aria-pressed": draft.contentSource !== "playbook", onClick: () => patch2({ contentSource: "prompt" }), children: "手写提示词" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: draft.contentSource === "playbook" ? "mini-btn active" : "mini-btn", "aria-pressed": draft.contentSource === "playbook", onClick: () => patch2({ contentSource: "playbook" }), children: "运行剧本" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: draft.contentSource === "playbook" ? "运行时先按剧本组装提示词，下面的「补充说明」会追加在剧本之后。" : "直接填写每次运行要发送的提示词。" })
+      ] }),
+      draft.contentSource === "playbook" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field auto-playbook-field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "剧本" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(SelectField, {
+          ariaLabel: "选择剧本",
+          value: draft.playbookId,
+          placeholder: playbookList === null ? "正在读取剧本…" : playbookList.length === 0 ? "当前工作区没有剧本" : "请选择剧本",
+          disabled: saving || playbookList === null || (playbookList.length === 0 && !playbookMissing),
+          options: [
+            ...(draft.playbookId !== "" && playbookMissing ? [{ value: draft.playbookId, label: `${draft.playbookId}（已不存在）` }] : []),
+            ...(playbookList ?? []).map((book) => ({ value: book.id, label: book.name }))
+          ],
+          onChange: (id) => {
+            const next = playbookList?.find((book) => book.id === id);
+            patch2({ playbookId: id, playbookInputs: initialPlaybookInputValues(next) });
+          }
+        }),
+        playbookMissing && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "field-error", role: "alert", children: ["剧本「", draft.playbookId, "」已不存在（可能已被删除）。请重新选择剧本，或切回手写提示词。"] }),
+        playbookMissing && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "切回「手写提示词」后保存会清除旧绑定，任务可以继续按手写内容运行。" }),
+        playbookList !== null && playbookList.length === 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "当前工作区还没有剧本。可到「剧本」页从示例创建或新建，或切回手写提示词。" }),
+        selectedPlaybook !== void 0 && typeof selectedPlaybook.description === "string" && selectedPlaybook.description !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: selectedPlaybook.description })
+      ] }),
+      draft.contentSource === "playbook" && selectedPlaybook !== void 0 && Array.isArray(selectedPlaybook.inputs) && selectedPlaybook.inputs.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field playbook-bind-inputs", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "剧本输入" }),
+        selectedPlaybook.inputs.map((input) => {
+          const key = input.key;
+          const value = draft.playbookInputs !== void 0 && typeof draft.playbookInputs[key] === "string" ? draft.playbookInputs[key] : typeof input.default === "string" ? input.default : "";
+          const inputError = errors[`playbookInputs.${key}`];
+          return /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "playbook-bind-input", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "field-label", children: [input.label, input.required !== false ? " *" : ""] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "text", value, placeholder: input.placeholder ?? "", "aria-label": `剧本输入：${input.label}`, "aria-invalid": inputError !== void 0 ? "true" : void 0, onChange: (e) => patch2({ playbookInputs: { ...(draft.playbookInputs ?? {}), [key]: e.currentTarget.value } }) }),
+            inputError !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: inputError })
+          ] }, key);
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "必填项在保存时校验；默认值已自动回填。" })
       ] }),
       /* #693 第五十二轮 F1/F2/F3：触发类型（定时 / 文件监视）。 */
       jsxRuntimeExports.jsxs("div", { className: "field", children: [
@@ -81288,17 +81444,17 @@ function AutomationForm({
         preview !== void 0 && preview.ok !== true && jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: preview.message })
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-prompt", children: "任务内容" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "auto-prompt", children: draft.contentSource === "playbook" ? "补充说明（可选）" : "任务内容" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(
           "textarea",
           {
             id: "auto-prompt",
             value: draft.prompt,
-            placeholder: "运行时要执行的内容。任务在未来独立运行，请把时间、路径、对象写全。",
+            placeholder: draft.contentSource === "playbook" ? "会追加在剧本提示词之后；可留空。" : "运行时要执行的内容。任务在未来独立运行，请把时间、路径、对象写全。",
             onChange: (e) => patch2({ prompt: e.currentTarget.value })
           }
         ),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "每次运行都是一条全新会话，看不到当前对话的上下文。" })
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: draft.contentSource === "playbook" ? "剧本负责主体内容；这里只补一句本次运行的额外要求。" : "每次运行都是一条全新会话，看不到当前对话的上下文。" })
       ] }),
       draft.triggerType !== "file" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "调度" }),
@@ -81407,6 +81563,692 @@ function AutomationForm({
     ] }) })
   );
 }
+/* ── 工作区剧本（#720）：页面、编辑表单、示例选择与运行表单 ───────────────
+ * 纯逻辑（校验 / 过滤 / 摘要 / 输入值）在 playbook-core.js；这里只摆位置与接线。
+ * 列表 / 保存 / 删除 / 示例 / 组装 / 运行全部走既有 playbook:* IPC，失败一律
+ * 显示可读文案且不丢表单草稿。
+ */
+
+function PlaybookCard({
+  book,
+  now,
+  confirmingDelete,
+  deleting,
+  onRun,
+  onEdit,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete
+}) {
+  const updatedLabel = playbookUpdatedLabel(book.updatedAt, now);
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("article", { className: "playbook-card", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-card-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "playbook-card-name", title: book.name, children: book.name }),
+      book.quick === true && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-badge", title: "可在速令浮窗中以速令运行", children: "速令" })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "playbook-card-desc", children: book.description || "暂无描述" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-card-meta", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: playbookInputSummary(book) }),
+      updatedLabel !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", children: "·" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: updatedLabel })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "playbook-card-actions", children: confirmingDelete
+      ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "playbook-confirm-text", role: "status", children: ["确认删除「", book.name, "」？"] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger", disabled: deleting, onClick: onConfirmDelete, children: deleting ? "删除中…" : "确认删除" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: deleting, onClick: onCancelDelete, children: "取消" })
+        ] })
+      : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "primary-btn playbook-card-run", "aria-label": `运行剧本「${book.name}」`, onClick: onRun, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(IconPlay, { size: 13 }),
+            "运行"
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "mini-btn", "aria-label": `编辑剧本「${book.name}」`, onClick: onEdit, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(IconEdit, { size: 13 }),
+            "编辑"
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger", "aria-label": `删除剧本「${book.name}」`, onClick: onRequestDelete, children: "删除" })
+        ] }) })
+  ] });
+}
+
+function PlaybookEditorModal({
+  draft,
+  error,
+  fieldErrors,
+  saving,
+  confirmingDelete,
+  deleting,
+  onChange,
+  onSave,
+  onCancel,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete
+}) {
+  const cardRef = useModalFocus({ initialFocus: () => document.getElementById("playbook-name") });
+  const errors = fieldErrors ?? {};
+  const patch = (part) => onChange({ ...draft, ...part });
+  const inputs = Array.isArray(draft.inputs) ? draft.inputs : [];
+  const errorOf = (key) => errors[key] !== void 0 ? errors[key] : void 0;
+  reactExports.useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === "Escape" && !saving && !deleting) onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [saving, deleting, onCancel]);
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+    className: "auto-form-card playbook-form-card",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-labelledby": "playbook-form-title",
+    ref: cardRef,
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-modal-head", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "save-space-title", id: "playbook-form-title", children: draft.id === void 0 ? "新建剧本" : "编辑剧本" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "关闭剧本编辑", disabled: saving || deleting, onClick: onCancel, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconClose, { size: 15 }) })
+      ] }),
+      error !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "field-error playbook-form-error", role: "alert", children: error }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "playbook-name", children: "名称 *" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+          id: "playbook-name",
+          type: "text",
+          value: draft.name,
+          placeholder: "例如：周报汇总",
+          "aria-invalid": errorOf("name") !== void 0 ? "true" : void 0,
+          "aria-required": "true",
+          onChange: (event) => patch({ name: event.currentTarget.value })
+        }),
+        draft.id === void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "field-hint playbook-id-hint", children: ["保存为 ", playbookSlugFromName(draft.name), ".md（重名会自动追加编号）"] }),
+        errorOf("name") !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errorOf("name") })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "playbook-description", children: "描述" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+          id: "playbook-description",
+          type: "text",
+          value: draft.description,
+          placeholder: "一句话说明这个剧本做什么",
+          onChange: (event) => patch({ description: event.currentTarget.value })
+        }),
+        errorOf("description") !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errorOf("description") })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field playbook-quick-field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-quick-row", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "mcp-switch", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+              id: "playbook-quick",
+              type: "checkbox",
+              checked: draft.quick === true,
+              onChange: (event) => patch({ quick: event.currentTarget.checked })
+            }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "mcp-switch-track" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "mcp-switch-thumb" })
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-quick-text", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "playbook-quick", children: "支持速令（quick）" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "仅无必填输入可用：开启后可在速令浮窗中以一次性无工具调用运行。" })
+          ] })
+        ] }),
+        errorOf("quick") !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errorOf("quick") })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-inputs", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-inputs-head", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "field-label", children: ["输入项（", inputs.length, " / ", PLAYBOOK_INPUT_MAX, "）"] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+            type: "button",
+            className: "mini-btn playbook-input-add",
+            disabled: saving || inputs.length >= PLAYBOOK_INPUT_MAX,
+            onClick: () => patch({ inputs: addPlaybookInput(inputs) }),
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx(IconPlus, { size: 13 }),
+              "添加输入项"
+            ]
+          })
+        ] }),
+        inputs.length === 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "没有输入项也能运行（可直接在正文里写固定指令）。" }),
+        errorOf("inputs") !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errorOf("inputs") }),
+        inputs.map((row, index) => {
+          const keyError = errorOf(`inputs.${index}.key`);
+          const labelError = errorOf(`inputs.${index}.label`);
+          const placeholderError = errorOf(`inputs.${index}.placeholder`);
+          const defaultError = errorOf(`inputs.${index}.default`);
+          const requiredError = errorOf(`inputs.${index}.required`);
+          return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-input-row", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-input-grid", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "key" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                  type: "text",
+                  className: "playbook-input-key",
+                  value: row.key,
+                  placeholder: "source",
+                  "aria-label": `第 ${index + 1} 个输入项的 key`,
+                  "aria-invalid": keyError !== void 0 ? "true" : void 0,
+                  onChange: (event) => patch({ inputs: updatePlaybookInput(inputs, index, { key: event.currentTarget.value }) })
+                })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "显示名称" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                  type: "text",
+                  className: "playbook-input-label",
+                  value: row.label,
+                  placeholder: "本周记录",
+                  "aria-label": `第 ${index + 1} 个输入项的显示名称`,
+                  "aria-invalid": labelError !== void 0 ? "true" : void 0,
+                  onChange: (event) => patch({ inputs: updatePlaybookInput(inputs, index, { label: event.currentTarget.value }) })
+                })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "占位提示" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                  type: "text",
+                  className: "playbook-input-placeholder",
+                  value: row.placeholder,
+                  placeholder: "粘贴本周记录",
+                  "aria-label": `第 ${index + 1} 个输入项的占位提示`,
+                  "aria-invalid": placeholderError !== void 0 ? "true" : void 0,
+                  onChange: (event) => patch({ inputs: updatePlaybookInput(inputs, index, { placeholder: event.currentTarget.value }) })
+                })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-label", children: "默认值" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                  type: "text",
+                  className: "playbook-input-default",
+                  value: row.default,
+                  placeholder: "可选",
+                  "aria-label": `第 ${index + 1} 个输入项的默认值`,
+                  "aria-invalid": defaultError !== void 0 ? "true" : void 0,
+                  onChange: (event) => patch({ inputs: updatePlaybookInput(inputs, index, { default: event.currentTarget.value }) })
+                })
+              ] })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-input-row-foot", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "check compact playbook-input-required", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                  type: "checkbox",
+                  checked: row.required !== false,
+                  onChange: (event) => patch({ inputs: updatePlaybookInput(inputs, index, { required: event.currentTarget.checked }) })
+                }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "必填" })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-input-row-ops", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: index === 0, "aria-label": `上移第 ${index + 1} 个输入项`, onClick: () => patch({ inputs: movePlaybookInput(inputs, index, -1) }), children: "上移" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: index === inputs.length - 1, "aria-label": `下移第 ${index + 1} 个输入项`, onClick: () => patch({ inputs: movePlaybookInput(inputs, index, 1) }), children: "下移" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger", "aria-label": `删除第 ${index + 1} 个输入项`, onClick: () => patch({ inputs: removePlaybookInput(inputs, index) }), children: "删除" })
+              ] })
+            ] }),
+            [keyError, labelError, placeholderError, defaultError, requiredError].filter((message) => message !== void 0).map((message, mi) => /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: message }, mi))
+          ] }, index);
+        })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "field-label", htmlFor: "playbook-body", children: "步骤 Markdown *" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
+          id: "playbook-body",
+          className: "playbook-body-input",
+          rows: 8,
+          value: draft.body,
+          placeholder: "写下步骤与指令；用 {{输入项key}} 插入输入值，例如：请根据 {{source}} 整理周报…",
+          "aria-invalid": errorOf("body") !== void 0 ? "true" : void 0,
+          "aria-required": "true",
+          onChange: (event) => patch({ body: event.currentTarget.value })
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "占位符必须对应上面声明的输入项 key；正文不会二次展开输入值里的 {{…}}。" }),
+        errorOf("body") !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: errorOf("body") })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-editor-foot", children: [
+        draft.id !== void 0 && (confirmingDelete
+          ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-editor-confirm", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { role: "status", children: "确认删除这个剧本？" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger", disabled: deleting || saving, onClick: onConfirmDelete, children: deleting ? "删除中…" : "确认删除" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: deleting || saving, onClick: onCancelDelete, children: "取消" })
+            ] })
+          : /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger playbook-editor-delete", disabled: saving || deleting, onClick: onRequestDelete, children: "删除剧本" })),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-form-actions", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: saving, onClick: onCancel, children: "取消" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "primary-btn playbook-save-btn", disabled: saving || deleting, onClick: onSave, children: saving ? "保存中…" : "保存" })
+        ] })
+      ] })
+    ]
+  }) });
+}
+
+function PlaybookSamplesModal({ samples, error, busyId, onPick, onRetry, onClose }) {
+  const cardRef = useModalFocus();
+  reactExports.useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+    className: "auto-form-card playbook-samples-card",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-label": "从示例创建剧本",
+    ref: cardRef,
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-samples-head", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "save-space-title", children: "从示例开始" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: "示例不会自动写进工作区；点「从示例创建」才会保存一份副本（重名自动追加编号）。" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "关闭示例", onClick: onClose, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconClose, { size: 15 }) })
+      ] }),
+      error !== void 0
+        ? /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: error, onRetry })
+        : samples === void 0
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取示例…" })
+          : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "playbook-sample-list", children: samples.map((sample) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-sample-item", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-sample-main", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-sample-name-row", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-sample-name", children: sample.name }),
+                  sample.quick === true && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-badge", children: "速令" })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "playbook-sample-desc", children: sample.description }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-sample-meta", children: playbookInputSummary(sample) })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "primary-btn playbook-sample-create", "aria-label": `从示例创建「${sample.name}」`, disabled: busyId !== void 0, onClick: () => onPick(sample), children: busyId === sample.id ? "创建中…" : "从示例创建" })
+            ] }, sample.id)) })
+    ]
+  }) });
+}
+
+function PlaybookRunDialog({ playbook, onClose, onRan }) {
+  const [values, setValues] = reactExports.useState(() => initialPlaybookInputValues(playbook));
+  const [errors, setErrors] = reactExports.useState({});
+  const [error, setError] = reactExports.useState(void 0);
+  const [preview, setPreview] = reactExports.useState(void 0);
+  const [previewing, setPreviewing] = reactExports.useState(false);
+  const [running, setRunning] = reactExports.useState(false);
+  const busy = previewing || running;
+  const cardRef = useModalFocus({
+    initialFocus: () => document.querySelector(".playbook-run-card .playbook-run-input") ?? document.querySelector(".playbook-run-card .playbook-run-submit")
+  });
+  reactExports.useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+  const updateValue = (key, value) => {
+    setValues((prev) => ({ ...prev, [key]: value }));
+    setErrors((prev) => {
+      if (prev[key] === void 0) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setPreview(void 0);
+    setError(void 0);
+  };
+  const checkValues = () => {
+    const checked = validatePlaybookRunValues(playbook, values);
+    if (!checked.ok) {
+      setErrors(checked.errors);
+      setError(checked.message);
+      return void 0;
+    }
+    setErrors({});
+    return checked.values;
+  };
+  const runPreview = async () => {
+    if (busy) return;
+    const checkedValues = checkValues();
+    if (checkedValues === void 0) return;
+    setPreviewing(true);
+    setError(void 0);
+    try {
+      const response = await window.kami.playbookCompose({ id: playbook.id, inputs: checkedValues });
+      if (response?.ok === true && typeof response.prompt === "string") setPreview(response.prompt);
+      else setError(playbookRunFailureText(response));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setPreviewing(false);
+    }
+  };
+  const run = async () => {
+    if (busy) return;
+    const checkedValues = checkValues();
+    if (checkedValues === void 0) return;
+    setRunning(true);
+    setError(void 0);
+    try {
+      const response = await window.kami.playbookRun({ id: playbook.id, inputs: checkedValues });
+      if (response?.ok === true) {
+        onRan(response);
+        return;
+      }
+      setError(playbookRunFailureText(response));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setRunning(false);
+    }
+  };
+  const inputs = Array.isArray(playbook.inputs) ? playbook.inputs : [];
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+    className: "auto-form-card playbook-run-card",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-labelledby": "playbook-run-title",
+    ref: cardRef,
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-run-head", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-run-title-wrap", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("h2", { className: "save-space-title", id: "playbook-run-title", children: ["运行剧本 · ", playbook.name] }),
+          playbook.quick === true && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-badge", children: "速令" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-run-head-right", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: playbookInputSummary(playbook) }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "关闭运行剧本", disabled: busy, onClick: onClose, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconClose, { size: 15 }) })
+        ] })
+      ] }),
+      typeof playbook.description === "string" && playbook.description !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "playbook-run-desc", children: playbook.description }),
+      inputs.length === 0
+        ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "field-hint playbook-run-empty", children: "这个剧本没有需要填写的输入项，可以直接运行或先预览组装后的提示词。" })
+        : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "playbook-run-inputs", children: inputs.map((input) => {
+            const key = input.key;
+            const fieldError = errors[key];
+            return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field-label", htmlFor: `playbook-run-${key}`, children: [
+                input.label,
+                input.required !== false && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-required", children: " *" })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
+                id: `playbook-run-${key}`,
+                className: "playbook-run-input",
+                rows: 2,
+                value: values[key] ?? "",
+                placeholder: input.placeholder ?? "",
+                "aria-invalid": fieldError !== void 0 ? "true" : void 0,
+                "aria-required": input.required !== false ? "true" : void 0,
+                disabled: busy,
+                onChange: (event) => updateValue(key, event.currentTarget.value)
+              }),
+              fieldError !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-error", role: "alert", children: fieldError })
+            ] }, key);
+          }) }),
+      preview !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field playbook-run-preview-field", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "field-label", children: ["组装后的提示词预览", /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "field-hint", children: " · 只读" })] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("pre", { className: "playbook-run-preview", "aria-label": "提示词预览", children: preview })
+      ] }),
+      error !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "field-error playbook-run-error", role: "alert", children: error }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-run-actions", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy, onClick: onClose, children: "取消" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", disabled: busy, onClick: () => void runPreview(), children: previewing ? "组装中…" : "预览" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "primary-btn playbook-run-submit", disabled: busy, onClick: () => void run(), children: running ? "运行中…" : "运行" })
+      ] })
+    ]
+  }) });
+}
+
+function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onChanged }) {
+  const [state, setState] = reactExports.useState(void 0);
+  const [query, setQuery] = reactExports.useState("");
+  const [editor, setEditor] = reactExports.useState(void 0);
+  const [samplesOpen, setSamplesOpen] = reactExports.useState(false);
+  const [samples, setSamples] = reactExports.useState(void 0);
+  const [samplesError, setSamplesError] = reactExports.useState(void 0);
+  const [busySampleId, setBusySampleId] = reactExports.useState(void 0);
+  const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState(void 0);
+  const [deletingId, setDeletingId] = reactExports.useState(void 0);
+  const [actionError, setActionError] = reactExports.useState(void 0);
+
+  const load = reactExports.useCallback(async () => {
+    try {
+      const result = await window.kami.playbookList();
+      if (result?.ok === true) {
+        setState({
+          ok: true,
+          playbooks: Array.isArray(result.playbooks) ? result.playbooks : [],
+          skipped: Array.isArray(result.skipped) ? result.skipped : [],
+          root: typeof result.root === "string" ? result.root : ""
+        });
+        setActionError(void 0);
+      } else {
+        setState({ ok: false, reason: result?.reason ?? "error", message: result?.message ?? "读取剧本失败" });
+      }
+    } catch (error) {
+      setState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+  reactExports.useEffect(() => {
+    void load();
+  }, [load, cwd]);
+
+  const notifyChanged = reactExports.useCallback(() => {
+    onChanged?.();
+  }, [onChanged]);
+  const openCreate = reactExports.useCallback(() => {
+    setEditor({ draft: emptyPlaybookDraft(), error: void 0, fieldErrors: {}, saving: false, confirmingDelete: false, deleting: false });
+  }, []);
+  const openEdit = reactExports.useCallback((book) => {
+    setEditor({ draft: playbookDraftFromPlaybook(book), error: void 0, fieldErrors: {}, saving: false, confirmingDelete: false, deleting: false });
+  }, []);
+  const patchEditor = reactExports.useCallback((nextDraft) => {
+    setEditor((prev) => prev === void 0 ? prev : { ...prev, draft: nextDraft, fieldErrors: {} });
+  }, []);
+  const saveEditor = async () => {
+    if (editor === void 0 || editor.saving) return;
+    const submitted = playbookSubmissionFromDraft(editor.draft);
+    if (!submitted.ok) {
+      setEditor((prev) => prev === void 0 ? prev : { ...prev, error: submitted.message, fieldErrors: submitted.errors });
+      return;
+    }
+    setEditor((prev) => prev === void 0 ? prev : { ...prev, saving: true, error: void 0, fieldErrors: {} });
+    try {
+      const saved = await window.kami.playbookSave(submitted.payload);
+      if (saved?.ok !== true) {
+        const message = typeof saved?.message === "string" && saved.message !== "" ? saved.message : "保存剧本失败，请重试。";
+        setEditor((prev) => prev === void 0 ? prev : { ...prev, saving: false, error: message });
+        return;
+      }
+      setEditor(void 0);
+      onToast?.(`已保存剧本「${saved.playbook?.name ?? submitted.payload.name}」`, "success");
+      await load();
+      notifyChanged();
+    } catch (error) {
+      setEditor((prev) => prev === void 0 ? prev : { ...prev, saving: false, error: errorText(error) });
+    }
+  };
+  const deleteBook = async (id) => {
+    if (deletingId !== void 0) return false;
+    setDeletingId(id);
+    setActionError(void 0);
+    try {
+      const deleted = await window.kami.playbookDelete({ id });
+      if (deleted?.ok !== true) {
+        const message = typeof deleted?.message === "string" && deleted.message !== "" ? deleted.message : "删除剧本失败，请重试。";
+        setActionError(message);
+        if (editor?.draft?.id === id) {
+          setEditor((prev) => prev === void 0 ? prev : { ...prev, deleting: false, confirmingDelete: false, error: message });
+        }
+        return false;
+      }
+      setConfirmDeleteId(void 0);
+      if (editor?.draft?.id === id) setEditor(void 0);
+      onToast?.("已删除剧本", "success");
+      await load();
+      notifyChanged();
+      return true;
+    } catch (error) {
+      const message = errorText(error);
+      setActionError(message);
+      if (editor?.draft?.id === id) {
+        setEditor((prev) => prev === void 0 ? prev : { ...prev, deleting: false, confirmingDelete: false, error: message });
+      }
+      return false;
+    } finally {
+      setDeletingId(void 0);
+    }
+  };
+  const confirmDeleteFromEditor = () => {
+    if (editor === void 0 || editor.draft.id === void 0) return;
+    const targetId = editor.draft.id;
+    setEditor((prev) => prev === void 0 ? prev : { ...prev, deleting: true });
+    void deleteBook(targetId);
+  };
+  const loadSamples = reactExports.useCallback(async () => {
+    setSamples(void 0);
+    setSamplesError(void 0);
+    try {
+      const result = await window.kami.playbookSamples();
+      if (result?.ok === true) {
+        setSamples(Array.isArray(result.samples) ? result.samples : []);
+      } else {
+        setSamples([]);
+        setSamplesError(typeof result?.message === "string" && result.message !== "" ? result.message : "读取示例失败，请重试。");
+      }
+    } catch (error) {
+      setSamples([]);
+      setSamplesError(errorText(error));
+    }
+  }, []);
+  const openSamples = () => {
+    setSamplesOpen(true);
+    void loadSamples();
+  };
+  const createFromSample = async (sample) => {
+    if (busySampleId !== void 0) return;
+    setBusySampleId(sample.id);
+    setSamplesError(void 0);
+    try {
+      const result = await window.kami.playbookSave({
+        name: sample.name,
+        description: sample.description ?? "",
+        quick: sample.quick === true,
+        inputs: sample.inputs ?? [],
+        body: sample.body ?? ""
+      });
+      if (result?.ok !== true) {
+        setSamplesError(typeof result?.message === "string" && result.message !== "" ? result.message : "从示例创建失败，请重试。");
+        return;
+      }
+      setSamplesOpen(false);
+      onToast?.(`已创建剧本「${result.playbook?.name ?? sample.name}」`, "success");
+      await load();
+      notifyChanged();
+    } catch (error) {
+      setSamplesError(errorText(error));
+    } finally {
+      setBusySampleId(void 0);
+    }
+  };
+
+  const now = Date.now();
+  const loaded = state?.ok === true;
+  const playbooks = loaded ? state.playbooks : [];
+  const visible = filterPlaybooks(playbooks, query);
+  const skipped = loaded ? state.skipped : [];
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("main", { className: "settings playbook-page", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 17 }) }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "剧本" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "bar-spacer" }),
+      loaded && /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "primary-btn playbook-header-new", onClick: openCreate, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(IconPlus, { size: 13 }),
+        "新建剧本"
+      ] }),
+      loaded && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn playbook-header-samples", onClick: openSamples, children: "示例" })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "settings-body playbook-body", children: state === void 0
+      ? /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取剧本…" })
+      : state.ok !== true
+        ? state.reason === "no-workspace"
+          ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, { title: "还没有选择工作空间", description: "剧本保存在工作区里。请先选择一个工作空间，再创建或运行剧本。" })
+          : /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: state.message, onRetry: () => void load() })
+        : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "playbook-intro", children: "把常用步骤与输入项保存成剧本，一键运行；也可以绑定到自动化或速令浮窗。" }),
+            playbooks.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-toolbar", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "playbook-search", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx(IconSearch, { size: 15, "aria-hidden": "true" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                  type: "search",
+                  className: "playbook-search-input",
+                  placeholder: "搜索剧本名称、描述或输入项…",
+                  "aria-label": "搜索剧本",
+                  value: query,
+                  onChange: (event) => setQuery(event.currentTarget.value)
+                })
+              ] }),
+              state.root !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "playbook-root", title: state.root, children: formatMiddleEllipsis(state.root, 44) })
+            ] }),
+            skipped.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("details", { className: "playbook-skipped", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("summary", { children: ["有 ", skipped.length, " 个剧本文件未加载"] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { children: skipped.map((item, index) => {
+                const file = typeof item.file === "string" ? item.file : "";
+                const rawMessage = typeof item.message === "string" ? item.message : "";
+                /* daemon 的诊断文案常以「文件名：」开头；界面再拼一次文件名会变成「a：a：…」。 */
+                const message = file !== "" && rawMessage.startsWith(`${file}：`) ? rawMessage.slice(file.length + 1) : rawMessage;
+                return /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { children: [
+                  file !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [/* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: file }), "："] }),
+                  message
+                ] }, `${file}-${index}`);
+              }) })
+            ] }),
+            actionError !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "field-error playbook-page-error", role: "alert", children: actionError }),
+            playbooks.length === 0
+              ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
+                  title: "还没有剧本",
+                  description: "剧本把常用步骤与输入项保存下来，一键运行。可以从示例开始，或新建一个自己的剧本。",
+                  action: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "playbook-empty-actions", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "primary-btn", onClick: openSamples, children: "从示例开始" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: openCreate, children: "新建剧本" })
+                  ] })
+                })
+              : visible.length === 0
+                ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
+                    title: "没有匹配的剧本",
+                    description: `没有找到与「${query.trim()}」匹配的剧本。`,
+                    action: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setQuery(""), children: "清空搜索" })
+                  })
+                : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "playbook-grid", children: visible.map((book) => /* @__PURE__ */ jsxRuntimeExports.jsx(PlaybookCard, {
+                    book, now,
+                    confirmingDelete: confirmDeleteId === book.id,
+                    deleting: deletingId === book.id,
+                    onRun: () => onRunPlaybook?.(book),
+                    onEdit: () => openEdit(book),
+                    onRequestDelete: () => setConfirmDeleteId(book.id),
+                    onConfirmDelete: () => void deleteBook(book.id),
+                    onCancelDelete: () => setConfirmDeleteId((current) => current === book.id ? void 0 : current)
+                  }, book.id)) })
+          ] }) }),
+    editor !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(PlaybookEditorModal, {
+      draft: editor.draft,
+      error: editor.error,
+      fieldErrors: editor.fieldErrors,
+      saving: editor.saving,
+      confirmingDelete: editor.confirmingDelete,
+      deleting: editor.deleting,
+      onChange: patchEditor,
+      onSave: () => void saveEditor(),
+      onCancel: () => setEditor(void 0),
+      onRequestDelete: () => setEditor((prev) => prev === void 0 ? prev : { ...prev, confirmingDelete: true }),
+      onConfirmDelete: confirmDeleteFromEditor,
+      onCancelDelete: () => setEditor((prev) => prev === void 0 ? prev : { ...prev, confirmingDelete: false })
+    }),
+    samplesOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(PlaybookSamplesModal, {
+      samples,
+      error: samplesError,
+      busyId: busySampleId,
+      onPick: (sample) => void createFromSample(sample),
+      onRetry: () => void loadSamples(),
+      onClose: () => setSamplesOpen(false)
+    })
+  ] });
+}
+
 function Toast({ messages, onDismiss }) {
   if (messages.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "toast-stack", role: "status", children: messages.map((message) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `toast toast-${message.type}`, children: [
@@ -81527,6 +82369,7 @@ function paletteActionEntries(ctx) {
     { id: "action:plan-book", title: "打开计划书", subtitle: "可编辑、可查看版本、可执行", keywords: ["计划书", "计划", "步骤", "plan", "book"], run: ctx.openPlanBook },
     { id: "action:skills", title: "打开专家 · 技能 · 连接器", keywords: ["专家", "技能", "连接器", "mcp", "skills"], run: ctx.openSkills },
     { id: "action:automations", title: "打开自动化", keywords: ["自动化", "定时", "任务", "automation"], run: ctx.openAutomations },
+    { id: "action:playbooks", title: "打开剧本", subtitle: "把常用步骤与输入项保存成剧本，一键运行", keywords: ["剧本", "playbook", "脚本", "模板"], run: ctx.openPlaybooks },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -84209,6 +85052,54 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("automations");
   }, [view]);
+  /*
+   * 工作区剧本（#720）：列表供命令面板与快捷入口使用，随工作区变化刷新；
+   * 保存 / 删除后由页面 onChanged 回调再拉一次。失败静默为空（列表不是核心路径）。
+   */
+  const [playbooks, setPlaybooks] = reactExports.useState([]);
+  const [playbookRunTarget, setPlaybookRunTarget] = reactExports.useState(void 0);
+  const reloadPlaybooks = reactExports.useCallback(() => {
+    Promise.resolve(window.kami.playbookList?.()).then((result) => {
+      if (result?.ok === true) setPlaybooks(Array.isArray(result.playbooks) ? result.playbooks : []);
+      else setPlaybooks([]);
+    }).catch(() => setPlaybooks([]));
+  }, []);
+  reactExports.useEffect(() => {
+    if (link2.kind === "ready") reloadPlaybooks();
+  }, [link2.kind, currentCwd, reloadPlaybooks]);
+  const openPlaybooks = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("playbooks");
+    reloadPlaybooks();
+  }, [view, reloadPlaybooks]);
+  const openPlaybookRun = reactExports.useCallback((book) => {
+    if (book === void 0 || book === null) return;
+    setPlaybookRunTarget(book);
+  }, []);
+  const handlePlaybookRan = reactExports.useCallback(() => {
+    setPlaybookRunTarget(void 0);
+    setView("chat");
+    void resyncSnapshot();
+  }, [resyncSnapshot]);
+  /*
+   * 命令面板的「运行剧本」：无输入项的剧本直接运行并进入对话；有输入项的
+   * 打开运行表单（与卡片「运行」共用同一个弹层）。失败以 toast 给出可读文案。
+   */
+  const runPlaybookFromPalette = reactExports.useCallback((book) => {
+    if (book === void 0 || book === null) return;
+    if (Array.isArray(book.inputs) && book.inputs.length === 0) {
+      void window.kami.playbookRun({ id: book.id, inputs: {} }).then((result) => {
+        if (result?.ok === true) {
+          setView("chat");
+          void resyncSnapshot();
+          return;
+        }
+        showToast(playbookRunFailureText(result), "error");
+      }).catch((error) => showToast(errorText(error), "error"));
+      return;
+    }
+    setPlaybookRunTarget(book);
+  }, [resyncSnapshot, showToast]);
   const openLibrary = reactExports.useCallback(() => {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("library");
@@ -84334,9 +85225,18 @@ function App() {
       openDocCompare,
       openSkills: () => openSkillsAt("skills"),
       openAutomations,
+      openPlaybooks,
       openCompare,
       openPlanBook
     });
+    const playbookEntries = playbooks.map((book) => ({
+      id: `playbook:${book.id}`,
+      kind: "action",
+      title: `运行剧本 · ${book.name}`,
+      subtitle: typeof book.description === "string" && book.description.trim() !== "" ? book.description.trim() : Array.isArray(book.inputs) && book.inputs.length > 0 ? `${book.inputs.length} 个输入项` : "直接运行",
+      keywords: [book.name ?? "", "剧本", "playbook", book.description ?? ""],
+      run: () => runPlaybookFromPalette(book)
+    }));
     const sessions = [...taskList ?? []].filter((session) => !session.archived).sort(byModifiedDesc).map((session) => ({
       id: `session:${session.id}`,
       kind: "session",
@@ -84437,13 +85337,13 @@ function App() {
       keywords: [],
       run: () => openSearchHit({ sessionId: session.sessionId, entryId: hit.entryId, path: session.path, query })
     }));
-    return [...actions, ...sessions, ...spaces, ...expertEntries, ...skillEntries, ...connectorEntries, ...automationEntries, ...settingsPageEntries, ...snippetEntries, ...hitEntries];
+    return [...actions, ...playbookEntries, ...sessions, ...spaces, ...expertEntries, ...skillEntries, ...connectorEntries, ...automationEntries, ...settingsPageEntries, ...snippetEntries, ...hitEntries];
     // 依赖数组**只能靠人维护**：本文件不在 eslint 的覆盖内（eslint.config.mjs 的
     // ignores 列了 "src/renderer/src/**"），react-hooks/exhaustive-deps 根本不加载，
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -84628,6 +85528,7 @@ function App() {
         onOpenKnowledge: openKnowledge,
         onOpenSkills: () => setView("skills"),
         onOpenAutomations: openAutomations,
+        onOpenPlaybooks: openPlaybooks,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -84850,6 +85751,16 @@ function App() {
         onToast: showToast
       }
     ),
+    view === "playbooks" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      PlaybooksView,
+      {
+        cwd: conversation.state.cwd,
+        onClose: () => setView(returnView),
+        onToast: showToast,
+        onRunPlaybook: openPlaybookRun,
+        onChanged: reloadPlaybooks
+      }
+    ),
     view === "compare" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       CompareView,
       {
@@ -84958,6 +85869,12 @@ function App() {
         children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconPanelLeft, { size: 16 })
       }
     ),
+    playbookRunTarget !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(PlaybookRunDialog, {
+      key: playbookRunTarget.id,
+      playbook: playbookRunTarget,
+      onClose: () => setPlaybookRunTarget(void 0),
+      onRan: handlePlaybookRan
+    }),
     approvals[0] !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(
       PermissionDialog,
       {
@@ -85156,6 +86073,9 @@ function QuickCommandView() {
   });
   const [action, setAction] = reactExports.useState("summarize");
   const [instruction, setInstruction] = reactExports.useState("");
+  /* 当前工作区可用于速令的剧本（quick 且无必填输入项）；没有时整行不渲染。 */
+  const [quickPlaybooks, setQuickPlaybooks] = reactExports.useState([]);
+  const [selectedPlaybook, setSelectedPlaybook] = reactExports.useState(void 0);
   const [run, setRun] = reactExports.useState(() => createQuickRunState());
   const [clipboardEmpty, setClipboardEmpty] = reactExports.useState(false);
   const [note, setNote] = reactExports.useState(void 0);
@@ -85187,8 +86107,15 @@ function QuickCommandView() {
   const overLimit = text.trim().length > QUICK_INPUT_MAX_CHARS;
   const selectedChoice = QUICK_ACTION_CHOICES.find((choice) => choice.id === action) ?? QUICK_ACTION_CHOICES[0];
   const stats = resultStats(result);
+  const refreshQuickPlaybooks = reactExports.useCallback(() => {
+    Promise.resolve(window.kami.playbookList?.()).then((result) => {
+      if (result?.ok === true) setQuickPlaybooks(eligibleQuickPlaybooks(result.playbooks));
+      else setQuickPlaybooks([]);
+    }).catch(() => setQuickPlaybooks([]));
+  }, []);
   reactExports.useEffect(() => {
     let disposed = false;
+    refreshQuickPlaybooks();
     void Promise.resolve(window.kami.quickShortcutStatus?.()).then((status) => {
       if (!disposed) setShortcut(status);
     }).catch(() => {
@@ -85207,13 +86134,18 @@ function QuickCommandView() {
       /* #715 第五十六轮 F2/F3：确认丢弃时不覆盖（用户正在决定去留）；
          剪贴板为空时也不清输入——每次唤起都推一次剪贴板，空覆盖会把
          草稿吞掉。只有「有新剪贴板内容」才替换。 */
-      if (confirmDiscard) return;
+      if (confirmTextRef.current !== void 0) return;
+      refreshQuickPlaybooks();
       const clip = typeof payload?.text === "string" ? payload.text : "";
       setClipboardEmpty(clip.trim() === "");
+      /* 新唤起时清空上一次选中的剧本与内部动作，回到默认的「总结」。 */
+      setSelectedPlaybook(void 0);
+      setAction((prev) => prev === "playbook" ? "summarize" : prev);
       if (clip.trim() === "") return;
       activeRunIdRef.current = void 0;
       pendingEventsRef.current = [];
       setText(clip);
+      setAction("summarize");
       setRun(createQuickRunState());
       runSourceRef.current = void 0;
       setNote(void 0);
@@ -85227,7 +86159,14 @@ function QuickCommandView() {
       disposed = true;
       offClipboard?.();
     };
-  }, []);
+  }, [refreshQuickPlaybooks]);
+  /* 选中的剧本被删 / 不再满足速令条件时，退出内部动作，避免对着不存在的剧本运行。 */
+  reactExports.useEffect(() => {
+    if (selectedPlaybook === void 0) return;
+    if (quickPlaybooks.some((book) => book.id === selectedPlaybook.id)) return;
+    setSelectedPlaybook(void 0);
+    setAction((prev) => prev === "playbook" ? "summarize" : prev);
+  }, [quickPlaybooks, selectedPlaybook]);
   reactExports.useEffect(() => {
     const offEvent = window.kami.onQuickEvent?.((event) => {
       if (event === null || typeof event !== "object") return;
@@ -85291,6 +86230,12 @@ function QuickCommandView() {
   };
   const runQuick = async () => {
     if (busyRef.current) return;
+    if (action === "playbook" && selectedPlaybook === void 0) {
+      setNote("请先选择一个剧本。");
+      setNoteDetail(void 0);
+      setNoteTone("info");
+      return;
+    }
     const check = quickReadiness({ text, action, instruction, running: false });
     if (!check.ok) {
       setNote(check.message);
@@ -85298,8 +86243,6 @@ function QuickCommandView() {
       setNoteTone("info");
       return;
     }
-    const source = { text, action, instruction: action === "custom" ? instruction : "" };
-    runSourceRef.current = source;
     busyRef.current = true;
     activeRunIdRef.current = void 0;
     pendingEventsRef.current = [];
@@ -85307,10 +86250,38 @@ function QuickCommandView() {
     setRun(createQuickRunState());
     resetOutputState();
     try {
+      /* 剧本速令：先组装提示词，再以内部动作 playbook 做一次性无工具调用。 */
+      let resolvedInstruction = action === "custom" ? instruction : "";
+      if (action === "playbook") {
+        const composed = await window.kami.playbookCompose({ id: selectedPlaybook.id, inputs: {} });
+        if (composed?.ok !== true) {
+          busyRef.current = false;
+          setRun({
+            runId: void 0,
+            status: QUICK_RUN_STATUS.ERROR,
+            result: "",
+            error: typeof composed?.message === "string" && composed.message !== "" ? composed.message : "组装剧本提示词失败，请稍后重试。"
+          });
+          return;
+        }
+        resolvedInstruction = typeof composed.prompt === "string" ? composed.prompt : "";
+        if (resolvedInstruction.trim() === "") {
+          busyRef.current = false;
+          setRun({
+            runId: void 0,
+            status: QUICK_RUN_STATUS.ERROR,
+            result: "",
+            error: "剧本组装出的提示词为空，请先到「剧本」页检查正文。"
+          });
+          return;
+        }
+      }
+      const source = { text, action, instruction: resolvedInstruction };
+      runSourceRef.current = source;
       const response = await window.kami.quickRun({
         text: source.text,
         action: source.action,
-        instruction: source.action === "custom" ? source.instruction : void 0
+        instruction: source.action === "custom" || source.action === "playbook" ? source.instruction : void 0
       });
       if (response?.ok !== true) {
         busyRef.current = false;
@@ -85437,6 +86408,7 @@ function QuickCommandView() {
   };
   const chooseAction = (nextAction) => {
     if (busyRef.current) return;
+    setSelectedPlaybook(void 0);
     setAction(nextAction);
     setRun(createQuickRunState());
     runSourceRef.current = void 0;
@@ -85446,6 +86418,15 @@ function QuickCommandView() {
     } else {
       inputRef.current?.focus();
     }
+  };
+  const selectPlaybook = (book) => {
+    if (busyRef.current) return;
+    setSelectedPlaybook(book);
+    setAction("playbook");
+    setRun(createQuickRunState());
+    runSourceRef.current = void 0;
+    resetOutputState();
+    inputRef.current?.focus();
   };
   const onInputKeyDown = (event) => {
     if (event.key !== "Enter" || event.shiftKey) return;
@@ -85460,7 +86441,7 @@ function QuickCommandView() {
   if (busy) {
     tipText = "正在生成中，可随时停止。";
   } else if (ready.ok) {
-    tipText = "Enter 执行 · Shift+Enter 换行";
+    tipText = action === "playbook" && selectedPlaybook !== void 0 ? `剧本「${selectedPlaybook.name}」 · Enter 执行` : "Enter 执行 · Shift+Enter 换行";
   } else if (ready.reason === "empty-text" && clipboardEmpty) {
     tipText = "剪贴板里没有文本，直接输入或粘贴要处理的内容。";
   } else {
@@ -85540,6 +86521,22 @@ function QuickCommandView() {
           children: choice.label
         }, choice.id)) }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `quick-count${overLimit ? " quick-count--over" : ""}`, "aria-label": `已输入 ${text.trim().length} 字`, children: formatCharCount(text.trim().length) })
+      ] }),
+      quickPlaybooks.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-playbook-row", role: "group", "aria-label": "剧本速令", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "quick-playbook-label", children: "剧本" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-playbook-list", children: quickPlaybooks.map((book) => {
+          const selected = action === "playbook" && selectedPlaybook !== void 0 && selectedPlaybook.id === book.id;
+          return /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: selected ? "quick-playbook-chip is-active" : "quick-playbook-chip",
+            "aria-pressed": selected,
+            "data-playbook": book.id,
+            title: `用剧本「${book.name}」处理当前文本`,
+            disabled: busy,
+            onClick: () => selectPlaybook(book),
+            children: book.name
+          }, book.id);
+        }) })
       ] }),
       action === "custom" && /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
         ref: instructionRef,

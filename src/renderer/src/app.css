@@ -1337,6 +1337,13 @@ textarea:focus-visible {
 	min-height: 0;
 	overflow-y: auto;
 	scrollbar-gutter: stable;
+	scrollbar-width: thin;
+	scrollbar-color: transparent transparent;
+	transition: scrollbar-color var(--dur-base) var(--ease-standard);
+}
+
+.sidebar-nav:hover {
+	scrollbar-color: var(--border) transparent;
 }
 
 .nav-item,
@@ -1364,7 +1371,7 @@ textarea:focus-visible {
 /* 任务+空间滚动容器：导航项固定，只有这个区域滚动。
    滚动条细、常态透明、hover 才显色。 */
 .sidebar-scroll {
-	flex: 1 1 auto;
+	flex: 1 1 0;
 	/* 不能是 0：窗口压到应用自己的最小高度（600）时，上方 brand + 导航 + 分组标题
 	   正好把整栏吃掉，任务区会塌成 0 高 —— 列表、新建的任务、右键菜单全都在可视区
 	   之外（`tests/e2e/session-pin.mjs` ⑬ 就是这么红的：菜单项 y=542.74，而滚动容器
@@ -15909,7 +15916,7 @@ select:focus-visible,
    下面留一整屏空白，像是页面没加载完。:has() 在 Electron 44 上可用。
    **必须排除「有统计块」的场景**：flex 容器会把 .data-overview 与空态卡
    拉成左右并排（#363 F10 要求数据区不管空不空都显示，两者是上下关系）。 */
-.app> main.settings .settings-body:has(> .state-empty):not(:has(> :is(.data-overview, .lib-summary))) {
+.app> main.settings .settings-body:has(> .state-empty:only-child):not(:has(> :is(.data-overview, .lib-summary))) {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -23996,4 +24003,579 @@ body.quick-mode #splash-brand {
 	background: var(--error);
 	border-color: var(--error);
 	color: var(--accent-contrast);
+}
+
+/* ── 工作区剧本（#720）：页面画廊 / 编辑与运行表单 / 自动化绑定 / 速令入口 ──
+   只用既有设计 token；浅/深色由 token 自然成立，不新增颜色字面量。
+   布局全部可换行或自适应单列，窄窗口不横向溢出。 */
+.playbook-page .playbook-body {
+	padding-top: var(--space-4);
+}
+
+.playbook-intro {
+	margin: 0 0 var(--space-3);
+	font-size: var(--text-list);
+	color: var(--text-secondary);
+	line-height: 1.6;
+}
+
+.playbook-toolbar {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+	margin-bottom: var(--space-4);
+}
+
+.playbook-search {
+	flex: 1 1 220px;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-1);
+	color: var(--text-secondary);
+	transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+/* 焦点环挂在搜索框容器上（输入框自身无边框）：与 quick-input 同一手法，
+   可见焦点反馈由容器描边 + 外光承担，不移除焦点指示。 */
+.playbook-search:focus-within {
+	border-color: var(--ring);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+
+.playbook-search-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: var(--text-list);
+	outline: none;
+}
+
+.playbook-search-input::placeholder {
+	color: var(--text-faint);
+}
+
+.playbook-root {
+	min-width: 0;
+	max-width: 100%;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.playbook-skipped {
+	margin: 0 0 var(--space-4);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--warning) 8%, var(--bg));
+	font-size: var(--text-meta);
+	color: var(--text);
+}
+
+.playbook-skipped summary {
+	cursor: pointer;
+	font-weight: 500;
+}
+
+.playbook-skipped ul {
+	margin: var(--space-2) 0 0;
+	padding-left: var(--space-5);
+	color: var(--text-secondary);
+	line-height: 1.6;
+}
+
+.playbook-skipped code {
+	font-family: var(--font-mono);
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+
+.playbook-page-error {
+	margin-bottom: var(--space-4);
+}
+
+.playbook-empty-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	justify-content: center;
+}
+
+.playbook-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+	gap: var(--space-4);
+}
+
+.playbook-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-width: 0;
+	padding: var(--space-4);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+	box-shadow: var(--shadow-sm);
+}
+
+.playbook-card-head {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.playbook-card-name {
+	margin: 0;
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: var(--text-emphasis);
+	font-weight: 600;
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+
+.playbook-badge {
+	flex: 0 0 auto;
+	padding: 2px var(--space-2);
+	border-radius: var(--radius-full);
+	background: color-mix(in srgb, var(--accent) 20%, var(--bg));
+	color: var(--accent);
+	font-size: var(--text-meta);
+	font-weight: 500;
+}
+
+.playbook-card-desc {
+	margin: 0;
+	flex: 1 1 auto;
+	font-size: var(--text-list);
+	line-height: 1.6;
+	color: var(--text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.playbook-card-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.playbook-card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.playbook-card-run {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.playbook-confirm-text {
+	flex: 1 1 100%;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.playbook-form-card {
+	max-width: 640px;
+}
+
+.playbook-modal-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.playbook-modal-head .save-space-title {
+	margin: 0;
+}
+
+.playbook-header-new {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.playbook-form-error,
+.playbook-run-error {
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+	border-left: 3px solid var(--danger);
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+	color: var(--text);
+	font-size: var(--text-meta);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.playbook-id-hint {
+	font-family: var(--font-mono);
+	overflow-wrap: anywhere;
+}
+
+.playbook-quick-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-3);
+}
+
+.playbook-quick-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.playbook-inputs {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.playbook-inputs-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+}
+
+.playbook-input-row {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-width: 0;
+	padding: var(--space-2) var(--space-3);
+	border: 0;
+	border-radius: var(--radius-md);
+	background: var(--bg-raised);
+}
+
+.playbook-input-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+	gap: var(--space-2);
+}
+
+.playbook-input-row-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+}
+
+.playbook-input-row-ops {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.playbook-editor-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+	position: sticky;
+	bottom: calc(-1 * var(--space-5));
+	z-index: 2;
+	margin-bottom: calc(-1 * var(--space-5));
+	padding: var(--space-3) 0;
+	border-top: 1px solid var(--border);
+	background: var(--bg);
+}
+
+.playbook-editor-confirm {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.playbook-form-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-left: auto;
+}
+
+.playbook-required {
+	color: var(--danger);
+}
+
+.playbook-body-input {
+	min-height: 140px;
+}
+
+.playbook-samples-card {
+	max-width: 620px;
+}
+
+.playbook-samples-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.playbook-samples-head > div {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.playbook-sample-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+	overflow: hidden;
+}
+
+.playbook-sample-item {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border: 0;
+	border-bottom: 1px solid var(--border);
+	border-radius: 0;
+	background: transparent;
+}
+
+.playbook-sample-item:last-child {
+	border-bottom: 0;
+}
+
+.playbook-sample-main {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+
+.playbook-sample-name-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+
+.playbook-sample-name {
+	font-size: var(--text-list);
+	font-weight: 600;
+	color: var(--text);
+}
+
+.playbook-sample-desc {
+	margin: 0;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.playbook-sample-meta {
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.playbook-sample-create {
+	flex: 0 0 auto;
+	white-space: nowrap;
+}
+
+.playbook-run-card {
+	max-width: 580px;
+}
+
+.playbook-run-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+}
+
+.playbook-run-head-right {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+}
+
+.playbook-run-title-wrap {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.playbook-run-title-wrap .save-space-title {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.playbook-run-desc {
+	margin: 0;
+	font-size: var(--text-list);
+	color: var(--text-secondary);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.playbook-run-inputs {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.playbook-run-input {
+	min-height: 56px;
+	resize: vertical;
+}
+
+/* 覆盖 .auto-form-card .field textarea 的 84px 最小高度，运行表单输入更紧凑。 */
+.auto-form-card .field textarea.playbook-run-input {
+	height: 56px;
+	min-height: 56px;
+}
+
+.playbook-run-preview {
+	margin: 0;
+	max-height: 160px;
+	overflow: auto;
+	padding: var(--space-3);
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised);
+	color: var(--text);
+	font-family: var(--font-mono);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.playbook-run-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	position: sticky;
+	bottom: calc(-1 * var(--space-5));
+	z-index: 2;
+	margin-bottom: calc(-1 * var(--space-5));
+	padding: var(--space-3) 0;
+	border-top: 1px solid var(--border);
+	background: var(--bg);
+}
+
+/* 自动化表单里的剧本输入（与 .field 同结构，只负责纵向排布）。 */
+.playbook-bind-inputs {
+	gap: var(--space-2);
+}
+
+.playbook-bind-input {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+
+.auto-row-playbook,
+.auto-run-playbook {
+	color: var(--text-secondary);
+}
+
+/* ── 速令浮窗的「剧本」入口（#720）──────────────────────────────────
+   只在当前工作区存在可用 quick 剧本时渲染；没有时不占位。 */
+.quick-playbook-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.quick-playbook-label {
+	flex: 0 0 auto;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.quick-playbook-list {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.quick-playbook-list::-webkit-scrollbar {
+	display: none;
+}
+
+.quick-playbook-chip {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	max-width: 180px;
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-full);
+	background: var(--surface-2);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	line-height: 1.4;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+}
+
+.quick-playbook-chip:hover:not(:disabled) {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+
+.quick-playbook-chip:active:not(:disabled) {
+	transform: scale(0.98);
+}
+
+.quick-playbook-chip.is-active,
+.quick-playbook-chip.is-active:hover:not(:disabled) {
+	background: var(--primary-active);
+	color: var(--primary-text);
+	border-color: transparent;
+}
+
+.quick-playbook-chip:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
 }
