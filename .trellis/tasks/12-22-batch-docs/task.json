@@ -1,0 +1,31 @@
+{
+  "id": "batch-docs",
+  "name": "batch-docs",
+  "title": "批量文档工作台",
+  "description": "v0.43：选一批文档套用指令或剧本，逐份预览差异并接受/拒绝（#735-#738）",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-22",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-22-batch-docs-core",
+    "12-22-batch-docs-runner",
+    "12-22-batch-docs-ui",
+    "12-22-batch-docs-e2e"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
