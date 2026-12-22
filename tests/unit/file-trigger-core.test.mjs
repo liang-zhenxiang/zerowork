@@ -323,3 +323,40 @@ describe("runDecisionSummary（#740 第五十八轮 F3/F5）", () => {
 		).toBeUndefined();
 	});
 });
+
+
+describe("runDecisionSummary 冷却剩余（#742 第五十九轮 F2/F3）", () => {
+	it("cooldownSeconds > 0 → 文案带「冷却剩余 N 秒」", () => {
+		const summary = runDecisionSummary({
+			trigger: {
+				type: "file",
+				files: [{ path: "a.md", event: "modify" }],
+				decision: { action: "run", cooldownSeconds: 45 },
+			},
+		});
+		expect(summary).not.toBeUndefined();
+		expect(summary.line).toContain("冷却剩余 45 秒");
+		expect(summary.cooldownSeconds).toBe(45);
+	});
+
+	it("cooldownSeconds 为 0 或缺失 → 不显示冷却段", () => {
+		expect(
+			runDecisionSummary({
+				trigger: {
+					type: "file",
+					files: [{ path: "b.md", event: "create" }],
+					decision: { action: "run", cooldownSeconds: 0 },
+				},
+			})?.line,
+		).not.toContain("冷却");
+		expect(
+			runDecisionSummary({
+				trigger: {
+					type: "file",
+					files: [{ path: "c.md", event: "modify" }],
+					decision: { action: "run" },
+				},
+			})?.line,
+		).not.toContain("冷却");
+	});
+});

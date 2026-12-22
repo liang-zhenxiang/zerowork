@@ -24589,3 +24589,51 @@ body.quick-mode #splash-brand {
 	color: var(--text-faint);
 	font-size: 12px;
 }
+
+/* ── §82 第五十九轮十连（#742 速令与自动化收尾深化） ─────────────── */
+/* F4/F5 速令历史（浮窗输入卡左侧，点开下拉列表）。 */
+.quick-history {
+	position: relative;
+}
+.quick-history-btn {
+	border: none;
+	background: none;
+	color: var(--text-faint);
+	padding: 2px 6px;
+	font-size: 12px;
+	cursor: pointer;
+}
+.quick-history-btn--open {
+	color: var(--accent);
+}
+.quick-history-list {
+	position: absolute;
+	bottom: calc(100% + 4px);
+	left: 0;
+	min-width: 200px;
+	max-width: 260px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-lg);
+	list-style: none;
+	margin: 0;
+	padding: var(--space-1) 0;
+	z-index: 5;
+	max-height: 200px;
+	overflow-y: auto;
+}
+.quick-history-item {
+	display: block;
+	width: 100%;
+	text-align: left;
+	border: none;
+	background: none;
+	color: var(--text);
+	padding: 6px 10px;
+	font-size: 12px;
+	cursor: pointer;
+}
+.quick-history-item:hover {
+	background: var(--surface-2);
+}
