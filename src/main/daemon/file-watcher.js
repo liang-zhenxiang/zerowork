@@ -306,7 +306,8 @@ class FileTriggerService {
 				count: result.files.length,
 				message: `运行结束后放行等待中的 ${result.files.length} 个文件。`,
 			});
-			this.scheduleDispatch(taskId, result.files, pendingOverflow);
+			/* #740 第五十八轮 F5：运行结束后放行——决策带「待跑放行」语义。 */
+			this.scheduleDispatch(taskId, result.files, pendingOverflow, { action: "run", carryPending: result.files.length });
 			return;
 		}
 		if (result.action === "defer") {
@@ -491,7 +492,14 @@ class FileTriggerService {
 			count: files.length,
 			message: `${files.length} 个文件变化触发一次运行。`,
 		});
-		this.scheduleDispatch(taskId, files, overflow);
+		/* #740 第五十八轮 F1/F2：把触发决策带给调度器——运行记录里能看到
+		   「这次为什么跑 / 合并了多少待跑」。冷却剩余是此刻的读数（运行
+		   本身不受冷却限制，跑完才开始新一轮冷却）。 */
+		const decision = {
+			action: "run",
+			mergedPending: carryPending.length + bufferedOverflow > 0 || overflow > 0 ? files.length - runFiles.length : 0,
+		};
+		this.scheduleDispatch(taskId, files, overflow, decision);
 	}
 
 	reportDropped(taskId, dropped) {
@@ -517,7 +525,7 @@ class FileTriggerService {
 	 * 那一刻 `runningTaskId` 还是本任务 —— 同步入队只会被判成「已在运行队列中」。
 	 * `setTimeout(0)` 是宏任务，等 `pump` 的 finally 清掉 `runningTaskId` 之后才执行。
 	 */
-	scheduleDispatch(taskId, files, overflow) {
+	scheduleDispatch(taskId, files, overflow, decision) {
 		const runtime = this.runtimes.get(taskId);
 		if (runtime === undefined) return;
 		const timer = setTimeout(() => {
@@ -529,7 +537,7 @@ class FileTriggerService {
 		runtime.retryTimer = timer;
 	}
 
-	dispatchRun(taskId, files, overflow) {
+	dispatchRun(taskId, files, overflow, decision) {
 		if (!this.active) return;
 		const task = this.options.store.get(taskId);
 		if (task === undefined || triggerTypeOf(task) !== "file") return;
@@ -538,7 +546,7 @@ class FileTriggerService {
 		const list = Array.isArray(files) ? files : [];
 		if (list.length === 0) return;
 
-		const queued = this.options.scheduler.triggerFileTask(taskId, list, this.now(), { overflow });
+		const queued = this.options.scheduler.triggerFileTask(taskId, list, this.now(), { overflow, decision });
 		if (queued !== false) return;
 
 		// 队列暂时收不了（例如又有一轮刚开始）：退回待跑，稍后再试，不丢文件。

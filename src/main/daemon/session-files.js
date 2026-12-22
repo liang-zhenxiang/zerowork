@@ -1812,6 +1812,12 @@ class AutomationScheduler {
     const list = Array.isArray(files) ? files.filter((file) => typeof file?.path === "string" && file.path !== "") : [];
     if (list.length === 0) return false;
     /*
+     * #740 第五十八轮 F1/F2：watcher 的触发决策随入口带进来（cooldownSeconds
+     * 是 matchFileEvent 在放行前算好的剩余冷却）。只透传不加工——
+     * 决策语义归 file-trigger-policy，这里只负责把它带进运行记录。
+     */
+    const decision = options.decision ?? void 0;
+    /*
      * 上限 50：截断的同时把「被截掉几个」加进 overflow —— 静默丢文件会让模型
      * 以为「就这些」。调用方传入的 overflow（去抖缓冲溢出）一并累加。
      */
@@ -1826,6 +1832,7 @@ class AutomationScheduler {
         type: "file",
         files: capped,
         ...(overflow > 0 ? { overflow } : {}),
+        ...(decision !== void 0 ? { decision } : {}),
       },
     });
     return true;
@@ -1914,7 +1921,13 @@ class AutomationScheduler {
        * 待跑状态改动。
        */
       trigger: entry.trigger?.type === "file"
-        ? { ...entry.trigger, files: [...entry.trigger.files].slice(0, FILE_TRIGGER_MAX_PENDING) }
+        ? {
+            ...entry.trigger,
+            files: [...entry.trigger.files].slice(0, FILE_TRIGGER_MAX_PENDING),
+            /* #740 第五十八轮 F1/F2：决策稳定码与冷却剩余秒数（老记录没有
+               该字段——渲染层 file-trigger-core 据此区分「早于决策可视化」）。 */
+            ...(entry.trigger.decision !== void 0 ? { decision: entry.trigger.decision } : {}),
+          }
         : entry.manual
           ? { type: "manual" }
           : { type: "schedule" }
