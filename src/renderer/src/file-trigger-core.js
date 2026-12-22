@@ -395,8 +395,14 @@ export function runDecisionSummary(run) {
 				? Math.trunc(decision.carryPending)
 				: 0;
 	if (mergedPending > 0) parts.push(`含待跑放行 ${mergedPending} 个`);
+	/* #742 第五十九轮 F2：触发时刻的冷却剩余（上次运行后未到冷却点的场景）。 */
+	const cooldownSeconds =
+		typeof decision.cooldownSeconds === "number" && decision.cooldownSeconds > 0
+			? Math.trunc(decision.cooldownSeconds)
+			: 0;
+	if (cooldownSeconds > 0) parts.push(`冷却剩余 ${cooldownSeconds} 秒`);
 	if (parts.length === 0) return undefined;
-	return { line: parts.join(" · "), mergedPending };
+	return { line: parts.join(" · "), mergedPending, cooldownSeconds };
 }
 
 /**

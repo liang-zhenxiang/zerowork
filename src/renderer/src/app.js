@@ -86125,6 +86125,26 @@ function QuickCommandView() {
      值——用 ref 桥接最新值。 */
   const [confirmDiscard, setConfirmDiscard] = reactExports.useState(false);
   const confirmTextRef = reactExports.useRef(void 0);
+  /* #742 第五十九轮 F4：速令历史（sessionStorage 最近 5 条，点选回填输入）。 */
+  const [history, setHistory] = reactExports.useState(() => {
+    try {
+      return JSON.parse(window.sessionStorage.getItem("zw:quick-history") ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [historyOpen, setHistoryOpen] = reactExports.useState(false);
+  const recordHistory = reactExports.useCallback((value) => {
+    const trimmed = value.trim();
+    if (trimmed === "") return;
+    setHistory((prev) => {
+      const next = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 5);
+      try {
+        window.sessionStorage.setItem("zw:quick-history", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
   const quickEscStateRef = reactExports.useRef({ text: "", result: "", busy: false });
   const inputRef = reactExports.useRef(null);
   const instructionRef = reactExports.useRef(null);
@@ -86282,6 +86302,7 @@ function QuickCommandView() {
     busyRef.current = true;
     activeRunIdRef.current = void 0;
     pendingEventsRef.current = [];
+    recordHistory(text);
     setStarting(true);
     setRun(createQuickRunState());
     resetOutputState();
@@ -86546,6 +86567,15 @@ function QuickCommandView() {
         onKeyDown: onInputKeyDown
       }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "quick-toolbar", children: [
+        /* #742 第五十九轮 F4/F5：速令历史（最近 5 条，点选回填输入）。 */
+        history.length > 0 && jsxRuntimeExports.jsx("div", { className: "quick-history", children: [
+          jsxRuntimeExports.jsx("button", { type: "button", className: `quick-history-btn${historyOpen ? " quick-history-btn--open" : ""}`, "aria-expanded": historyOpen, onClick: () => setHistoryOpen((v) => !v), children: "历史" }),
+          historyOpen && jsxRuntimeExports.jsx("ul", { className: "quick-history-list", role: "listbox", "aria-label": "速令历史", children: history.map((item, index) => jsxRuntimeExports.jsx("li", { children: jsxRuntimeExports.jsx("button", { type: "button", className: "quick-history-item", onClick: () => {
+            setText(item);
+            setHistoryOpen(false);
+            inputRef.current?.focus();
+          }, children: item.length > 40 ? `${item.slice(0, 40)}…` : item }, `${index}`) }, `${index}`)) })
+        ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "quick-actions", role: "group", "aria-label": "速令动作", children: QUICK_ACTION_CHOICES.map((choice) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
           type: "button",
           className: `quick-action-chip${action === choice.id ? " quick-action-chip--active" : ""}`,

@@ -1007,6 +1007,7 @@ function buildFileTriggerPrompt(prompt, files, overflow = 0) {
 }
 
 export {
+	cooldownRemainingMs,
 	DEFAULT_FILE_TRIGGER,
 	FILE_TRIGGER_ACTIONS,
 	FILE_TRIGGER_EVENT_LABELS,

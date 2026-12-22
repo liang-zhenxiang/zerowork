@@ -45,6 +45,7 @@ import {
 	FILE_TRIGGER_PLATFORMS,
 	FILE_TRIGGER_REASONS,
 	completeRun,
+	cooldownRemainingMs,
 	emptyFileTriggerState,
 	matchFileEvent,
 	normalizeState,
@@ -498,6 +499,9 @@ class FileTriggerService {
 		const decision = {
 			action: "run",
 			mergedPending: carryPending.length + bufferedOverflow > 0 || overflow > 0 ? files.length - runFiles.length : 0,
+			/* #742 第五十九轮 F1：触发时刻的冷却剩余秒数（上次运行后还没到
+			   冷却点的场景，例如手动运行刚把 lastRunAt 推到现在）。 */
+			cooldownSeconds: cooldownRemainingMs(state, task.fileTrigger?.cooldownMs ?? 60000, now) / 1000 | 0,
 		};
 		this.scheduleDispatch(taskId, files, overflow, decision);
 	}
