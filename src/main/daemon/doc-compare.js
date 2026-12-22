@@ -818,6 +818,48 @@ function buildResult(leftSource, rightSource, limits) {
 }
 
 /**
+ * 把纯文本包装成 `buildResult` 能接受的来源对象。
+ *
+ * `diffTexts` 不碰文件系统，但结果契约要与对照台完全一致（含 left/right 元信息），
+ * 所以这里补齐 name / size / sha256 / truncated 四个字段，而不是另起一套结果形状。
+ */
+function textSourceOf(text, name) {
+	const value = typeof text === "string" ? text : "";
+	const bytes = Buffer.from(value, "utf8");
+	return {
+		name,
+		sha256: sha256Of(bytes),
+		size: bytes.length,
+		text: value,
+		truncated: false,
+		truncatedReason: null,
+	};
+}
+
+/**
+ * 直接对照两段纯文本（批量文档工作台的逐份差异预览用）。
+ *
+ * 与 `compareDocuments` 共用同一套分段、对齐、内联差异与统计，只是省掉「取文」：
+ * 调用方已经把原文与模型输出拿在内存里了。`compareDocuments` 的行为不受影响。
+ *
+ * @param {{ leftText?: string, rightText?: string, leftName?: string, rightName?: string, limits?: object }} [options]
+ * @returns {object} 与 `compareDocuments` 成功时的 `result` 同形
+ */
+function diffTexts(options = {}) {
+	const source = typeof options === "object" && options !== null ? options : {};
+	const limits = normalizeLimits(source.limits);
+	const leftName =
+		typeof source.leftName === "string" && source.leftName !== "" ? source.leftName : "左侧";
+	const rightName =
+		typeof source.rightName === "string" && source.rightName !== "" ? source.rightName : "右侧";
+	return buildResult(
+		textSourceOf(source.leftText, leftName),
+		textSourceOf(source.rightText, rightName),
+		limits,
+	);
+}
+
+/**
  * 对照两份文档。
  *
  * @param {{
@@ -850,4 +892,5 @@ export {
 	INLINE_DP_CELLS,
 	SUPPORTED_SOURCE_LIST,
 	TEXT_EXTENSIONS,
+	diffTexts,
 };
