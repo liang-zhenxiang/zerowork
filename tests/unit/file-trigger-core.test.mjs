@@ -16,6 +16,7 @@ import {
 	normalizeWatchDir,
 	parseWatchGlob,
 	runTriggerKind,
+	runDecisionSummary,
 	runTriggerLabel,
 	validateFileTriggerNumbers,
 	validateWatchGlob,
@@ -273,5 +274,52 @@ describe("卡片摘要与运行记录触发来源", () => {
 			undefined,
 		);
 		expect(lastFileTriggerFileCount(undefined)).toBe(undefined);
+	});
+});
+
+
+describe("runDecisionSummary（#740 第五十八轮 F3/F5）", () => {
+	it("老记录（无 trigger.decision）返回 undefined——不编造", () => {
+		expect(
+			runDecisionSummary({
+				startedAt: 1,
+				trigger: { type: "file", files: [{ path: "a.md", event: "modify" }] },
+			}),
+		).toBeUndefined();
+		expect(runDecisionSummary({ trigger: { type: "manual" } })).toBeUndefined();
+		expect(runDecisionSummary(void 0)).toBeUndefined();
+	});
+
+	it("有 decision 且合并了待跑 → 文案带「待跑放行 N 个」", () => {
+		const summary = runDecisionSummary({
+			trigger: {
+				type: "file",
+				files: [{ path: "a.md", event: "modify" }],
+				decision: { action: "run", mergedPending: 3 },
+			},
+		});
+		expect(summary).not.toBeUndefined();
+		expect(summary.line).toContain("文件变化触发");
+		expect(summary.line).toContain("待跑放行 3 个");
+		expect(summary.mergedPending).toBe(3);
+	});
+
+	it("carryPending（运行结束后放行）同口径", () => {
+		const summary = runDecisionSummary({
+			trigger: {
+				type: "file",
+				files: [{ path: "b.md", event: "create" }],
+				decision: { action: "run", carryPending: 2 },
+			},
+		});
+		expect(summary?.line).toContain("待跑放行 2 个");
+	});
+
+	it("action 非法或无待跑信息 → undefined（不显示空决策行）", () => {
+		expect(
+			runDecisionSummary({
+				trigger: { type: "file", files: [], decision: { action: "unknown" } },
+			}),
+		).toBeUndefined();
 	});
 });

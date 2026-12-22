@@ -374,6 +374,32 @@ export function describeRunFiles(run, limit = 10) {
 }
 
 /**
+ * 运行记录的触发决策可视化文案（#740 第五十八轮 F3/F5）。
+ *
+ * 老记录没有 `trigger.decision` → 返回 undefined（不编造：界面据此区分
+ * 「早于决策可视化」与「有决策可展示」）。
+ *
+ * @returns {{line: string, mergedPending: number}|undefined}
+ */
+export function runDecisionSummary(run) {
+	const trigger =
+		isPlainObject(run?.trigger) && run.trigger.type === "file" ? run.trigger : undefined;
+	const decision = isPlainObject(trigger?.decision) ? trigger.decision : undefined;
+	if (decision === undefined) return undefined;
+	const parts = [];
+	if (decision.action === "run") parts.push("文件变化触发");
+	const mergedPending =
+		typeof decision.mergedPending === "number" && decision.mergedPending > 0
+			? Math.trunc(decision.mergedPending)
+			: typeof decision.carryPending === "number" && decision.carryPending > 0
+				? Math.trunc(decision.carryPending)
+				: 0;
+	if (mergedPending > 0) parts.push(`含待跑放行 ${mergedPending} 个`);
+	if (parts.length === 0) return undefined;
+	return { line: parts.join(" · "), mergedPending };
+}
+
+/**
  * 任务最近一次「文件变化」触发涉及的文件数（卡片 meta 用）。
  * 没有文件触发记录时返回 undefined（不显示 0，避免和「从未触发」混淆）。
  */

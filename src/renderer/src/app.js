@@ -32925,6 +32925,7 @@ import {
 	formatWatchGlob,
 	lastFileTriggerFileCount,
 	runTriggerLabel,
+	runDecisionSummary,
 	watchMetaText,
 } from "./file-trigger-core.js";
 const emptyOptions = {};
@@ -80965,6 +80966,8 @@ function RunRow({ run, now, onOpenRun }) {
   const triggerLabel = runTriggerLabel(run);
   const isFileRun = run.trigger?.type === "file";
   const runFiles = describeRunFiles(run, 10);
+  /* #740 第五十八轮 F3/F5：触发决策可视化（文件变化触发 / 待跑放行）。 */
+  const decisionLine = isFileRun ? runDecisionSummary(run) : void 0;
   const head = /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "auto-run-time", children: formatMessageTime(run.startedAt, now) }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: isFileRun ? "auto-run-trigger auto-run-trigger-file" : "auto-run-trigger", children: triggerLabel }),
@@ -81010,7 +81013,9 @@ function RunRow({ run, now, onOpenRun }) {
         "另有 ",
         runFiles.hidden,
         " 个"
-      ] })
+      ] }),
+      /* #740 第五十八轮 F3/F5：决策行（文件变化触发 · 含待跑放行 N 个）。 */
+      decisionLine !== void 0 && jsxRuntimeExports.jsx("span", { className: "auto-run-decision", children: decisionLine.line })
     ] }),
     open && /* @__PURE__ */ jsxRuntimeExports.jsx(RunReport, { run })
   ] });
