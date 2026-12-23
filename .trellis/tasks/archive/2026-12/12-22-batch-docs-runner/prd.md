@@ -27,9 +27,9 @@
 
 ## 验收
 
-- [ ] 状态机与写回顺序（校验 → 存版本 → 原子写；docx 先转换成功再落盘）单测钉住
-- [ ] 取消后不再发起新的模型请求；已完成的文件仍可审阅
-- [ ] `npm run check:daemon-graph`、`lint:all`、`check:unicode` 通过
+- [x] 状态机与写回顺序（校验 → 存版本 → 原子写；docx 先转换成功再落盘）单测钉住
+- [x] 取消后不再发起新的模型请求；已完成的文件仍可审阅
+- [x] `npm run check:daemon-graph`、`lint:all`、`check:unicode` 通过
 
 ## 入手位置
 

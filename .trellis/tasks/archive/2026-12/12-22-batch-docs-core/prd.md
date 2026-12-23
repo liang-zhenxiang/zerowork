@@ -21,9 +21,9 @@
 
 ## 验收
 
-- [ ] 纯逻辑可单测，不启动 Electron、不调真实模型
-- [ ] 错误用 `{ ok:false, reason, message }` 或既有同风格表达，中文可诊断
-- [ ] `npm run check:unicode` 与 `lint:all` 通过
+- [x] 纯逻辑可单测，不启动 Electron、不调真实模型
+- [x] 错误用 `{ ok:false, reason, message }` 或既有同风格表达，中文可诊断
+- [x] `npm run check:unicode` 与 `lint:all` 通过
 
 ## 入手位置
 
