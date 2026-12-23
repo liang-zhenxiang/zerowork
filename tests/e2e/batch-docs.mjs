@@ -1,5 +1,5 @@
 /**
- * 批量文档工作台（#737）的真实 Electron 最小链路。
+ * 批量文档工作台（#737 / #738）的真实 Electron 链路。
  *
  * 覆盖「只有真实启动 Electron 才暴露的那一层」：
  *   ① 命令面板「打开批量文档」与侧栏常驻入口；
@@ -7,8 +7,11 @@
  *   ③ 剧本页卡片「批量运行」：进入页面、预选剧本并自动到第 2 步；
  *   ④ 第 2 步自定义指令 + 审阅报告模式运行（mock 模型真的收到 2 次请求）；
  *   ⑤ 第 3 步结果与差异、逐份接受 / 拒绝；
- *   ⑥ report 模式原文件不变、导出汇总 Markdown 到工作区；
- *   ⑦ 浅色 / 深色截图与窄窗口不横向溢出。
+ *   ⑥ report 模式原文件不变、导出汇总 Markdown（重名追加编号）；
+ *   ⑦ 浅色 / 深色截图与窄窗口不横向溢出；
+ *   ⑧ rewrite 模式 + 工作区剧本来源、接受写回存旧版本 / 拒绝不改 / 过期拒写；
+ *   ⑨ 无可用模型：开始前给出可读错误，不创建作业；
+ *   ⑩ 取消运行：不再发起后续请求，未完成份标为已取消。
  *
  * 纯逻辑（状态文案 / 过滤 / 前置校验 / 事件归并 / 差异摘要）在
  * `tests/unit/batch-docs-ui-core.test.mjs` 里钉死，这里不重复。
@@ -16,6 +19,8 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { versionsDir } from "../../src/main/daemon/config-paths.js";
+import { listVersionFiles, readVersionContent, readVersionFile } from "../../src/main/daemon/version-store.js";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 import { startMockModelServer } from "./mock-model-server.mjs";
 
@@ -29,8 +34,16 @@ const ORIGINAL_A = "# 季度总结\n\n本季度完成了文档整理与回归测
 const ORIGINAL_B = "会议纪要：确认下周上线，并补充风险说明。\n";
 const PLAYBOOK_NAME = "批量要点提炼";
 const INSTRUCTION = "请提炼每份文档的要点，并列出待办。";
+const FILE_C = "备注.txt";
+const ORIGINAL_C = "备注原文：待复核。\n";
+const EXTERNAL_C = "外部改动后的备注，不应被覆盖。\n";
+const PLAYBOOK_FOCUS = "风险与待办";
+const SLOW_PROVIDER = "e2e-batch-docs-slow";
+const SLOW_MODEL = "batch-slow";
+const SLOW_REPLY = "慢速改写结果。".repeat(40);
 
 const h = createHarness({ name: "batch-docs" });
+process.env.ZEROWORK_CONFIG_DIR = h.CONFIG_DIR;
 const mock = await startMockModelServer({ reply: REPLY, models: [MODEL] });
 await h.launch();
 const win = h.window();
@@ -125,6 +138,100 @@ const waitFileNames = () =>
 			}),
 		{ timeout: 15_000, desc: "第 1 步列出工作区的两份文档" },
 	);
+
+const waitThreeFileNames = () =>
+	waitUntil(
+		() =>
+			win.evaluate(() => {
+				const names = [...document.querySelectorAll(".batch-file-row .batch-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return ["季度总结.md", "会议纪要.txt", "备注.txt"].every((name) => names.includes(name))
+					? names
+					: null;
+			}),
+		{ timeout: 15_000, desc: "第 1 步列出工作区三份文档" },
+	);
+
+const clickJobFile = async (name) => {
+	const clicked = await win.evaluate((name) => {
+		const row = [...document.querySelectorAll(".batch-job-file")].find(
+			(el) => (el.querySelector(".batch-job-file-name")?.textContent ?? "").trim() === name,
+		);
+		if (!row) return false;
+		row.click();
+		return true;
+	}, name);
+	assert.ok(clicked, `找不到作业文件行「${name}」`);
+	await waitUntil(
+		() =>
+			win.evaluate(
+				(name) => (document.querySelector(".batch-detail-name")?.textContent ?? "").trim() === name,
+				name,
+			),
+		{ timeout: 5_000, desc: `详情切到「${name}」` },
+	);
+};
+
+const clickDetailAction = async (label) => {
+	const clicked = await win.evaluate((label) => {
+		const btn = [...document.querySelectorAll(".batch-detail-actions button")].find(
+			(el) => (el.textContent ?? "").trim() === label,
+		);
+		if (!btn || btn.disabled === true) return false;
+		btn.click();
+		return true;
+	}, label);
+	assert.ok(clicked, `详情操作「${label}」不可点`);
+};
+
+const waitJobFileStatus = (name, status) =>
+	waitUntil(
+		() =>
+			win.evaluate(
+				({ name, status }) => {
+					const row = [...document.querySelectorAll(".batch-job-file")].find(
+						(el) => (el.querySelector(".batch-job-file-name")?.textContent ?? "").trim() === name,
+					);
+					return row?.getAttribute("data-status") === status ? { status } : null;
+				},
+				{ name, status },
+			),
+		{ timeout: 20_000, desc: `「${name}」状态变为 ${status}` },
+	);
+
+const ensurePlaybookSelected = async (name) => {
+	const current = await win.evaluate(
+		() => (document.querySelector(".batch-playbook-field .provider-select-trigger")?.textContent ?? "").trim(),
+	);
+	if (current === name) return;
+	await win.evaluate(() => document.querySelector(".batch-playbook-field .provider-select-trigger")?.click());
+	await waitUntil(
+		() =>
+			win.evaluate(
+				(name) => {
+					const opt = [...document.querySelectorAll(".batch-playbook-field .provider-option")].find(
+						(el) => (el.querySelector(".provider-option-name")?.textContent ?? "").trim() === name,
+					);
+					if (!opt) return false;
+					opt.click();
+					return true;
+				},
+				name,
+			),
+		{ timeout: 8_000, desc: `选择工作区剧本「${name}」` },
+	);
+	await waitUntil(
+		() =>
+			win.evaluate(
+				(name) =>
+					(document.querySelector(".batch-playbook-field .provider-select-trigger")?.textContent ?? "").trim() ===
+					name,
+				name,
+			),
+		{ timeout: 5_000, desc: `剧本下拉显示「${name}」` },
+	);
+};
 
 const setTheme = async (theme) => {
 	await win.evaluate((value) => {
@@ -560,7 +667,7 @@ await h.check("⑤ 第 3 步：结果与差异出现，逐份接受 / 拒绝生�
 });
 
 /* ── ⑥ 导出汇总 ───────────────────────────────────────────────────── */
-await h.check("⑥ 导出汇总：工作区出现汇总 Markdown，界面显示路径与 toast", async () => {
+await h.check("⑥ 导出汇总：工作区出现汇总 Markdown，重名追加编号，界面显示路径与 toast", async () => {
 	await win.evaluate(() => {
 		const first = document.querySelectorAll(".batch-job-file")[0];
 		if (first) first.click();
@@ -592,6 +699,28 @@ await h.check("⑥ 导出汇总：工作区出现汇总 Markdown，界面显示�
 		{ timeout: 5_000, desc: "导出成功 toast 出现" },
 	);
 	assert.ok(existsSync(join(cwd, exported)), "导出的汇总文件应存在");
+
+	// 同一分钟内再导出一次：重名不覆盖，追加（2）。
+	assert.equal(await clickText(".batch-job-foot-actions .primary-btn", "导出汇总"), true, "第二次「导出汇总」不可点");
+	const exportedSecond = await waitUntil(
+		() => {
+			const fresh = readdirSync(cwd).filter(
+				(name) => name.startsWith("批量审阅-") && name.endsWith(".md") && !before.has(name) && name !== exported,
+			);
+			return fresh.length > 0 ? fresh[0] : null;
+		},
+		{ timeout: 15_000, desc: "第二次导出生成新文件" },
+	);
+	assert.ok(exportedSecond.includes("（2）"), `重名导出应追加编号，实际 ${exportedSecond}`);
+	assert.ok(existsSync(join(cwd, exported)), "第一次导出的汇总文件不应被覆盖");
+	await waitUntil(
+		() =>
+			win.evaluate(
+				(name) => (document.querySelector(".batch-export-result")?.textContent ?? "").includes(name),
+				exportedSecond,
+			),
+		{ timeout: 5_000, desc: "页面显示第二次导出结果" },
+	);
 });
 
 /* ── ⑦ 浅 / 深色截图与窄窗口 ──────────────────────────────────────── */
@@ -633,7 +762,280 @@ await h.check("⑦ 浅色 / 深色截图，窄窗口折列不横向溢出", asyn
 	}
 });
 
+/* ── ⑧ rewrite 模式 + 工作区剧本：接受写回 / 拒绝不改 / 过期拒写 ────── */
+await h.check("⑧ rewrite + 工作区剧本：接受写回并存旧版本、拒绝不改、过期拒写", async () => {
+	writeFileSync(join(cwd, FILE_C), ORIGINAL_C, "utf8");
+	assert.equal(
+		await clickText(".batch-job-head-actions .mini-btn", "新建批量任务"),
+		true,
+		"「新建批量任务」不可点",
+	);
+	await waitBatchPage(1);
+	await waitThreeFileNames();
+	// 新建批量任务保留上一批已选文档与筛选。
+	const keptSelection = await win.evaluate(
+		() => document.querySelector(".batch-selection-count")?.textContent ?? "",
+	);
+	assert.ok(keptSelection.includes("已选 2 份（上限 30）"), `应保留已选两份，实际：${keptSelection}`);
+	await toggleFile(FILE_C);
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				(document.querySelector(".batch-selection-count")?.textContent ?? "").includes("已选 3 份（上限 30）")
+					? { selected: 3 }
+					: null,
+			),
+		{ timeout: 5_000, desc: "补选第三份文档" },
+	);
+	assert.equal(await clickText(".batch-step-actions .primary-btn", "下一步"), true, "下一步不可点");
+	await waitBatchPage(2);
+
+	assert.equal(
+		await clickText('.batch-card [aria-label="运行模式"] .seg-toggle-btn', "改写"),
+		true,
+		"切到改写模式失败",
+	);
+	assert.equal(
+		await clickText('.batch-card [aria-label="指令来源"] .seg-toggle-btn', "工作区剧本"),
+		true,
+		"切到工作区剧本失败",
+	);
+	await ensurePlaybookSelected(PLAYBOOK_NAME);
+	await waitUntil(() => win.evaluate(() => document.querySelector("#batch-playbook-focus") !== null), {
+		timeout: 8_000,
+		desc: "剧本输入项「关注点」出现",
+	});
+	assert.ok(
+		await win.evaluate(() =>
+			(document.querySelector(".batch-mode-desc")?.textContent ?? "").includes("先保存旧版本"),
+		),
+		"改写模式应说明写回语义",
+	);
+	await setInput("#batch-playbook-focus", PLAYBOOK_FOCUS);
+	const beforeRequests = mock.requests.length;
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const btn = [...document.querySelectorAll(".batch-step-actions .primary-btn")].find(
+					(el) => (el.textContent ?? "").trim() === "开始运行（3 份）",
+				);
+				return btn !== undefined && btn.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 8_000, desc: "填完剧本必填输入后「开始运行」可用" },
+	);
+	assert.equal(await clickText(".batch-step-actions .primary-btn", "开始运行（3 份）"), true, "开始按钮不可点");
+	await waitBatchPage(3);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const statuses = [...document.querySelectorAll(".batch-job-file")].map((el) =>
+					el.getAttribute("data-status"),
+				);
+				return statuses.length === 3 && statuses.every((status) => status === "done") ? statuses : null;
+			}),
+		{ timeout: 60_000, desc: "三份文档状态都变为完成" },
+	);
+	const bodies = mock.requests.slice(beforeRequests).map((item) => JSON.stringify(item?.body ?? {}));
+	assert.equal(bodies.length, 3, `rewrite 应恰有 3 次请求，实际 ${bodies.length}`);
+	assert.ok(
+		bodies.every((body) => body.includes(`请围绕 ${PLAYBOOK_FOCUS} 提炼要点。`)),
+		"请求应包含工作区剧本插值后的提示词",
+	);
+	assert.ok(
+		bodies.every((body) => body.includes("只输出改写后的完整文档正文")),
+		"请求应包含改写模式的输出要求",
+	);
+	assert.ok(
+		await win.evaluate(() => (document.querySelector(".batch-job-counts")?.textContent ?? "").includes("模式：改写")),
+		"作业头部应标注改写模式",
+	);
+
+	// 接受第一份：写回原文件，并把旧内容存进文件历史。
+	await clickJobFile(FILE_A);
+	await clickDetailAction("接受");
+	await waitJobFileStatus(FILE_A, "accepted");
+	const expectedRewrite = REPLY.trim();
+	await waitUntil(
+		() => (readFileSync(join(cwd, FILE_A), "utf8") === expectedRewrite ? { written: true } : null),
+		{ timeout: 8_000, desc: `${FILE_A} 被改写结果覆盖` },
+	);
+	const historyEntry = listVersionFiles({ dir: versionsDir() }).files.find((file) => file.name === FILE_A);
+	assert.ok(historyEntry !== undefined, "文件历史里应出现被接受改写的文档");
+	const meta = readVersionFile(historyEntry.key, { dir: versionsDir() });
+	assert.ok(meta !== undefined && meta.versions.length > 0, "版本元数据里应至少有一条旧版");
+	const savedOld = meta.versions
+		.map((version) => readVersionContent(historyEntry.key, version.id, { dir: versionsDir() }))
+		.find((entry) => entry.ok === true && entry.content === ORIGINAL_A);
+	assert.ok(savedOld !== undefined, "文件历史里应保存改写前的旧内容");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				(document.querySelector(".batch-job-foot")?.textContent ?? "").includes("已接受：季度总结.md")
+					? { notice: true }
+					: null,
+			),
+		{ timeout: 8_000, desc: "接受成功提示出现" },
+	);
+
+	// 拒绝第二份：原文件保持不变。
+	await clickJobFile(FILE_B);
+	await clickDetailAction("拒绝");
+	await waitJobFileStatus(FILE_B, "rejected");
+	assert.equal(readFileSync(join(cwd, FILE_B), "utf8"), ORIGINAL_B, "被拒绝的文档不应被修改");
+
+	// 运行后外部改动第三份：接受应标过期并拒写，不覆盖外部改动。
+	writeFileSync(join(cwd, FILE_C), EXTERNAL_C, "utf8");
+	await clickJobFile(FILE_C);
+	await clickDetailAction("接受");
+	const staleError = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".batch-error-box")?.textContent ?? "";
+				return text.includes("原文在批量运行后已被修改") ? { text } : null;
+			}),
+		{ timeout: 15_000, desc: "过期拒写的错误提示出现" },
+	);
+	assert.ok(staleError.text.includes("请重新生成后再接受"), `过期原因应可诊断：${staleError.text}`);
+	await waitJobFileStatus(FILE_C, "stale");
+	assert.equal(readFileSync(join(cwd, FILE_C), "utf8"), EXTERNAL_C, "过期文档不应被覆盖");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				(document.querySelector(".batch-job-counts")?.textContent ?? "").includes("已过期 1")
+					? { counts: true }
+					: null,
+			),
+		{ timeout: 8_000, desc: "作业计数显示已过期 1" },
+	);
+});
+
+/* ── ⑨ 无可用模型：开始前给出可读错误，不创建作业 ───────────────────── */
+await h.check("⑨ 模型不可用：开始前显示可读错误与设置指引，不发请求", async () => {
+	assert.equal(
+		await clickText(".batch-job-head-actions .mini-btn", "新建批量任务"),
+		true,
+		"「新建批量任务」不可点",
+	);
+	await waitBatchPage(1);
+	await waitThreeFileNames();
+	assert.equal(await clickText(".batch-step-actions .primary-btn", "下一步"), true, "下一步不可点");
+	await waitBatchPage(2);
+	await win.evaluate((provider) => window.kami.removeApiKey(provider), PROVIDER);
+	const beforeRequests = mock.requests.length;
+	assert.equal(await clickText(".batch-step-actions .primary-btn", "开始运行（3 份）"), true, "开始按钮不可点");
+	const message = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".batch-error-box")?.textContent ?? "";
+				return text.trim() === "" ? null : text.trim();
+			}),
+		{ timeout: 15_000, desc: "模型不可用错误文案出现" },
+	);
+	assert.ok(message.includes("模型"), `错误文案应说明模型问题：${message}`);
+	assert.ok(message.includes("设置"), `错误文案应给出到设置检查的指引：${message}`);
+	const page = await waitBatchPage();
+	assert.equal(page.step, "2", "模型不可用时不应进入第 3 步");
+	assert.equal(mock.requests.length, beforeRequests, "模型不可用时不应发出任何请求");
+	await win.evaluate(({ provider, key }) => window.kami.setApiKey(provider, key), {
+		provider: PROVIDER,
+		key: "sk-e2e-dummy",
+	});
+	await win.evaluate((key) => window.kami.setModel(key), `${PROVIDER}/${MODEL}`);
+});
+
+/* ── ⑩ 取消运行：不再发起后续请求，未完成份标为已取消 ───────────────── */
+let slowMock;
+await h.check("⑩ 取消运行：中止当前请求、不再发起下一份，未完成份标为已取消", async () => {
+	slowMock = await startMockModelServer({
+		reply: SLOW_REPLY,
+		models: [SLOW_MODEL],
+		delayMs: 250,
+	});
+	{
+		const saved = await win.evaluate(
+			async ({ baseUrl, provider, model }) => {
+				const k = globalThis.kami;
+				await k.saveCustomProvider(
+					{
+						id: provider,
+						name: "E2E Batch Docs Slow",
+						baseUrl,
+						api: "openai-completions",
+						models: [
+							{
+								id: model,
+								name: "Slow Batch",
+								reasoning: false,
+								vision: false,
+								contextWindow: 128000,
+								maxTokens: 4096,
+							},
+						],
+					},
+					"sk-e2e-slow",
+				);
+				await k.setModel(`${provider}/${model}`);
+				return true;
+			},
+			{ baseUrl: slowMock.baseUrl, provider: SLOW_PROVIDER, model: SLOW_MODEL },
+		);
+		assert.equal(saved, true);
+		// 仍在第 2 步：来源与剧本输入保持上一轮状态，直接开始。
+		assert.equal(await clickText(".batch-step-actions .primary-btn", "开始运行（3 份）"), true, "开始按钮不可点");
+		await waitBatchPage(3);
+		await waitUntil(
+			() =>
+				win.evaluate(() => {
+					const status = document.querySelector(".batch-job-status")?.getAttribute("data-status") ?? "";
+					return status === "running" ? { running: true } : null;
+				}),
+			{ timeout: 15_000, desc: "批量作业进入运行中" },
+		);
+		await waitUntil(() => (slowMock.requests.length >= 1 ? { started: true } : null), {
+			timeout: 30_000,
+			desc: "慢速 mock 收到第一份文档请求",
+		});
+		assert.equal(await clickText(".batch-job-head-actions .mini-btn.danger", "取消运行"), true, "「取消运行」不可点");
+		await waitUntil(
+			() =>
+				win.evaluate(() =>
+					(document.querySelector(".batch-confirm-text")?.textContent ?? "").includes("确认取消正在运行的批量任务")
+						? { confirm: true }
+						: null,
+				),
+			{ timeout: 5_000, desc: "取消确认提示出现" },
+		);
+		assert.equal(await clickText(".batch-job-head-actions .mini-btn.danger", "确认取消"), true, "「确认取消」不可点");
+		await waitUntil(
+			() =>
+				win.evaluate(() => {
+					const status = document.querySelector(".batch-job-status")?.getAttribute("data-status") ?? "";
+					const statuses = [...document.querySelectorAll(".batch-job-file")].map((el) =>
+						el.getAttribute("data-status"),
+					);
+					return status === "cancelled" && statuses.length === 3 && statuses.every((item) => item === "cancelled")
+						? { statuses }
+						: null;
+				}),
+			{ timeout: 20_000, desc: "作业与全部文档状态变为已取消" },
+		);
+		// 作业已终态（取消并收尾）后才算这一步：此前已中止当前宿主、后续份不再发起。
+		assert.equal(slowMock.requests.length, 1, `取消后不应发起剩余文档的请求，实际 ${slowMock.requests.length}`);
+		assert.equal(
+			await win.evaluate(() => document.querySelector(".batch-job-status")?.textContent ?? ""),
+			"已取消",
+		);
+		assert.ok(
+			await win.evaluate(() =>
+				(document.querySelector(".batch-job-counts")?.textContent ?? "").includes("模式：改写"),
+			),
+			"取消后的作业仍保留模式说明",
+		);
+	}
+});
+
 /* 先关应用再关 mock（daemon 与 mock 的长连接才会断开）。 */
 await h.app().close();
 await mock.close();
+await slowMock.close();
 await h.finish();
