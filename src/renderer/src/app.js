@@ -76452,7 +76452,16 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
       // 存不下不影响当前视图；下次进来回默认网格而已。
     }
   };
-  const [type, setType] = reactExports.useState("all");
+  /* #750 第六十轮 F5：类型筛选持久化（localStorage，与视图模式同口径——
+     回到资料库不被弹回「全部」；读写包 try/catch 退默认）。 */
+  const [type, setType] = reactExports.useState(() => {
+    try {
+      const saved = window.localStorage.getItem("zw:library-type");
+      return typeof saved === "string" && saved !== "" ? saved : "all";
+    } catch {
+      return "all";
+    }
+  });
   const [sessionId, setSessionId] = reactExports.useState("all");
   const [days, setDays] = reactExports.useState(0);
   const [keyword, setKeyword] = reactExports.useState(initialKeyword ?? "");
@@ -76483,13 +76492,25 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
   }, [data]);
   /* 两种视图共用同一份 visible：切视图不重算、不丢筛选（PRD 验收标准）。 */
   const visible = data === void 0 ? [] : filterArtifacts(data.artifacts, { type, sessionId, days, keyword, now });
+  reactExports.useEffect(() => {
+    try {
+      window.localStorage.setItem("zw:library-type", type);
+    } catch {}
+  }, [type]);
   /* #568 第三十九轮 F7：排序切换（时间/大小）。 */
   const [libSort, setLibSort] = reactExports.useState("time");
+  /* #750 第六十轮 F9：懒加载分页（每页 60，筛选/排序变化时重置到第一页）。 */
+  const [libLimit, setLibLimit] = reactExports.useState(60);
+  reactExports.useEffect(() => {
+    setLibLimit(60);
+  }, [type, sessionId, days, keyword, libSort]);
   /* #623 第四十三轮 F4：网格多选（path 集合）+ 删除确认。 */
   const [libSelected, setLibSelected] = reactExports.useState(() => new Set());
   const [libConfirmDelete, setLibConfirmDelete] = reactExports.useState(false);
   const sortedVisible = reactExports.useMemo(() => {
     if (libSort === "time") return visible;
+    /* #750 第六十轮 F1：名称排序（中文 localeCompare，稳定可预期）。 */
+    if (libSort === "name") return [...visible].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "", "zh-Hans-CN"));
     return [...visible].sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
   }, [visible, libSort]);
   /* #623 第四十三轮 F8：统计行（总数/总大小）。 */
@@ -76542,7 +76563,9 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
       /* #568 第三十九轮 F7：排序切换（时间/大小）。 */
       jsxRuntimeExports.jsxs("div", { className: "lib-sort-switch", role: "group", "aria-label": "排序方式", children: [
         jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "time" ? " active" : ""}`, onClick: () => setLibSort("time"), children: "按时间" }),
-        jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "size" ? " active" : ""}`, onClick: () => setLibSort("size"), children: "按大小" })
+        jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "size" ? " active" : ""}`, onClick: () => setLibSort("size"), children: "按大小" }),
+        /* #750 第六十轮 F1：名称排序（第三档）。 */
+        jsxRuntimeExports.jsx("button", { type: "button", className: `mini-btn${libSort === "name" ? " active" : ""}`, onClick: () => setLibSort("name"), children: "按名称" })
       ] }),
       /* #623 第四十三轮 F4：批量操作条（选中 > 0 时出现）。 */
       libSelected.size > 0 && jsxRuntimeExports.jsxs("div", { className: "ss-bulk-bar", children: [
@@ -76633,14 +76656,14 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
         title: "没有符合条件的交付物",
         description: "换个类型、来源或时间范围试试；也可以清除筛选，查看全部交付物。",
         action: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "primary-btn", onClick: resetFilters, children: "清除筛选" })
-      }) : viewMode === "grid" ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "lib-grid", children: sortedVisible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCard, {
+      }) : viewMode === "grid" ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "lib-grid", children: sortedVisible.slice(0, libLimit).map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryCard, {
         artifact,
         now,
         onOpen: setDetail,
         selectedMode: libSelected.size > 0,
         selected: libSelected.has(artifact.path),
         onToggleSelect: toggleSelectArtifact
-      }, artifact.path)) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auto-list", children: sortedVisible.map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryRow, {
+      }, artifact.path)) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "auto-list", children: sortedVisible.slice(0, libLimit).map((artifact) => /* @__PURE__ */ jsxRuntimeExports.jsx(LibraryRow, {
         artifact,
         now,
         onPreview: onPreviewArtifact,
@@ -76649,6 +76672,8 @@ function LibraryView({ onClose, onResumeSession, onRevealWorkspace, onPreviewArt
         onOpenExternal,
         onOpen: setDetail
       }, artifact.path)) }),
+      /* #750 第六十轮 F9：懒加载——超过 libLimit 时显示「显示更多」。 */
+      sortedVisible.length > libLimit && jsxRuntimeExports.jsx("div", { className: "lib-load-more", children: jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setLibLimit((v) => v + 60), children: `显示更多（还有 ${sortedVisible.length - libLimit} 个）` }) }),
       /* 筛选/搜索变化时由 aria-live 播报结果数（只播数量，不读整张列表）。 */
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "sr-only", role: "status", "aria-live": "polite", children: `找到 ${visible.length} 份交付物` })
     ] })

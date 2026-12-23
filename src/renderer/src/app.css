@@ -25510,3 +25510,11 @@ body.quick-mode #splash-brand {
 		max-height: 40vh;
 	}
 }
+
+/* ── §83 第六十轮十连（#750 资料库画廊体验打磨） ─────────────────── */
+/* F9 懒加载「显示更多」条。 */
+.lib-load-more {
+	display: flex;
+	justify-content: center;
+	padding: var(--space-3) 0;
+}
