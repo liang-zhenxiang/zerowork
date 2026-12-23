@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/daemon/index.md", "reason": "daemon 层契约、初始化顺序与安全边界"}
+{"file": ".trellis/spec/testing/index.md", "reason": "单测规范"}

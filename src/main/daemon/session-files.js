@@ -166,6 +166,11 @@ import {
  * 顶层只做声明，跨模块使用放进函数体（本文件顶层求值顺序敏感）。
  */
 import { createQuickRunner, saveQuickNote } from "./quick-command.js";
+/*
+ * 批量文档执行器（#736）：逐份一次性无工具内存宿主 + 接受写回 / 报告导出。
+ * 顶层只做声明、跨模块使用放进函数体（本文件顶层求值顺序敏感）。
+ */
+import { createBatchRunner } from "./batch-docs-runner.js";
 import {
 	loadAgents,
 	loadExperts,
@@ -3186,6 +3191,41 @@ function pushQuickEvent(event) {
   post({ kind: "push", channel: PUSH.quickEvent, payload: event });
 }
 
+/**
+ * 批量文档执行器单例（#736）。
+ *
+ * 与 quickRunner / compareRunner 同款：进程级单例、无桶上下文、不接权限门 /
+ * 台账（不跑工具）。docx 接受需要内置 Python 运行时与引擎目录；审计与版本
+ * 存储走模块缺省（`writeAuditRecord` / `recordVersion`）。
+ */
+const batchDocsRunner = createBatchRunner({
+  getModelKey: () => activeModelKey,
+  getCatalog,
+  getThinkingLevel: () => readPreferences().thinkingLevel,
+  resources: RESOURCES,
+  isTempCwd,
+  engineDir: join(getResourcesDir(), "docx-engine"),
+  homeDir: homedir(),
+  pushEvent: pushBatchDocsEvent,
+  reportError: (message) => eventLog.append({ kind: "batch_docs_error", message })
+});
+
+/**
+ * 把一条批量文档事件推给渲染层（通道形状见 PUSH.batchDocsEvent 的契约注释）。
+ * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记正文）。
+ */
+function pushBatchDocsEvent(event) {
+  post({ kind: "push", channel: PUSH.batchDocsEvent, payload: event });
+  if (event !== null && typeof event === "object" && event.type === "job" && (event.status === "done" || event.status === "cancelled")) {
+    eventLog.append({
+      kind: "batch_docs_finished",
+      jobId: event.jobId,
+      status: event.status,
+      counts: event.counts
+    });
+  }
+}
+
 async function wakeMember(leaderSessionId, memberName, memberSessionId, text) {
   const handle = memberHandlesBySession.get(memberSessionId);
   if (handle === void 0) throw new Error(`成员会话丢失：${memberSessionId}`);
@@ -5210,6 +5250,37 @@ async function safePlaybookCall(action, fn, failureReason = "internal-error") {
 }
 
 /*
+ * 批量文档的工作区根：与剧本同口径 —— 没选工作区 / 临时任务目录不算工作区，
+ * 返回 undefined 由 IPC 回 no-workspace，而不是静默退到默认目录。
+ * 渲染层只传相对路径，工作区根只取 daemon 的 currentBucket.cwd。
+ */
+function batchDocsWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return cwd;
+}
+
+function batchDocsNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 批量文档 IPC 的兜底：意外异常也不许抛到渲染层。 */
+async function safeBatchDocsCall(action, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "batch_docs_error", action, message });
+    return { ok: false, reason: "internal-error", message: `${action}失败：${message}` };
+  }
+}
+
+/*
  * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
  * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
  */
@@ -5663,6 +5734,100 @@ const handlers = {
       },
       "run-failed"
     ),
+  /* ── 批量文档工作台（#735/#736）──────────────────────────────── */
+  /**
+   * 列出当前工作区可批量处理的文档；无工作区回 no-workspace 失败。
+   * 与对照台同一条来源清单（只 stat、不跟随符号链接、上限原样透出）。
+   */
+  [INVOKE.batchDocsListFiles]: async () =>
+    safeBatchDocsCall("列出可批量处理的文档", () => {
+      const root = batchDocsWorkspaceRoot();
+      if (root === void 0) return batchDocsNoWorkspace();
+      return { ok: true, root, ...listComparableFiles(root) };
+    }),
+  /**
+   * 开始一次批量任务：可带 `playbook:{ id, inputs }`，先组装成指令再交给执行器。
+   * 受理即返回 `{ ok:true, jobId, job }`；进度经 PUSH.batchDocsEvent 推送。
+   */
+  [INVOKE.batchDocsStart]: async ([input]) =>
+    safeBatchDocsCall("开始批量处理", async () => {
+      const root = batchDocsWorkspaceRoot();
+      if (root === void 0) return batchDocsNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      let instruction = typeof payload.instruction === "string" ? payload.instruction : "";
+      let source = "custom";
+      if (payload.playbook !== void 0 && payload.playbook !== null) {
+        const composed = composePlaybookRun({
+          cwd: root,
+          id: payload.playbook.id,
+          inputs: payload.playbook.inputs
+        });
+        if (!composed.ok) return composed;
+        instruction = composed.prompt;
+        source = "playbook";
+      }
+      const started = await batchDocsRunner.start({
+        workspaceDir: root,
+        paths: payload.paths,
+        mode: payload.mode,
+        instruction
+      });
+      if (!started.ok) {
+        // 启动失败只记原因，不记指令或文档正文。
+        eventLog.append({
+          kind: "batch_docs_start_failed",
+          mode: payload.mode,
+          source,
+          reason: started.reason
+        });
+        return started;
+      }
+      eventLog.append({
+        kind: "batch_docs_started",
+        jobId: started.jobId,
+        mode: started.job.mode,
+        source,
+        total: started.job.files.length
+      });
+      return started;
+    }),
+  [INVOKE.batchDocsState]: async ([input]) =>
+    safeBatchDocsCall("读取批量任务状态", () => {
+      const root = batchDocsWorkspaceRoot();
+      if (root === void 0) return { ok: true, job: null, jobs: [] };
+      return batchDocsRunner.getState(
+        typeof input === "object" && input !== null ? input.jobId : void 0,
+        { workspaceDir: root }
+      );
+    }),
+  [INVOKE.batchDocsCancel]: async ([input]) =>
+    safeBatchDocsCall("取消批量任务", () =>
+      batchDocsRunner.cancel(
+        typeof input === "string" ? input : typeof input === "object" && input !== null ? input.jobId : void 0
+      )
+    ),
+  [INVOKE.batchDocsAccept]: async ([input]) =>
+    safeBatchDocsCall("接受批量改写", () =>
+      batchDocsRunner.accept(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.batchDocsReject]: async ([input]) =>
+    safeBatchDocsCall("拒绝批量改写", () =>
+      batchDocsRunner.reject(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.batchDocsExport]: async ([input]) =>
+    safeBatchDocsCall("导出批量审阅报告", () => {
+      const jobId = typeof input === "object" && input !== null ? input.jobId : void 0;
+      const exported = batchDocsRunner.exportReport({ jobId });
+      if (exported.ok) {
+        eventLog.append({
+          kind: "batch_docs_exported",
+          jobId,
+          fileName: exported.fileName,
+          bytes: exported.bytes
+        });
+      }
+      return exported;
+    }),
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   [INVOKE.automationList]: async () => automationStore.list(),
   [INVOKE.automationSave]: async ([input]) => saveAutomation(input),
