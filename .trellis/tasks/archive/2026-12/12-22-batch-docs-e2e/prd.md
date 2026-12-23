@@ -21,8 +21,8 @@
 
 ## 验收
 
-- [ ] `tests/e2e/batch-docs.mjs` 接入 `test:gui` 并在 CI 真实跑过
-- [ ] 文档与 ADR 与实现一致；CHANGELOG 插入 `[Unreleased]` 且 `check-changelog-sections` 通过
+- [x] `tests/e2e/batch-docs.mjs` 接入 `test:gui` 并在 CI 真实跑过
+- [x] 文档与 ADR 与实现一致；CHANGELOG 插入 `[Unreleased]` 且 `check-changelog-sections` 通过
 
 ## 入手位置
 

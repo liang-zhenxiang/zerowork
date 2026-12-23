@@ -19,9 +19,9 @@
 
 ## 验收
 
-- [ ] 真实 Electron GUI 最小链路通过并产出浅/深截图
-- [ ] 设计师评审意见落地或逐条说明取舍
-- [ ] `build && check:renderer-assets`、`check:unicode`、`lint:all` 通过
+- [x] 真实 Electron GUI 最小链路通过并产出浅/深截图
+- [x] 设计师评审意见落地或逐条说明取舍
+- [x] `build && check:renderer-assets`、`check:unicode`、`lint:all` 通过
 
 ## 入手位置
 
