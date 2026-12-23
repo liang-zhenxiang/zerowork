@@ -53,6 +53,29 @@ describe("IPC 通道常量", () => {
 		expect(INVOKE.docCompareExplanations).toBe("doc-compare:explanations");
 	});
 
+	it("批量文档工作台的 7 条通道与事件流已登记（#736）", () => {
+		const expected = {
+			batchDocsListFiles: "batch-docs:list-files",
+			batchDocsStart: "batch-docs:start",
+			batchDocsState: "batch-docs:state",
+			batchDocsCancel: "batch-docs:cancel",
+			batchDocsAccept: "batch-docs:accept",
+			batchDocsReject: "batch-docs:reject",
+			batchDocsExport: "batch-docs:export",
+		};
+		for (const [key, channel] of Object.entries(expected)) {
+			expect(INVOKE[key], key).toBe(channel);
+		}
+		expect(PUSH.batchDocsEvent).toBe("batch-docs:event");
+
+		// preload 暴露同名方法与事件订阅（两份手工副本，channel 一致性已由上面的断言守）
+		const preloadSource = readFileSync(new URL("../../src/preload/index.js", import.meta.url), "utf8");
+		for (const key of Object.keys(expected)) {
+			expect(preloadSource, `preload 缺少 ${key}`).toContain(`${key}:`);
+		}
+		expect(preloadSource).toContain("onBatchDocsEvent:");
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");

@@ -687,6 +687,21 @@ const INVOKE = {
   playbookCompose: "playbook:compose",
   /** 在当前工作区新建任务并运行剧本（失败用 `{ ok:false, reason, message }`）。 */
   playbookRun: "playbook:run",
+  /* ── 批量文档工作台（与 shared/ipc.js 手工副本同步）────────────── */
+  /** 列出当前工作区可批量处理的文档（无工作区回 no-workspace 失败）。 */
+  batchDocsListFiles: "batch-docs:list-files",
+  /** 开始一次批量任务（受理即返回 jobId，进度走 onBatchDocsEvent）。 */
+  batchDocsStart: "batch-docs:start",
+  /** 读取批量任务状态（入参 `{ jobId? }`）。 */
+  batchDocsState: "batch-docs:state",
+  /** 取消进行中的批量任务（入参 `{ jobId }`）。 */
+  batchDocsCancel: "batch-docs:cancel",
+  /** 接受逐份或全部已完成的结果（入参 `{ jobId, index?, all? }`）。 */
+  batchDocsAccept: "batch-docs:accept",
+  /** 拒绝逐份或全部结果（入参 `{ jobId, index?, all? }`）。 */
+  batchDocsReject: "batch-docs:reject",
+  /** 导出 report 模式的汇总 Markdown 到工作区（入参 `{ jobId }`）。 */
+  batchDocsExport: "batch-docs:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -797,7 +812,9 @@ const PUSH = {
   /** 主进程 → 浮窗：唤起时读到的剪贴板文本 `{ text }`（只推一次，不做后台监听）。 */
   quickClipboard: "quick:clipboard",
   /** 速令事件流（`{ runId, type:"delta"|"done"|"error"|"cancelled", ... }`）。 */
-  quickEvent: "quick:event"
+  quickEvent: "quick:event",
+  /** 批量文档事件流（`{ type:"file"|"job", jobId, ... }`，不含正文与绝对路径）。 */
+  batchDocsEvent: "batch-docs:event"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -1045,6 +1062,14 @@ const bridge = {
   playbookSamples: () => ipcRenderer.invoke(INVOKE.playbookSamples),
   playbookCompose: (input) => ipcRenderer.invoke(INVOKE.playbookCompose, input),
   playbookRun: (input) => ipcRenderer.invoke(INVOKE.playbookRun, input),
+  /** 批量文档工作台：列表 / 开始 / 状态 / 取消 / 接受 / 拒绝 / 导出。 */
+  batchDocsListFiles: () => ipcRenderer.invoke(INVOKE.batchDocsListFiles),
+  batchDocsStart: (input) => ipcRenderer.invoke(INVOKE.batchDocsStart, input),
+  batchDocsState: (input) => ipcRenderer.invoke(INVOKE.batchDocsState, input),
+  batchDocsCancel: (input) => ipcRenderer.invoke(INVOKE.batchDocsCancel, input),
+  batchDocsAccept: (input) => ipcRenderer.invoke(INVOKE.batchDocsAccept, input),
+  batchDocsReject: (input) => ipcRenderer.invoke(INVOKE.batchDocsReject, input),
+  batchDocsExport: (input) => ipcRenderer.invoke(INVOKE.batchDocsExport, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),
@@ -1089,7 +1114,9 @@ const bridge = {
   /** 浮窗：唤起时主进程推来的剪贴板文本 `{ text }`。返回取消订阅函数。 */
   onQuickClipboard: (listener) => subscribe(PUSH.quickClipboard, listener),
   /** 速令事件流：`{ runId, type:"delta"|"done"|"error"|"cancelled", ... }`。返回取消订阅函数。 */
-  onQuickEvent: (listener) => subscribe(PUSH.quickEvent, listener)
+  onQuickEvent: (listener) => subscribe(PUSH.quickEvent, listener),
+  /** 批量文档事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
+  onBatchDocsEvent: (listener) => subscribe(PUSH.batchDocsEvent, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。

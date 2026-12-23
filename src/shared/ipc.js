@@ -939,6 +939,34 @@ const INVOKE = {
    * 模型不可用 / 剧本缺失 / 输入不合法一律 `{ ok:false, reason, message }`（不 throw）。
    */
   playbookRun: "playbook:run",
+  /* ── 批量文档工作台（#735/#736）─────────────────────────────────── */
+  /**
+   * 列出当前工作区可批量处理的文档（`.docx/.md/.markdown/.txt`）。
+   * 工作区根只取 daemon 的 `currentBucket.cwd`；空工作区 / 临时任务目录回
+   * `{ ok:false, reason:"no-workspace", message }`，不静默读默认目录。
+   */
+  batchDocsListFiles: "batch-docs:list-files",
+  /**
+   * 开始一次批量任务：入参 `{ paths, mode, instruction?, playbook?: { id, inputs } }`。
+   * 若带 `playbook`，先用 `composePlaybookRun` 组装提示词作为指令；受理即返回
+   * `{ ok:true, jobId, job }`，逐份进度经 PUSH.batchDocsEvent 推送。
+   * 可预期失败（无工作区 / 无模型 / busy / 校验不通过）一律 `{ ok:false, reason, message }`。
+   */
+  batchDocsStart: "batch-docs:start",
+  /** 读取批量任务状态：入参 `{ jobId? }`，返回 `{ ok:true, job, jobs, activeJobId? }`。 */
+  batchDocsState: "batch-docs:state",
+  /** 取消进行中的批量任务：入参 `{ jobId }`，不存在回 `{ ok:false, reason:"not-found" }`。 */
+  batchDocsCancel: "batch-docs:cancel",
+  /**
+   * 接受逐份或全部已完成的结果：入参 `{ jobId, index?, all? }`。
+   * 文本先存旧版本再原子写回；哈希不等标 `stale` 不写；docx 生成新文件不改原版；
+   * report 模式只改状态不写盘。
+   */
+  batchDocsAccept: "batch-docs:accept",
+  /** 拒绝逐份或全部结果：入参 `{ jobId, index?, all? }`；不碰磁盘，已接受不可撤回。 */
+  batchDocsReject: "batch-docs:reject",
+  /** 导出 report 模式的汇总 Markdown 到工作区：入参 `{ jobId }`。 */
+  batchDocsExport: "batch-docs:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1169,7 +1197,14 @@ const PUSH = {
    * text?, message? }`。与 compareEvent 同一条边界：**不走 sessionEvent**
    * （理由见 compareEvent 上方），一次性调用不碰会话状态、用量与台账。
    */
-  quickEvent: "quick:event"
+  quickEvent: "quick:event",
+  /**
+   * 批量文档事件流（daemon → 渲染层）：`{ type:"file", jobId, index, file }` 与
+   * `{ type:"job", jobId, status, counts }`。与 quickEvent / compareEvent 同一条
+   * 边界：**不走 sessionEvent**（一次性调用不碰会话状态、用量与台账）。
+   * 公开载荷不含 absPath / originalText / 文档正文审计。
+   */
+  batchDocsEvent: "batch-docs:event"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
 /** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */
