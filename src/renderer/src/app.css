@@ -24637,3 +24637,876 @@ body.quick-mode #splash-brand {
 .quick-history-item:hover {
 	background: var(--surface-2);
 }
+
+/* ── 批量文档工作台（#737）：三步工作台 / 文件列表 / 运行与审阅 ──────
+   只用既有设计 token；浅 / 深色由 token 自然成立，不新增颜色字面量。
+   布局全部可换行或自适应单列，窄窗口（≤900px）折成上下布局、不横向溢出。
+   结果与差异区各自独立滚动，不把整页撑破。 */
+.batch-page .batch-body {
+	padding-top: var(--space-4);
+}
+
+.batch-steps {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	margin: 0 0 var(--space-4);
+	padding: 0;
+	list-style: none;
+}
+
+.batch-step {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-1) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-full);
+	background: var(--bg);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+
+.batch-step-no {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 18px;
+	border-radius: var(--radius-full);
+	background: var(--bg-raised);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	font-variant-numeric: tabular-nums;
+}
+
+.batch-step-current {
+	border-color: var(--primary);
+	color: var(--text);
+	font-weight: 500;
+}
+
+.batch-step-current .batch-step-no {
+	background: var(--primary);
+	color: var(--primary-text);
+}
+
+.batch-step-done {
+	color: var(--text);
+}
+
+.batch-step-done .batch-step-no {
+	background: color-mix(in srgb, var(--ok) 18%, var(--bg));
+	color: color-mix(in srgb, var(--ok) 70%, var(--text));
+}
+
+.batch-intro {
+	margin: 0 0 var(--space-3);
+	font-size: var(--text-list);
+	color: var(--text-secondary);
+	line-height: 1.6;
+}
+
+.batch-root-line {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-1);
+	margin-bottom: var(--space-3);
+	min-width: 0;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.batch-root-label {
+	flex: 0 0 auto;
+}
+
+.batch-root {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.batch-notice {
+	margin: 0 0 var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--warning) 8%, var(--bg));
+	color: var(--text);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+}
+
+.batch-toolbar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	margin-bottom: var(--space-3);
+}
+
+.batch-search {
+	flex: 1 1 220px;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--surface-1);
+	color: var(--text-secondary);
+	transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.batch-search:focus-within {
+	border-color: var(--ring);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+
+/* 焦点环画在容器上（与 .playbook-search 同一手法），不是抹掉焦点指示。 */
+.batch-search-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: var(--text-list);
+	outline: none;
+}
+
+.batch-search-input::placeholder {
+	color: var(--text-faint);
+}
+
+.batch-type-filter {
+	flex-wrap: wrap;
+}
+
+/* 本页复用的 .seg-toggle 用已定义 token 补齐底色与选中文字色（--bg-elevated 未定义）。 */
+.batch-page .seg-toggle {
+	background: var(--bg-raised);
+}
+
+.batch-page .seg-toggle-active,
+.batch-page .seg-toggle-active:hover {
+	color: var(--accent-contrast);
+}
+
+.batch-toolbar-ops {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+
+.batch-selection-bar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	margin-bottom: var(--space-3);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.batch-selection-count {
+	color: var(--text);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+
+.batch-selection-notice {
+	color: var(--text);
+}
+
+.batch-file-list {
+	display: flex;
+	flex-direction: column;
+	max-height: min(42vh, 420px);
+	overflow-y: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+}
+
+.batch-file-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	min-width: 0;
+	padding: var(--space-2) var(--space-3);
+	border-bottom: 1px solid var(--border);
+	cursor: pointer;
+}
+
+.batch-file-row:last-child {
+	border-bottom: 0;
+}
+
+.batch-file-row:hover {
+	background: var(--bg-hover);
+}
+
+.batch-file-row.selected {
+	background: var(--row-selected);
+}
+
+.batch-file-row:focus-within {
+	background: var(--bg-hover);
+}
+
+.batch-file-row.selected:focus-within {
+	background: var(--row-selected);
+}
+
+.batch-file-check {
+	flex: 0 0 auto;
+	width: 15px;
+	height: 15px;
+	margin: 0;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+
+.batch-file-main {
+	flex: 1 1 200px;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.batch-file-name {
+	min-width: 0;
+	font-size: var(--text-list);
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+
+.batch-file-path {
+	min-width: 0;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.batch-file-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	min-width: 0;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.batch-type-badge {
+	flex: 0 0 auto;
+	padding: 1px var(--space-2);
+	border-radius: var(--radius-full);
+	background: var(--bg-chip);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+
+.batch-file-size,
+.batch-file-time {
+	flex: 0 0 auto;
+}
+
+.batch-step-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	margin-top: var(--space-4);
+	padding-top: var(--space-3);
+	border-top: 1px solid var(--border);
+}
+
+.batch-step-hint {
+	margin-right: auto;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.batch-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-width: 0;
+	margin-bottom: var(--space-4);
+	padding: var(--space-4);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+	box-shadow: var(--shadow-sm);
+}
+
+.batch-card-title {
+	margin: 0;
+	font-size: var(--text-emphasis);
+	font-weight: 600;
+	color: var(--text);
+}
+
+/* 分段控件在纵向卡片里默认会被 stretch 拉满整行，左对齐一小段更贴近分段语义。 */
+.batch-card > .seg-toggle {
+	align-self: flex-start;
+}
+
+.batch-mode-desc,
+.batch-playbook-desc {
+	margin: 0;
+	font-size: var(--text-list);
+	color: var(--text-secondary);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.batch-instruction-field textarea,
+.batch-playbook-input {
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg);
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-list);
+	line-height: 1.6;
+	resize: vertical;
+}
+
+.batch-instruction {
+	min-height: 110px;
+}
+
+.batch-playbook-input {
+	min-height: 56px;
+}
+
+.batch-playbook-field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.batch-playbook-inputs {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+}
+
+.batch-required {
+	color: var(--danger);
+}
+
+.batch-validation {
+	margin: 0 0 var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	border: 1px dashed var(--border);
+	border-radius: var(--radius-sm);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+}
+
+.batch-error-box {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	margin: 0 0 var(--space-4);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+	border-left: 3px solid var(--danger);
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+	color: var(--text);
+	font-size: var(--text-meta);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.batch-error-box > span {
+	flex: 1 1 200px;
+	min-width: 0;
+}
+
+.batch-warn-note,
+.batch-error-note,
+.batch-result-note,
+.batch-docx-note {
+	margin: 0 0 var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.batch-warn-note {
+	border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
+	background: color-mix(in srgb, var(--warning) 8%, var(--bg));
+	color: var(--text);
+}
+
+.batch-error-note {
+	border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+	background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+	color: var(--text);
+}
+
+.batch-result-note {
+	background: var(--bg-chip);
+	color: var(--text-secondary);
+}
+
+.batch-docx-note {
+	border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+	background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+	color: var(--text);
+}
+
+.batch-job-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	margin-bottom: var(--space-4);
+	padding: var(--space-4);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+}
+
+.batch-job-progress {
+	flex: 1 1 260px;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.batch-job-progress-line {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	font-size: var(--text-list);
+}
+
+.batch-job-status {
+	font-weight: 600;
+	color: var(--text);
+}
+
+.batch-progress-count {
+	color: var(--text);
+	font-variant-numeric: tabular-nums;
+}
+
+.batch-progress-percent {
+	margin-left: auto;
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	font-variant-numeric: tabular-nums;
+}
+
+.batch-progress-track {
+	height: 6px;
+	border-radius: var(--radius-full);
+	background: var(--bg-chip);
+	box-shadow: inset 0 0 0 1px var(--border);
+	overflow: hidden;
+}
+
+.batch-progress-fill {
+	display: block;
+	width: 100%;
+	height: 100%;
+	transform-origin: left center;
+	background: var(--accent);
+}
+
+.batch-job-counts {
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.batch-job-head-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.batch-confirm-text {
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.batch-review-grid {
+	display: grid;
+	grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+	gap: var(--space-4);
+	min-height: 0;
+	align-items: start;
+}
+
+.batch-job-files {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+	max-height: min(52vh, 460px);
+	overflow-y: auto;
+	padding: var(--space-1);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+}
+
+.batch-job-file {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	min-width: 0;
+	width: 100%;
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	text-align: left;
+	color: var(--text);
+	font-size: var(--text-list);
+}
+
+.batch-job-file:hover {
+	background: var(--bg-hover);
+}
+
+.batch-job-file.selected {
+	background: var(--row-selected);
+	font-weight: 500;
+}
+
+.batch-job-file-main {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.batch-job-file-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.batch-job-file-path {
+	min-width: 0;
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.batch-status {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: 0 0 auto;
+	padding: 2px var(--space-2);
+	border-radius: var(--radius-full);
+	background: var(--bg-raised);
+	color: var(--text-secondary);
+	font-size: var(--text-meta);
+	font-weight: 500;
+}
+
+.batch-status-ok {
+	background: color-mix(in srgb, var(--ok) 14%, var(--bg));
+	color: color-mix(in srgb, var(--ok) 72%, var(--text));
+}
+
+.batch-status-running {
+	background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+	color: color-mix(in srgb, var(--accent) 78%, var(--text));
+}
+
+.batch-status-error {
+	background: color-mix(in srgb, var(--danger) 14%, var(--bg));
+	color: color-mix(in srgb, var(--danger) 78%, var(--text));
+}
+
+.batch-status-warn {
+	background: color-mix(in srgb, var(--warning) 14%, var(--bg));
+	color: color-mix(in srgb, var(--warning) 78%, var(--text));
+}
+
+.batch-status-muted {
+	background: var(--bg-raised);
+	color: var(--text-secondary);
+}
+
+.batch-detail {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	padding: var(--space-4);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+}
+
+.batch-detail-head {
+	display: flex;
+	align-items: flex-start;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	margin-bottom: var(--space-3);
+}
+
+.batch-detail-title-wrap {
+	flex: 1 1 180px;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.batch-detail-name {
+	margin: 0;
+	font-size: var(--text-emphasis);
+	font-weight: 600;
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+
+.batch-detail-path {
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.batch-detail-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+
+.batch-detail-tabs {
+	display: inline-flex;
+	align-self: flex-start;
+	gap: 2px;
+	margin-bottom: var(--space-3);
+	padding: 2px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised);
+}
+
+.batch-result-wrap {
+	min-width: 0;
+}
+
+.batch-result-text {
+	margin: 0;
+	max-height: min(48vh, 420px);
+	overflow: auto;
+	padding: var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg-raised);
+	color: var(--text);
+	font-family: var(--font-mono);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.batch-diff-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.batch-diff-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.batch-diff-stats {
+	font-family: var(--font-mono);
+	color: var(--text);
+}
+
+.batch-diff-truncated {
+	overflow-wrap: anywhere;
+}
+
+.batch-diff {
+	max-height: min(48vh, 420px);
+	overflow: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg);
+}
+
+.batch-diff-row {
+	display: flex;
+	align-items: stretch;
+	gap: var(--space-2);
+	padding: 2px var(--space-3);
+	border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+	color: var(--text);
+	font-family: var(--font-mono);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+}
+
+.batch-diff-row:last-child {
+	border-bottom: 0;
+}
+
+.batch-diff-row-equal {
+	color: var(--text-secondary);
+}
+
+.batch-diff-row-insert {
+	background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.batch-diff-row-delete {
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.batch-diff-row-change {
+	flex-direction: column;
+	gap: 0;
+	padding: 0;
+}
+
+.batch-diff-line {
+	display: flex;
+	align-items: stretch;
+	gap: var(--space-2);
+	padding: 2px var(--space-3);
+}
+
+.batch-diff-line-del {
+	background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.batch-diff-line-ins {
+	background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.batch-diff-marker {
+	flex: 0 0 1.2em;
+	color: var(--text-secondary);
+	user-select: none;
+}
+
+.batch-diff-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	color: inherit;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.batch-diff-seg {
+	border-radius: 2px;
+}
+
+.batch-job-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	position: sticky;
+	bottom: 0;
+	z-index: 2;
+	margin-top: var(--space-4);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--surface-1);
+}
+
+.batch-job-foot-text {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.batch-foot-summary {
+	font-size: var(--text-meta);
+	color: var(--text-secondary);
+}
+
+.batch-foot-notice {
+	font-size: var(--text-meta);
+	color: var(--text);
+}
+
+.batch-job-foot-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.batch-export-result {
+	margin: var(--space-3) 0 0;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--border));
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--ok) 8%, var(--bg));
+	color: var(--text);
+	font-size: var(--text-meta);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.batch-export-error {
+	border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+	background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+}
+
+@media (max-width: 900px) {
+	.batch-review-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.batch-job-files {
+		max-height: 220px;
+	}
+
+	.batch-result-text,
+	.batch-diff {
+		max-height: 40vh;
+	}
+}
