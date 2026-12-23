@@ -13127,6 +13127,12 @@ const IconPlan = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, chil
   /* @__PURE__ */ jsxRuntimeExports.jsx("circle", { cx: "4.5", cy: "12", r: "1" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("circle", { cx: "4.5", cy: "18", r: "1" })
 ] });
+/* 批量文档：两张叠放的文档（批量 = 多份，不是单份文档）。与剧本的带序号线区分开。 */
+const IconBatchDocs = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M9 3h7l4 4v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M16 3v4h4" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M4 7v12a2 2 0 0 0 2 2h9" })
+] });
 /* 计划书行内动作：执行（实心三角）。「更多」复用上面的 IconMore。 */
 const IconPlay = (p) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { ...p, children: /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 5.5v13l11-6.5z", fill: "currentColor", stroke: "none" }) });
 const IconAlert = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
@@ -13389,6 +13395,7 @@ const NAV_ITEMS$1 = [
   { icon: IconSkill, label: "专家·技能·连接器", ready: true, view: "skills" },
   { icon: IconAutomation, label: "自动化", ready: true, view: "automations" },
   { icon: IconPlan, label: "剧本", ready: true, view: "playbooks" },
+  { icon: IconBatchDocs, label: "批量文档", ready: true, view: "batch-docs" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13534,6 +13541,7 @@ function Sidebar({
   onOpenSkills,
   onOpenAutomations,
   onOpenPlaybooks,
+  onOpenBatchDocs,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -14996,6 +15004,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
         if (label === "专家·技能·连接器") onOpenSkills();
         else if (label === "自动化") onOpenAutomations();
         else if (label === "剧本") onOpenPlaybooks();
+        else if (label === "批量文档") onOpenBatchDocs();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32651,6 +32660,26 @@ import {
 	updatePlaybookInput,
 	validatePlaybookRunValues
 } from "./playbook-core.js";
+// 批量文档工作台的界面侧纯逻辑（#737）：状态文案 / 过滤 / 前置校验 / 事件归并 /
+// 差异摘要都在 batch-docs-core.js，单测直接 import 它。
+import {
+	BATCH_MAX_FILES,
+	BATCH_MIN_FILES,
+	BATCH_TYPE_FILTERS,
+	applyBatchEvent,
+	batchDiffSummary,
+	batchFileTypeLabel,
+	batchProgress,
+	batchStatusLabel,
+	batchStatusTone,
+	batchTruncatedText,
+	canStartBatch,
+	diffRowClass,
+	filterBatchFiles,
+	formatBatchCountsText,
+	formatBatchFileSize,
+	originalTextFromDiff
+} from "./batch-docs-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -81580,6 +81609,7 @@ function PlaybookCard({
   confirmingDelete,
   deleting,
   onRun,
+  onBatchRun,
   onEdit,
   onDuplicate,
   onRequestDelete,
@@ -81611,6 +81641,7 @@ function PlaybookCard({
             /* @__PURE__ */ jsxRuntimeExports.jsx(IconPlay, { size: 13 }),
             "运行"
           ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", "aria-label": `批量运行剧本「${book.name}」`, onClick: onBatchRun, children: "批量运行" }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "mini-btn", "aria-label": `编辑剧本「${book.name}」`, onClick: onEdit, children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx(IconEdit, { size: 13 }),
             "编辑"
@@ -82022,7 +82053,7 @@ function PlaybookRunDialog({ playbook, onClose, onRan }) {
   }) });
 }
 
-function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onChanged }) {
+function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onBatchRun, onChanged }) {
   const [state, setState] = reactExports.useState(void 0);
   const [query, setQuery] = reactExports.useState("");
   const [editor, setEditor] = reactExports.useState(void 0);
@@ -82253,6 +82284,7 @@ function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onChanged }) {
                     confirmingDelete: confirmDeleteId === book.id,
                     deleting: deletingId === book.id,
                     onRun: () => onRunPlaybook?.(book),
+                    onBatchRun: () => onBatchRun?.(book),
                     onEdit: () => openEdit(book),
                     onDuplicate: () => void duplicatePlaybook(book),
                     onRequestDelete: () => setConfirmDeleteId(book.id),
@@ -82283,6 +82315,1315 @@ function PlaybooksView({ cwd, onClose, onToast, onRunPlaybook, onChanged }) {
       onClose: () => setSamplesOpen(false)
     })
   ] });
+}
+
+/* ── 批量文档工作台（#737）：三步工作台（选文档 / 选指令 / 运行与审阅）──────
+ * 纯逻辑（状态文案 / 过滤 / 前置校验 / 事件归并 / 差异摘要）在 batch-docs-core.js；
+ * 这里只负责摆位置与接线。所有失败都显示可读文案，不静默降级。
+ *
+ * 事件归并走 applyBatchEvent（只认当前 jobId、终态不回退）；开始运行前先把
+ * 可能早于 IPC 响应到达的推送事件暂存，收到 job 后再补上，避免丢第一份结果。
+ */
+const BATCH_STEP_ITEMS = [
+  { id: 1, label: "选文档" },
+  { id: 2, label: "选指令" },
+  { id: 3, label: "运行与审阅" }
+];
+const BATCH_MODE_OPTIONS = [
+  { id: "rewrite", label: "改写" },
+  { id: "report", label: "审阅报告" }
+];
+const BATCH_SOURCE_OPTIONS = [
+  { id: "custom", label: "自定义指令" },
+  { id: "playbook", label: "工作区剧本" }
+];
+
+function BatchDocsView({ cwd, seed, onSeedConsumed, onClose, onToast }) {
+  const [filesState, setFilesState] = reactExports.useState(void 0);
+  const [playbooks, setPlaybooks] = reactExports.useState(void 0);
+  const [playbooksError, setPlaybooksError] = reactExports.useState("");
+  const [query, setQuery] = reactExports.useState("");
+  const [typeFilter, setTypeFilter] = reactExports.useState("all");
+  const [selected, setSelected] = reactExports.useState(() => /* @__PURE__ */ new Set());
+  const [selectionNotice, setSelectionNotice] = reactExports.useState("");
+  const [step, setStep] = reactExports.useState(1);
+  const [mode, setMode] = reactExports.useState("rewrite");
+  const [source, setSource] = reactExports.useState("custom");
+  const [instruction, setInstruction] = reactExports.useState("");
+  const [playbookId, setPlaybookId] = reactExports.useState("");
+  const [playbookInputs, setPlaybookInputs] = reactExports.useState({});
+  const [job, setJob] = reactExports.useState(void 0);
+  const [activeIndex, setActiveIndex] = reactExports.useState(0);
+  const [viewMode, setViewMode] = reactExports.useState("result");
+  const [starting, setStarting] = reactExports.useState(false);
+  const [startError, setStartError] = reactExports.useState(void 0);
+  const [actionBusy, setActionBusy] = reactExports.useState(false);
+  const [reviewError, setReviewError] = reactExports.useState("");
+  const [reviewNotice, setReviewNotice] = reactExports.useState("");
+  const [exportResult, setExportResult] = reactExports.useState(void 0);
+  const [confirmAll, setConfirmAll] = reactExports.useState(void 0);
+  const [confirmCancel, setConfirmCancel] = reactExports.useState(false);
+  const pendingEventsRef = reactExports.useRef([]);
+
+  const loadFiles = reactExports.useCallback(async () => {
+    setFilesState(void 0);
+    try {
+      const res = await window.kami.batchDocsListFiles();
+      if (res?.ok === true) {
+        const list = Array.isArray(res.files) ? res.files : [];
+        setFilesState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          files: list,
+          truncated: res.truncated === true,
+          skipped: Number.isInteger(res.skipped) && res.skipped >= 0 ? res.skipped : 0
+        });
+        setSelected((prev) => {
+          if (prev.size === 0) return prev;
+          const existing = new Set(list.map((file) => file.path));
+          const next = new Set([...prev].filter((path) => existing.has(path)));
+          return next.size === prev.size ? prev : next;
+        });
+      } else {
+        setFilesState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区文档失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setFilesState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const loadPlaybooks = reactExports.useCallback(async () => {
+    setPlaybooks(void 0);
+    setPlaybooksError("");
+    try {
+      const res = await window.kami.playbookList?.();
+      if (res?.ok === true) {
+        setPlaybooks(Array.isArray(res.playbooks) ? res.playbooks : []);
+      } else {
+        setPlaybooks([]);
+        if (res?.reason !== "no-workspace") {
+          setPlaybooksError(
+            typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区剧本失败。"
+          );
+        }
+      }
+    } catch (error) {
+      setPlaybooks([]);
+      setPlaybooksError(errorText(error));
+    }
+  }, []);
+
+  const applyRestoredJob = reactExports.useCallback((restored) => {
+    const buffered = pendingEventsRef.current.filter((event) => event?.jobId === restored.id);
+    pendingEventsRef.current = [];
+    let next = restored;
+    for (const event of buffered) next = applyBatchEvent(next, event);
+    setJob(next);
+    setStep(3);
+    setActiveIndex(0);
+    setViewMode("result");
+    if (restored.mode === "report" || restored.mode === "rewrite") setMode(restored.mode);
+  }, []);
+
+  const loadState = reactExports.useCallback(async () => {
+    try {
+      const res = await window.kami.batchDocsState?.();
+      if (res?.ok === true && res.job !== null && res.job !== void 0) applyRestoredJob(res.job);
+    } catch {
+      // 状态恢复失败不阻塞新任务：留在第 1 步让用户照常开始。
+    }
+  }, [applyRestoredJob]);
+
+  const syncJob = reactExports.useCallback(async (jobId) => {
+    try {
+      const res = await window.kami.batchDocsState?.({ jobId });
+      if (res?.ok === true && res.job !== null && res.job !== void 0) {
+        setJob((prev) => prev !== void 0 && prev.id === res.job.id ? res.job : prev);
+      }
+    } catch {
+      // 同步失败不覆盖界面已有状态；下一次事件或手动重试会纠正。
+    }
+  }, []);
+
+  const recoverActiveJob = reactExports.useCallback(async () => {
+    try {
+      const res = await window.kami.batchDocsState?.();
+      if (res?.ok === true && res.job !== null && res.job !== void 0) {
+        applyRestoredJob(res.job);
+        setStartError(void 0);
+        return true;
+      }
+      setStartError({ reason: "not-found", message: "当前没有正在运行的批量任务。" });
+    } catch (error) {
+      setStartError({ reason: "error", message: errorText(error) });
+    }
+    return false;
+  }, [applyRestoredJob]);
+
+  /* 切换工作区：清空本页状态并重新拉文件 / 剧本 / 最近作业（有作业则直接到第 3 步）。 */
+  reactExports.useEffect(() => {
+    setFilesState(void 0);
+    setPlaybooks(void 0);
+    setPlaybooksError("");
+    setQuery("");
+    setTypeFilter("all");
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setStep(1);
+    setJob(void 0);
+    setActiveIndex(0);
+    setViewMode("result");
+    setStartError(void 0);
+    setStarting(false);
+    setReviewError("");
+    setReviewNotice("");
+    setExportResult(void 0);
+    setConfirmAll(void 0);
+    setConfirmCancel(false);
+    pendingEventsRef.current = [];
+    void loadFiles();
+    void loadPlaybooks();
+    if (!(seed !== void 0 && seed !== null)) void loadState();
+  }, [cwd, loadFiles, loadPlaybooks, loadState]);
+
+  /* 从剧本页「批量运行」进来：预选该剧本并进入第 2 步；消费后通知 App 清掉 seed。 */
+  reactExports.useEffect(() => {
+    if (seed === void 0 || seed === null || typeof seed.playbookId !== "string" || seed.playbookId === "") return;
+    if (playbooks === void 0) return;
+    const book = playbooks.find((item) => item?.id === seed.playbookId);
+    setSource("playbook");
+    setPlaybookId(seed.playbookId);
+    setPlaybookInputs(book === void 0 ? {} : initialPlaybookInputValues(book));
+    setStep(2);
+    setStartError(void 0);
+    onSeedConsumed?.();
+  }, [seed, playbooks, onSeedConsumed]);
+
+  reactExports.useEffect(() => {
+    const off = window.kami.onBatchDocsEvent?.((event) => {
+      if (event === null || typeof event !== "object") return;
+      const buffer = pendingEventsRef.current;
+      buffer.push(event);
+      if (buffer.length > 200) buffer.shift();
+      setJob((prev) => {
+        if (prev === void 0) return prev;
+        return applyBatchEvent(prev, event);
+      });
+    });
+    return () => off?.();
+  }, []);
+
+  const loadedFiles = filesState?.ok === true ? filesState.files : [];
+  const visibleFiles = filterBatchFiles(loadedFiles, { query, typeFilter });
+  const selectedCount = selected.size;
+  const selectionCheck =
+    selectedCount < BATCH_MIN_FILES
+      ? `至少选择 ${BATCH_MIN_FILES} 份文档（当前 ${selectedCount} 份）`
+      : selectedCount > BATCH_MAX_FILES
+        ? `最多选择 ${BATCH_MAX_FILES} 份文档（当前 ${selectedCount} 份）`
+        : "";
+  const selectedPlaybook = Array.isArray(playbooks)
+    ? playbooks.find((book) => book?.id === playbookId)
+    : void 0;
+  const startCheck = canStartBatch({
+    selectedCount,
+    mode,
+    source,
+    instruction,
+    playbook: selectedPlaybook,
+    playbookInputs
+  });
+  const playbookOptions = (Array.isArray(playbooks) ? playbooks : []).map((book) => ({
+    value: book.id,
+    label: book.name
+  }));
+  const playbookInputsList = Array.isArray(selectedPlaybook?.inputs) ? selectedPlaybook.inputs : [];
+  const modeDescription = mode === "report"
+    ? "审阅报告只读：不改原文件；可逐份接受 / 拒绝，并在完成后导出汇总 Markdown。"
+    : "改写结果可逐份接受：.md / .txt 接受会覆盖原文件并先保存旧版本；.docx 生成「<名称>（改写）.docx」新文件，不覆盖原版。";
+
+  const toggleSelected = (path) => {
+    if (selected.has(path)) {
+      const next = new Set(selected);
+      next.delete(path);
+      setSelected(next);
+      setSelectionNotice("");
+      return;
+    }
+    if (selected.size >= BATCH_MAX_FILES) {
+      setSelectionNotice(`最多选择 ${BATCH_MAX_FILES} 份文档，已选满。`);
+      return;
+    }
+    const next = new Set(selected);
+    next.add(path);
+    setSelected(next);
+    setSelectionNotice("");
+  };
+  const selectVisibleFiles = () => {
+    const next = new Set(selected);
+    let skipped = 0;
+    for (const file of visibleFiles) {
+      if (next.has(file.path)) continue;
+      if (next.size >= BATCH_MAX_FILES) {
+        skipped += 1;
+        continue;
+      }
+      next.add(file.path);
+    }
+    setSelected(next);
+    setSelectionNotice(skipped > 0 ? `最多选择 ${BATCH_MAX_FILES} 份文档，还有 ${skipped} 份未选中。` : "");
+  };
+  const clearSelection = () => {
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+  };
+
+  const startJob = async () => {
+    if (starting) return;
+    if (!startCheck.ok) {
+      setStartError({ reason: startCheck.reason, message: startCheck.message });
+      return;
+    }
+    setStarting(true);
+    setStartError(void 0);
+    try {
+      const payload = { paths: [...selected], mode };
+      if (source === "playbook") {
+        const inputs = {};
+        for (const input of playbookInputsList) {
+          if (typeof input?.key !== "string" || input.key === "") continue;
+          const value = playbookInputs[input.key];
+          inputs[input.key] = typeof value === "string" ? value : "";
+        }
+        payload.playbook = { id: selectedPlaybook.id, inputs };
+      } else {
+        payload.instruction = instruction;
+      }
+      const res = await window.kami.batchDocsStart(payload);
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        pendingEventsRef.current = pendingEventsRef.current.filter((event) => event?.jobId === res.jobId);
+        let nextJob = res.job;
+        for (const event of pendingEventsRef.current) nextJob = applyBatchEvent(nextJob, event);
+        pendingEventsRef.current = [];
+        setJob(nextJob);
+        setStep(3);
+        setActiveIndex(0);
+        setViewMode("result");
+        setReviewError("");
+        setReviewNotice("");
+        setExportResult(void 0);
+        setConfirmAll(void 0);
+        setConfirmCancel(false);
+        return;
+      }
+      setStartError({
+        reason: typeof res?.reason === "string" ? res.reason : "error",
+        message:
+          typeof res?.message === "string" && res.message !== ""
+            ? res.message
+            : "开始批量处理失败，请稍后重试。"
+      });
+    } catch (error) {
+      setStartError({ reason: "error", message: errorText(error) });
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const acceptOne = async (index) => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setReviewError("");
+    setReviewNotice("");
+    try {
+      const res = await window.kami.batchDocsAccept({ jobId: job.id, index });
+      if (res?.ok === true) {
+        const acceptedPath = typeof res.acceptedPath === "string" ? res.acceptedPath : "";
+        setReviewNotice(acceptedPath !== "" ? `已接受：${acceptedPath}` : "已接受。");
+      } else {
+        setReviewError(
+          typeof res?.message === "string" && res.message !== "" ? res.message : "接受失败，请重试。"
+        );
+      }
+      await syncJob(job.id);
+    } catch (error) {
+      setReviewError(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const rejectOne = async (index) => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setReviewError("");
+    setReviewNotice("");
+    try {
+      const res = await window.kami.batchDocsReject({ jobId: job.id, index });
+      if (res?.ok === true) setReviewNotice("已拒绝，未写回。");
+      else {
+        setReviewError(
+          typeof res?.message === "string" && res.message !== "" ? res.message : "拒绝失败，请重试。"
+        );
+      }
+      await syncJob(job.id);
+    } catch (error) {
+      setReviewError(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const acceptAll = async () => {
+    if (job === void 0 || actionBusy) return;
+    setConfirmAll(void 0);
+    setActionBusy(true);
+    setReviewError("");
+    setReviewNotice("");
+    try {
+      const res = await window.kami.batchDocsAccept({ jobId: job.id, all: true });
+      if (res?.ok === true) {
+        const results = Array.isArray(res.results) ? res.results : [];
+        const failures = results.filter((item) => item?.ok !== true);
+        if (failures.length > 0) {
+          setReviewError(`有 ${failures.length} 份未接受：${failures[0]?.message ?? "原因未知"}`);
+        } else {
+          setReviewNotice(`已接受 ${results.length} 份。`);
+        }
+      } else {
+        setReviewError(
+          typeof res?.message === "string" && res.message !== "" ? res.message : "全部接受失败，请重试。"
+        );
+      }
+      await syncJob(job.id);
+    } catch (error) {
+      setReviewError(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const rejectAll = async () => {
+    if (job === void 0 || actionBusy) return;
+    setConfirmAll(void 0);
+    setActionBusy(true);
+    setReviewError("");
+    setReviewNotice("");
+    try {
+      const res = await window.kami.batchDocsReject({ jobId: job.id, all: true });
+      if (res?.ok === true) {
+        const results = Array.isArray(res.results) ? res.results : [];
+        const failures = results.filter((item) => item?.ok !== true);
+        if (failures.length > 0) {
+          setReviewError(`有 ${failures.length} 份未拒绝：${failures[0]?.message ?? "原因未知"}`);
+        } else {
+          setReviewNotice(`已拒绝 ${results.length} 份。`);
+        }
+      } else {
+        setReviewError(
+          typeof res?.message === "string" && res.message !== "" ? res.message : "全部拒绝失败，请重试。"
+        );
+      }
+      await syncJob(job.id);
+    } catch (error) {
+      setReviewError(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const exportReport = async () => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setExportResult(void 0);
+    setReviewError("");
+    try {
+      const res = await window.kami.batchDocsExport({ jobId: job.id });
+      if (res?.ok === true) {
+        const next = {
+          ok: true,
+          path: typeof res.path === "string" ? res.path : "",
+          fileName: typeof res.fileName === "string" ? res.fileName : "",
+          bytes: typeof res.bytes === "number" && Number.isFinite(res.bytes) ? res.bytes : 0
+        };
+        setExportResult(next);
+        onToast?.(`已导出汇总：${next.fileName}`, "success");
+      } else {
+        const message =
+          typeof res?.message === "string" && res.message !== "" ? res.message : "导出汇总失败，请重试。";
+        setExportResult({ ok: false, message });
+        onToast?.(`导出失败：${message}`, "error");
+      }
+    } catch (error) {
+      const message = errorText(error);
+      setExportResult({ ok: false, message });
+      onToast?.(`导出失败：${message}`, "error");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const cancelJob = async () => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setReviewError("");
+    try {
+      const res = await window.kami.batchDocsCancel({ jobId: job.id });
+      setConfirmCancel(false);
+      if (res?.ok === false) {
+        setReviewError(
+          typeof res?.message === "string" && res.message !== "" ? res.message : "取消任务失败，请重试。"
+        );
+      }
+      await syncJob(job.id);
+    } catch (error) {
+      setConfirmCancel(false);
+      setReviewError(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const startNewBatch = () => {
+    setJob(void 0);
+    setStep(1);
+    setActiveIndex(0);
+    setViewMode("result");
+    setStartError(void 0);
+    setReviewError("");
+    setReviewNotice("");
+    setExportResult(void 0);
+    setConfirmAll(void 0);
+    setConfirmCancel(false);
+    /* 保留已选文档与筛选，方便在同一批文件上换指令再跑一次。 */
+    setSelectionNotice("");
+    void loadFiles();
+  };
+
+  const renderFileRow = (file) => {
+    const checked = selected.has(file.path);
+    const time = Number.isFinite(file.mtime)
+      ? new Date(file.mtime).toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit"
+        })
+      : "";
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("label", {
+      className: `batch-file-row${checked ? " selected" : ""}`,
+      "data-path": file.path,
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+          type: "checkbox",
+          className: "batch-file-check",
+          checked,
+          onChange: () => toggleSelected(file.path)
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-file-main", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-file-name", title: file.path, children: file.name }),
+          file.dir !== "." && file.dir !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+            className: "batch-file-path",
+            title: file.path,
+            children: file.path
+          })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-file-meta", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-type-badge", children: batchFileTypeLabel(file) }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-file-size", children: formatBatchFileSize(file.size) }),
+          time !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-file-time", children: time })
+        ] })
+      ]
+    }, file.path);
+  };
+
+  const stepOne = filesState === void 0
+    ? /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取工作区文档…" })
+    : filesState.ok !== true
+      ? filesState.reason === "no-workspace"
+        ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
+            title: "还没有选择工作空间",
+            description: "批量文档只处理当前工作区里的文档。请先选择一个工作空间，再回来挑选要处理的文件。"
+          })
+        : /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: filesState.message, onRetry: () => void loadFiles() })
+      : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-intro",
+            children: `从当前工作区选择 ${BATCH_MIN_FILES}–${BATCH_MAX_FILES} 份文档，下一步指定改写或审阅指令。`
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-root-line", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-root-label", children: "工作区：" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+              className: "batch-root",
+              title: filesState.root,
+              children: formatMiddleEllipsis(filesState.root, 56)
+            })
+          ] }),
+          (filesState.truncated || filesState.skipped > 0) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+            className: "batch-notice",
+            role: "status",
+            children: [
+              filesState.truncated ? "另有文件未列出（单次最多列出 200 份）。" : "",
+              filesState.truncated && filesState.skipped > 0 ? " " : "",
+              filesState.skipped > 0 ? `有 ${filesState.skipped} 个目录或文件无法读取，已跳过。` : ""
+            ]
+          }),
+          loadedFiles.length === 0
+            ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
+                title: "工作区里还没有可批量处理的文档",
+                description: "支持 .md / .markdown / .txt 与 .docx。把文档放进工作区后点击刷新即可选择。",
+                action: /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                  type: "button",
+                  className: "mini-btn",
+                  onClick: () => void loadFiles(),
+                  children: "刷新文件列表"
+                })
+              })
+            : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-toolbar", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "batch-search", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(IconSearch, { size: 15, "aria-hidden": "true" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                      type: "search",
+                      className: "batch-search-input",
+                      placeholder: "搜索文档名称或路径…",
+                      "aria-label": "搜索文档",
+                      value: query,
+                      onChange: (event) => setQuery(event.currentTarget.value)
+                    })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+                    className: "seg-toggle batch-type-filter",
+                    role: "group",
+                    "aria-label": "按类型筛选",
+                    children: BATCH_TYPE_FILTERS.map((item) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                      type: "button",
+                      className: `seg-toggle-btn${typeFilter === item.id ? " seg-toggle-active" : ""}`,
+                      "aria-pressed": typeFilter === item.id,
+                      onClick: () => setTypeFilter(item.id),
+                      children: item.label
+                    }, item.id))
+                  }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-toolbar-ops", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                      type: "button",
+                      className: "mini-btn",
+                      disabled: visibleFiles.length === 0,
+                      onClick: selectVisibleFiles,
+                      children: "全选可见"
+                    }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                      type: "button",
+                      className: "mini-btn",
+                      disabled: selectedCount === 0,
+                      onClick: clearSelection,
+                      children: "清空"
+                    })
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-selection-bar", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-selection-count", role: "status", children: [
+                    "已选 ",
+                    selectedCount,
+                    " 份（上限 ",
+                    BATCH_MAX_FILES,
+                    "）"
+                  ] }),
+                  selectionNotice !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+                    className: "batch-selection-notice",
+                    role: "status",
+                    children: selectionNotice
+                  })
+                ] }),
+                visibleFiles.length === 0
+                  ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
+                      title: "没有匹配的文档",
+                      description: "换一个关键词或类型筛选试试。",
+                      action: /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                        type: "button",
+                        className: "mini-btn",
+                        onClick: () => {
+                          setQuery("");
+                          setTypeFilter("all");
+                        },
+                        children: "清空筛选"
+                      })
+                    })
+                  : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "batch-file-list", children: visibleFiles.map(renderFileRow) }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-step-actions", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+                    className: "batch-step-hint",
+                    children: selectionCheck !== "" ? selectionCheck : "确认选择后，在下一步设置运行模式与指令。"
+                  }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                    type: "button",
+                    className: "primary-btn",
+                    disabled: selectionCheck !== "",
+                    onClick: () => {
+                      setStartError(void 0);
+                      setStep(2);
+                    },
+                    children: "下一步"
+                  })
+                ] })
+              ] })
+        ] });
+
+  const stepTwo = /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+      className: "batch-intro",
+      children: `已选 ${selectedCount} 份文档。选择运行模式与指令来源，然后开始批量处理。`
+    }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "batch-card-title", children: "运行模式" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+        className: "seg-toggle",
+        role: "group",
+        "aria-label": "运行模式",
+        children: BATCH_MODE_OPTIONS.map((item) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: `seg-toggle-btn${mode === item.id ? " seg-toggle-active" : ""}`,
+          "aria-pressed": mode === item.id,
+          onClick: () => {
+            setMode(item.id);
+            setStartError(void 0);
+          },
+          children: item.label
+        }, item.id))
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "batch-mode-desc", children: modeDescription })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "batch-card-title", children: "指令来源" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+        className: "seg-toggle",
+        role: "group",
+        "aria-label": "指令来源",
+        children: BATCH_SOURCE_OPTIONS.map((item) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: `seg-toggle-btn${source === item.id ? " seg-toggle-active" : ""}`,
+          "aria-pressed": source === item.id,
+          onClick: () => {
+            setSource(item.id);
+            setStartError(void 0);
+          },
+          children: item.label
+        }, item.id))
+      }),
+      source === "custom"
+        ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field batch-instruction-field", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field-label", htmlFor: "batch-instruction", children: ["指令", /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-required", children: " *" })] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
+              id: "batch-instruction",
+              className: "batch-instruction",
+              rows: 5,
+              placeholder: "例如：把文档整理成「背景 / 要点 / 待办」三部分，控制在 300 字内。",
+              value: instruction,
+              onChange: (event) => {
+                setInstruction(event.currentTarget.value);
+                setStartError(void 0);
+              }
+            })
+          ] })
+        : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-playbook-field", children: [
+            playbooksError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "field-error", role: "alert", children: playbooksError }),
+            playbooks === void 0
+              ? /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取工作区剧本…" })
+              : playbooks.length === 0
+                ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+                    className: "field-hint batch-playbook-empty",
+                    children: "当前工作区还没有剧本。可以先到「剧本」页创建一个，再回来批量运行。"
+                  })
+                : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "field-label", children: ["剧本", /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-required", children: " *" })] }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx(SelectField, {
+                        value: playbookId,
+                        options: playbookOptions,
+                        ariaLabel: "工作区剧本",
+                        placeholder: "选择工作区剧本",
+                        disabled: starting,
+                        onChange: (nextId) => {
+                          const nextBook = playbooks.find((book) => book.id === nextId);
+                          setPlaybookId(nextId);
+                          setPlaybookInputs(nextBook === void 0 ? {} : initialPlaybookInputValues(nextBook));
+                          setStartError(void 0);
+                        }
+                      })
+                    ] }),
+                    selectedPlaybook !== void 0 && typeof selectedPlaybook.description === "string" && selectedPlaybook.description.trim() !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+                      className: "batch-playbook-desc",
+                      children: selectedPlaybook.description
+                    }),
+                    selectedPlaybook === void 0 && playbookId !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+                      className: "batch-warn-note",
+                      children: "选中的剧本已不在工作区，请重新选择或到「剧本」页确认。"
+                    }),
+                    selectedPlaybook !== void 0 && playbookInputsList.length === 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+                      className: "field-hint",
+                      children: "这个剧本没有需要填写的输入项。"
+                    }),
+                    playbookInputsList.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+                      className: "batch-playbook-inputs",
+                      children: playbookInputsList.map((input) => {
+                        const key = input.key;
+                        const required = input.required !== false;
+                        return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "field", children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "field-label", htmlFor: `batch-playbook-${key}`, children: [
+                            input.label,
+                            required && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-required", children: " *" })
+                          ] }),
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", {
+                            id: `batch-playbook-${key}`,
+                            className: "batch-playbook-input",
+                            rows: 2,
+                            placeholder: input.placeholder ?? "",
+                            value: playbookInputs[key] ?? "",
+                            disabled: starting,
+                            onChange: (event) => {
+                              const value = event.currentTarget.value;
+                              setPlaybookInputs((prev) => ({ ...prev, [key]: value }));
+                              setStartError(void 0);
+                            }
+                          })
+                        ] }, key);
+                      })
+                    })
+                  ] })
+          ] })
+    ] }),
+    !startCheck.ok && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "batch-validation", role: "status", children: startCheck.message }),
+    startError !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-error-box", role: "alert", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: startError.message }),
+      startError.reason === "busy" && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        className: "mini-btn",
+        disabled: actionBusy,
+        onClick: () => {
+          setActionBusy(true);
+          void recoverActiveJob().finally(() => setActionBusy(false));
+        },
+        children: "查看正在运行的批量任务"
+      })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-step-actions", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        className: "mini-btn",
+        disabled: starting,
+        onClick: () => {
+          setStartError(void 0);
+          setStep(1);
+        },
+        children: "上一步"
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+        type: "button",
+        className: "primary-btn",
+        disabled: starting || !startCheck.ok,
+        onClick: () => void startJob(),
+        children: starting ? "开始中…" : `开始运行（${selectedCount} 份）`
+      })
+    ] })
+  ] });
+
+  const jobFiles = Array.isArray(job?.files) ? job.files : [];
+  const activeFile = jobFiles[activeIndex] ?? jobFiles[0];
+  const activePosition = activeFile === void 0 ? -1 : jobFiles.indexOf(activeFile);
+  const activeFileIndex =
+    activeFile !== void 0 && Number.isInteger(activeFile.index) ? activeFile.index : activePosition;
+  const counts = job?.counts ?? {};
+  const progress = batchProgress(counts, jobFiles);
+  const jobStatus = typeof job?.status === "string" ? job.status : "";
+  const jobLabel =
+    jobStatus === "running"
+      ? "运行中"
+      : jobStatus === "cancelled"
+        ? "已取消"
+        : jobStatus === "done"
+          ? "处理完成"
+          : jobStatus;
+  const acceptableCount = jobFiles.filter((file) => file?.status === "done").length;
+  const rejectableCount = jobFiles.filter(
+    (file) => file?.status === "done" || file?.status === "stale"
+  ).length;
+  const reportHasResult = jobFiles.some(
+    (file) => typeof file?.resultText === "string" && file.resultText.trim() !== ""
+  );
+  const activeStatus = typeof activeFile?.status === "string" ? activeFile.status : "queued";
+  const activeTone = batchStatusTone(activeStatus);
+  const isDocxRewrite = job?.mode === "rewrite" && activeFile?.ext === ".docx";
+  const canAccept = activeStatus === "done";
+  const canReject = activeStatus === "done" || activeStatus === "stale";
+  const diff = activeFile?.diff;
+  const summary = diff !== void 0 && diff !== null ? batchDiffSummary(diff) : null;
+  const originalText = originalTextFromDiff(diff);
+  const showDiff = viewMode === "diff" && summary !== null;
+  const showOriginal = viewMode === "original" && originalText !== "";
+  const pendingReviewCount = jobFiles.filter((file) => file?.status === "done").length;
+
+  const renderSegments = (segments, fallbackKind) => {
+    const list = Array.isArray(segments) ? segments : [];
+    return list.map((segment, index) => {
+      const kind = typeof segment?.kind === "string" ? segment.kind : fallbackKind ?? "";
+      const text = typeof segment?.text === "string" ? segment.text : "";
+      const className =
+        kind === "del" ? "dc-seg dc-seg-del" : kind === "ins" ? "dc-seg dc-seg-ins" : "batch-diff-seg";
+      return /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className, children: text }, index);
+    });
+  };
+  const renderDiffRow = (row, index) => {
+    if (row === null || typeof row !== "object") return null;
+    const kind = row.kind;
+    const className = diffRowClass(kind);
+    if (kind === "insert") {
+      return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-marker", children: "+" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-text", children: renderSegments(row.right, "ins") })
+      ] }, index);
+    }
+    if (kind === "delete") {
+      return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-marker", children: "−" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-text", children: renderSegments(row.left, "del") })
+      ] }, index);
+    }
+    if (kind === "change") {
+      return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-diff-line batch-diff-line-del", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-marker", children: "−" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-text", children: renderSegments(row.left, "del") })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-diff-line batch-diff-line-ins", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-marker", children: "+" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-text", children: renderSegments(row.right, "ins") })
+        ] })
+      ] }, index);
+    }
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-marker", children: " " }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-text", children: renderSegments(row.left, "same") })
+    ] }, index);
+  };
+
+  const renderJobFileRow = (file, position) => {
+    const status = typeof file?.status === "string" ? file.status : "queued";
+    const tone = batchStatusTone(status);
+    const selectedRow = position === activePosition;
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+      type: "button",
+      className: `batch-job-file${selectedRow ? " selected" : ""}`,
+      "data-status": status,
+      "data-index": position,
+      "aria-pressed": selectedRow,
+      title: file?.relPath ?? file?.name ?? "",
+      onClick: () => {
+        setActiveIndex(position);
+        setViewMode("result");
+        setReviewError("");
+        setReviewNotice("");
+      },
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-job-file-main", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+            className: "batch-job-file-name",
+            children: file?.name ?? file?.relPath ?? "未命名文档"
+          }),
+          typeof file?.relPath === "string" && file.relPath !== file.name && /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+            className: "batch-job-file-path",
+            children: file.relPath
+          })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+          className: `batch-status batch-status-${tone}`,
+          children: batchStatusLabel(status)
+        })
+      ]
+    }, `${file?.index ?? position}-${file?.relPath ?? file?.name ?? position}`);
+  };
+
+  const detail = /* @__PURE__ */ jsxRuntimeExports.jsx("section", {
+    className: "batch-detail",
+    "aria-label": activeFile === void 0 ? "文档详情" : `文档详情：${activeFile.name ?? activeFile.relPath}`,
+    children: activeFile === void 0
+      ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, { title: "还没有选择文档", description: "从左侧选择一份文档查看结果。" })
+      : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-detail-head", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-detail-title-wrap", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("h2", {
+                className: "batch-detail-name",
+                title: activeFile.relPath ?? activeFile.name,
+                children: activeFile.name ?? activeFile.relPath ?? "未命名文档"
+              }),
+              typeof activeFile.relPath === "string" && activeFile.relPath !== activeFile.name && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-detail-path", children: activeFile.relPath })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+              className: `batch-status batch-status-${activeTone}`,
+              "data-status": activeStatus,
+              children: activeStatus === "running"
+                ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [/* @__PURE__ */ jsxRuntimeExports.jsx(Spinner, { size: 10 }), " ", batchStatusLabel(activeStatus)] })
+                : batchStatusLabel(activeStatus)
+            }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-detail-actions", children: [
+              canAccept && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "primary-btn",
+                disabled: actionBusy,
+                onClick: () => void acceptOne(activeFileIndex),
+                children: isDocxRewrite ? "生成新文件" : "接受"
+              }),
+              canReject && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "mini-btn danger",
+                disabled: actionBusy,
+                onClick: () => void rejectOne(activeFileIndex),
+                children: "拒绝"
+              })
+            ] })
+          ] }),
+          activeFile.truncated === true && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-notice",
+            role: "status",
+            children: batchTruncatedText(activeFile.truncatedReason)
+          }),
+          isDocxRewrite && activeStatus === "done" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-docx-note",
+            children: "接受后会生成新的 .docx 文件（「<原名>（改写）.docx」），不覆盖原版。"
+          }),
+          activeStatus === "accepted" && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", {
+            className: "batch-result-note",
+            role: "status",
+            children: job?.mode === "report"
+              ? "已接受（仅记录审阅状态，原文件未改动）。"
+              : [
+                  "已接受",
+                  typeof activeFile.acceptedPath === "string" && activeFile.acceptedPath !== ""
+                    ? `：${activeFile.acceptedPath}`
+                    : "",
+                  isDocxRewrite
+                    ? "（新文件，原版未改动）"
+                    : typeof activeFile.acceptedPath === "string" && activeFile.acceptedPath === activeFile.relPath
+                      ? "（已写回原文件，旧版已保存在文件历史）"
+                      : ""
+                ]
+          }),
+          activeStatus === "rejected" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-result-note",
+            role: "status",
+            children: "已拒绝，未写回任何文件。"
+          }),
+          activeStatus === "stale" && /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+            className: "batch-warn-note",
+            role: "alert",
+            children: activeFile.staleReason ?? "原文已变化，请重新运行后再接受。"
+          }),
+          activeStatus === "failed" && /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+            className: "batch-error-note",
+            role: "alert",
+            children: activeFile.error ?? "处理失败（没有错误说明）。"
+          }),
+          activeStatus === "cancelled" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-result-note",
+            children: "已取消，未处理这份文档。"
+          }),
+          activeStatus === "queued" && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-result-note",
+            children: "排队中，等待处理。"
+          }),
+          activeStatus === "running" && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", {
+            className: "batch-result-note",
+            children: [/* @__PURE__ */ jsxRuntimeExports.jsx(Spinner, { size: 11 }), " 正在生成结果…"]
+          }),
+          activeStatus === "done" && (typeof activeFile.resultText !== "string" || activeFile.resultText === "") && /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+            className: "batch-result-note",
+            children: "没有结果正文。"
+          }),
+          (activeStatus === "done" || activeStatus === "accepted" || activeStatus === "rejected") &&
+            typeof activeFile.resultText === "string" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+              (summary !== null || originalText !== "") && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+                className: "batch-detail-tabs",
+                role: "group",
+                "aria-label": "结果视图",
+                children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                    type: "button",
+                    className: `seg-toggle-btn${!showDiff && !showOriginal ? " seg-toggle-active" : ""}`,
+                    "aria-pressed": !showDiff && !showOriginal,
+                    onClick: () => setViewMode("result"),
+                    children: "结果"
+                  }),
+                  originalText !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                    type: "button",
+                    className: `seg-toggle-btn${showOriginal ? " seg-toggle-active" : ""}`,
+                    "aria-pressed": showOriginal,
+                    onClick: () => setViewMode("original"),
+                    children: "原文"
+                  }),
+                  summary !== null && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                    type: "button",
+                    className: `seg-toggle-btn${showDiff ? " seg-toggle-active" : ""}`,
+                    "aria-pressed": showDiff,
+                    onClick: () => setViewMode("diff"),
+                    children: "差异"
+                  })
+                ]
+              }),
+              showOriginal
+                ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "batch-result-wrap", children: /* @__PURE__ */ jsxRuntimeExports.jsx("pre", {
+                    className: "batch-result-text",
+                    children: originalText
+                  }) })
+                : showDiff && summary !== null
+                ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-diff-wrap", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-diff-head", children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-diff-stats", children: summary.summary }),
+                      summary.truncated && /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+                        className: "batch-diff-truncated",
+                        children: batchTruncatedText(summary.truncatedReason)
+                      })
+                    ] }),
+                    summary.identical
+                      ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "batch-result-note", children: "与原文相比没有差异。" })
+                      : /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+                          className: "batch-diff",
+                          role: "region",
+                          "aria-label": "与原文的差异",
+                          children: (Array.isArray(diff?.rows) ? diff.rows : []).map(renderDiffRow)
+                        })
+                  ] })
+                : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "batch-result-wrap", children: /* @__PURE__ */ jsxRuntimeExports.jsx("pre", {
+                    className: "batch-result-text",
+                    children: activeFile.resultText
+                  }) })
+            ] })
+        ] })
+  });
+
+  const jobHead = job === void 0 ? null : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-head", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-progress", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-progress-line", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+          className: "batch-job-status",
+          "data-status": jobStatus,
+          children: jobLabel
+        }),
+        jobStatus !== "done" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-progress-count", children: [
+          "已完成 ",
+          progress.completed,
+          " / ",
+          progress.total
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-progress-percent", children: [progress.percent, "%"] })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+        className: "batch-progress-track",
+        role: "progressbar",
+        "aria-valuemin": 0,
+        "aria-valuemax": progress.total,
+        "aria-valuenow": progress.completed,
+        "aria-label": "批量处理进度",
+        children: /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+          className: "batch-progress-fill",
+          style: { transform: `scaleX(${progress.total === 0 ? 0 : progress.completed / progress.total})` }
+        })
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-counts", children: [
+        formatBatchCountsText(counts),
+        " · 模式：",
+        job.mode === "report" ? "审阅报告" : "改写"
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "batch-job-head-actions", children: confirmCancel
+      ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-confirm-text", role: "status", children: "确认取消正在运行的批量任务？已完成的文档仍可审阅。" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "mini-btn danger",
+            disabled: actionBusy,
+            onClick: () => void cancelJob(),
+            children: "确认取消"
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "mini-btn",
+            disabled: actionBusy,
+            onClick: () => setConfirmCancel(false),
+            children: "继续运行"
+          })
+        ] })
+      : jobStatus === "running"
+        ? /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "mini-btn danger",
+            disabled: actionBusy,
+            onClick: () => setConfirmCancel(true),
+            children: "取消运行"
+          })
+        : /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+            type: "button",
+            className: "mini-btn",
+            disabled: actionBusy,
+            onClick: startNewBatch,
+            children: "新建批量任务"
+          }) })
+  ] });
+
+  const jobFoot = job === void 0 ? null : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-foot", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-foot-text", children: [
+        job.mode === "rewrite" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "batch-foot-summary", children: ["已接受 ", typeof counts?.accepted === "number" ? counts.accepted : 0, " 份"] }),
+        job.mode === "report" && reportHasResult && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-foot-summary", children: exportResult?.ok ? "已导出汇总，可再次导出" : "已有审阅结果，可导出汇总 Markdown" }),
+        reviewNotice !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-foot-notice", role: "status", children: reviewNotice })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-job-foot-actions", children: [
+        confirmAll === "accept"
+          ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-confirm-text", role: "status", children: "确认接受全部可接受的结果？" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "primary-btn",
+                disabled: actionBusy,
+                onClick: () => void acceptAll(),
+                children: actionBusy ? "处理中…" : "确认全部接受"
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "mini-btn",
+                disabled: actionBusy,
+                onClick: () => setConfirmAll(void 0),
+                children: "取消"
+              })
+            ] })
+          : acceptableCount > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "mini-btn",
+              disabled: actionBusy,
+              onClick: () => setConfirmAll("accept"),
+              children: "全部接受"
+            }),
+        confirmAll === "reject"
+          ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-confirm-text", role: "status", children: "确认拒绝全部已完成的结果？" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "mini-btn danger",
+                disabled: actionBusy,
+                onClick: () => void rejectAll(),
+                children: actionBusy ? "处理中…" : "确认全部拒绝"
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "mini-btn",
+                disabled: actionBusy,
+                onClick: () => setConfirmAll(void 0),
+                children: "取消"
+              })
+            ] })
+          : rejectableCount > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+              type: "button",
+              className: "mini-btn danger",
+              disabled: actionBusy,
+              onClick: () => setConfirmAll("reject"),
+              children: "全部拒绝"
+            }),
+        job.mode === "report" && reportHasResult && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: pendingReviewCount > 0 ? "mini-btn" : "primary-btn",
+          disabled: actionBusy,
+          onClick: () => void exportReport(),
+          children: actionBusy ? "处理中…" : "导出汇总"
+        })
+      ] })
+    ] }),
+    exportResult !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+      className: `batch-export-result${exportResult.ok ? "" : " batch-export-error"}`,
+      role: exportResult.ok ? "status" : "alert",
+      children: exportResult.ok
+        ? `已导出汇总：${exportResult.fileName !== "" ? exportResult.fileName : exportResult.path}` +
+          (exportResult.path !== "" && exportResult.path !== exportResult.fileName ? `（${exportResult.path}，${formatBatchFileSize(exportResult.bytes)}）` : `（${formatBatchFileSize(exportResult.bytes)}）`)
+        : exportResult.message
+    })
+  ] });
+
+  const stepThree = job === void 0
+    ? /* @__PURE__ */ jsxRuntimeExports.jsx(EmptyState, {
+        title: "还没有批量任务",
+        description: "先回到第 1 步选择文档并开始运行。",
+        action: /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: "mini-btn",
+          onClick: () => setStep(1),
+          children: "回到选文档"
+        })
+      })
+    : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", {
+          className: "batch-intro",
+          children: jobStatus === "running"
+            ? "批量处理按顺序逐份进行，可以随时取消；已完成的文档仍可审阅。"
+            : job.mode === "report"
+              ? "本次批量处理已结束，可逐份接受 / 拒绝；审阅报告可导出汇总 Markdown。"
+              : "本次批量处理已结束，可逐份接受 / 拒绝；.md / .txt 接受会写回原文件，.docx 会生成新文件。"
+        }),
+        jobHead,
+        reviewError !== "" && /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+          className: "batch-error-box",
+          role: "alert",
+          children: reviewError
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "batch-review-grid", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+            className: "batch-job-files",
+            role: "group",
+            "aria-label": "待处理文档",
+            children: jobFiles.length === 0
+              ? /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "batch-result-note", children: "没有文档。" })
+              : jobFiles.map(renderJobFileRow)
+          }),
+          detail
+        ] }),
+        jobFoot
+      ] });
+
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("main", {
+    className: "settings batch-page",
+    "data-batch-page": true,
+    "data-batch-step": step,
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-head", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: "bar-btn",
+          "aria-label": "返回",
+          onClick: onClose,
+          children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 17 })
+        }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "批量文档" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "bar-spacer" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "settings-body batch-body", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("ol", { className: "batch-steps", "aria-label": "批量文档步骤", children: BATCH_STEP_ITEMS.map((item) => {
+          const current = step === item.id;
+          const done = step > item.id;
+          return /* @__PURE__ */ jsxRuntimeExports.jsxs("li", {
+            className: `batch-step${current ? " batch-step-current" : ""}${done ? " batch-step-done" : ""}`,
+            "aria-current": current ? "step" : void 0,
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-step-no", children: done ? /* @__PURE__ */ jsxRuntimeExports.jsx(IconCheck, { size: 12 }) : item.id }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "batch-step-label", children: item.label })
+            ]
+          }, item.id);
+        }) }),
+        step === 1 && stepOne,
+        step === 2 && stepTwo,
+        step === 3 && stepThree
+      ] })
+    ]
+  });
 }
 
 function Toast({ messages, onDismiss }) {
@@ -82406,6 +83747,7 @@ function paletteActionEntries(ctx) {
     { id: "action:skills", title: "打开专家 · 技能 · 连接器", keywords: ["专家", "技能", "连接器", "mcp", "skills"], run: ctx.openSkills },
     { id: "action:automations", title: "打开自动化", keywords: ["自动化", "定时", "任务", "automation"], run: ctx.openAutomations },
     { id: "action:playbooks", title: "打开剧本", subtitle: "把常用步骤与输入项保存成剧本，一键运行", keywords: ["剧本", "playbook", "脚本", "模板"], run: ctx.openPlaybooks },
+    { id: "action:batch-docs", title: "打开批量文档", subtitle: "选多份文档，按指令改写或生成审阅报告", keywords: ["批量", "文档", "工作台", "改写", "审阅", "batch", "docs"], run: ctx.openBatchDocs },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -85112,6 +86454,20 @@ function App() {
     if (book === void 0 || book === null) return;
     setPlaybookRunTarget(book);
   }, []);
+  /* 批量文档工作台（#737）：独立页面；从剧本卡片「批量运行」进来时经
+     batchDocsSeed 传递预选剧本，页面消费后由 clearBatchDocsSeed 清空。 */
+  const [batchDocsSeed, setBatchDocsSeed] = reactExports.useState(void 0);
+  const clearBatchDocsSeed = reactExports.useCallback(() => setBatchDocsSeed(void 0), []);
+  const openBatchDocs = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("batch-docs");
+  }, [view]);
+  const openBatchDocsWithPlaybook = reactExports.useCallback((book) => {
+    if (book === void 0 || book === null || typeof book.id !== "string" || book.id === "") return;
+    setBatchDocsSeed({ playbookId: book.id });
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("batch-docs");
+  }, [view]);
   const handlePlaybookRan = reactExports.useCallback(() => {
     setPlaybookRunTarget(void 0);
     setView("chat");
@@ -85262,6 +86618,7 @@ function App() {
       openSkills: () => openSkillsAt("skills"),
       openAutomations,
       openPlaybooks,
+      openBatchDocs,
       openCompare,
       openPlanBook
     });
@@ -85379,7 +86736,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -85565,6 +86922,7 @@ function App() {
         onOpenSkills: () => setView("skills"),
         onOpenAutomations: openAutomations,
         onOpenPlaybooks: openPlaybooks,
+        onOpenBatchDocs: openBatchDocs,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -85794,7 +87152,18 @@ function App() {
         onClose: () => setView(returnView),
         onToast: showToast,
         onRunPlaybook: openPlaybookRun,
+        onBatchRun: openBatchDocsWithPlaybook,
         onChanged: reloadPlaybooks
+      }
+    ),
+    view === "batch-docs" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      BatchDocsView,
+      {
+        cwd: conversation.state.cwd,
+        seed: batchDocsSeed,
+        onSeedConsumed: clearBatchDocsSeed,
+        onClose: () => setView(returnView),
+        onToast: showToast
       }
     ),
     view === "compare" && /* @__PURE__ */ jsxRuntimeExports.jsx(

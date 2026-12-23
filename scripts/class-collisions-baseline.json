@@ -395,6 +395,10 @@
     "DataManagementSection",
     "PromptPreviewSection"
   ],
+  "seg-toggle": [
+    "BatchDocsView",
+    "ExpressionPrefsSection"
+  ],
   "send-btn": [
     "CompareView",
     "Composer"
