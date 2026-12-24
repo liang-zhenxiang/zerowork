@@ -459,6 +459,11 @@ async function searchSessionFiles(query, limit, options) {
     if (options.excludeSessionId !== void 0 && found.sessionId === options.excludeSessionId) {
       continue;
     }
+    /* #761 第六十一轮 F5：检索范围过滤——限定工作区时跳过其他会话
+       （cwd 精确比较，大小写敏感按平台惯例；空 = 不过滤）。 */
+    if (typeof options.cwd === "string" && options.cwd !== "" && found.cwd !== options.cwd) {
+      continue;
+    }
     hits.push({
       sessionId: found.sessionId,
       title: found.title,
@@ -4042,9 +4047,11 @@ async function createHost(bucket, sessionManager) {
        * pristine 桶 adopt 后拿到的就是真值。
        */
       conversationSearchExtensionFactory({
-        searchSessions: (query, limit) => searchSessionFiles(query, limit, {
+        searchSessions: (query, limit, options = {}) => searchSessionFiles(query, limit, {
           sessionsDir: getSessionsDir(),
-          ...bucket.sessionId === "" ? {} : { excludeSessionId: bucket.sessionId }
+          ...bucket.sessionId === "" ? {} : { excludeSessionId: bucket.sessionId },
+          /* #761 第六十一轮 F5：限定工作区（cwd 精确匹配，空 = 不过滤）。 */
+          ...(typeof options.cwd === "string" && options.cwd !== "" ? { cwd: options.cwd } : {})
         })
       }),
       /*
@@ -5534,7 +5541,9 @@ const handlers = {
     return searchSessionMessages(query, {
       sessionsDir: getSessionsDir(),
       limit: typeof options?.limit === "number" ? options.limit : void 0,
-      hitsPerSession: typeof options?.hitsPerSession === "number" ? options.hitsPerSession : void 0
+      hitsPerSession: typeof options?.hitsPerSession === "number" ? options.hitsPerSession : void 0,
+      /* #761 第六十一轮 F5：限定工作区（cwd 精确匹配，空 = 不过滤）。 */
+      ...(typeof options?.cwd === "string" && options.cwd !== "" ? { cwd: options.cwd } : {})
     });
   },
   /*
