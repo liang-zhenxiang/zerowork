@@ -66,6 +66,15 @@ import {
 } from "./playbooks.js";
 import { composeAutomationPlaybookPrompt, composePlaybookRun } from "./playbook-run.js";
 import {
+  deleteTemplate,
+  importTemplate,
+  listTemplates,
+  previewTemplate,
+  readTemplate,
+  saveTemplate,
+} from "./doc-templates.js";
+import { generateTemplates } from "./template-runner.js";
+import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
 	previewMatchingFiles,
@@ -5280,6 +5289,33 @@ async function safeBatchDocsCall(action, fn) {
   }
 }
 
+/* 文档模板工坊的工作区根：与批量文档同口径（没选工作区 / 临时任务目录不算工作区）。 */
+function templateWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return cwd;
+}
+
+function templateNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 模板工坊 IPC 的兜底：意外异常也不许抛到渲染层。 */
+async function safeTemplateCall(action, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "template_error", action, message });
+    return { ok: false, reason: "internal-error", message: `${action}失败：${message}` };
+  }
+}
+
 /*
  * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
  * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
@@ -5827,6 +5863,92 @@ const handlers = {
         });
       }
       return exported;
+    }),
+  /* ── 文档模板工坊（#755）──────────────────────────────────────── */
+  [INVOKE.templatesList]: async () =>
+    safeTemplateCall("列出模板", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const listed = await listTemplates({ cwd: root });
+      if (!listed.ok) return listed;
+      return { ...listed, root, hasWorkspace: true };
+    }),
+  [INVOKE.templatesRead]: async ([input]) =>
+    safeTemplateCall("读取模板", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      return readTemplate({ cwd: root, id: payload.id });
+    }),
+  [INVOKE.templatesSave]: async ([input]) =>
+    safeTemplateCall("保存模板", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const saved = await saveTemplate({ ...payload, cwd: root });
+      if (saved.ok) {
+        eventLog.append({
+          kind: "template_saved",
+          id: saved.template.id,
+          name: saved.template.name,
+          updated: saved.updated === true
+        });
+      }
+      return saved;
+    }),
+  [INVOKE.templatesImport]: async ([input]) =>
+    safeTemplateCall("导入模板", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const imported = await importTemplate({ ...payload, cwd: root });
+      if (imported.ok) {
+        eventLog.append({
+          kind: "template_imported",
+          id: imported.template.id,
+          name: imported.template.name
+        });
+      }
+      return imported;
+    }),
+  [INVOKE.templatesDelete]: async ([input]) =>
+    safeTemplateCall("删除模板", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const id = typeof input === "string" ? input : typeof input === "object" && input !== null ? input.id : void 0;
+      const deleted = await deleteTemplate({ cwd: root, id });
+      if (deleted.ok) eventLog.append({ kind: "template_deleted", id: deleted.id });
+      return deleted;
+    }),
+  [INVOKE.templatesPreview]: async ([input]) =>
+    safeTemplateCall("预览模板", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      return previewTemplate({ cwd: root, id: payload.id, values: payload.values });
+    }),
+  [INVOKE.templatesGenerate]: async ([input]) =>
+    safeTemplateCall("生成模板文档", async () => {
+      const root = templateWorkspaceRoot();
+      if (root === void 0) return templateNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const generated = await generateTemplates(
+        { ...payload, cwd: root },
+        { engineDir: join(getResourcesDir(), "docx-engine"), homeDir: homedir() }
+      );
+      if (generated.ok) {
+        eventLog.append({
+          kind: "template_generated",
+          templateId: generated.templateId,
+          outputDir: generated.outputDir,
+          count: generated.count,
+          totalBytes: generated.totalBytes
+        });
+      } else {
+        // 失败只记原因，不记字段值或 CSV 内容。
+        eventLog.append({ kind: "template_generate_failed", templateId: payload.id, reason: generated.reason });
+      }
+      return generated;
     }),
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   [INVOKE.automationList]: async () => automationStore.list(),

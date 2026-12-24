@@ -967,6 +967,33 @@ const INVOKE = {
   batchDocsReject: "batch-docs:reject",
   /** 导出 report 模式的汇总 Markdown 到工作区：入参 `{ jobId }`。 */
   batchDocsExport: "batch-docs:export",
+  /* ── 文档模板工坊（#755）─────────────────────────────────────────── */
+  /**
+   * 列出当前工作区的模板：`{ ok:true, templates, unloaded, warnings, root, hasWorkspace }`。
+   * 空工作区 / 临时任务目录回 `{ ok:false, reason:"no-workspace", message }`。
+   */
+  templatesList: "templates:list",
+  /**
+   * 读取一份模板（含字段与正文/提取文本）：入参 `{ id }`。
+   * 成功 `{ ok:true, template }`；失败 `{ ok:false, reason, message }`。
+   */
+  templatesRead: "templates:read",
+  /**
+   * 新建或编辑模板：入参 `{ id?, name, description?, outputPattern?, fields?, ext?, body? }`。
+   * 文本模板可写正文；已有模板编辑正文前先存旧版本；`.docx` 模板只更新元数据。
+   */
+  templatesSave: "templates:save",
+  /** 从工作区导入 `.docx/.md/.txt` 作为模板：入参 `{ sourcePath, name?, description?, outputPattern? }`。 */
+  templatesImport: "templates:import",
+  /** 删除模板正文与侧车元数据：入参 `{ id }`；不动已生成文件与版本历史。 */
+  templatesDelete: "templates:delete",
+  /** 文本预览：入参 `{ id, values }`，成功 `{ ok:true, text }`（docx 为文本预览，不是版式预览）。 */
+  templatesPreview: "templates:preview",
+  /**
+   * 从模板生成：入参 `{ id, source?:"manual"|"csv", values?, csvText?, outputDir?, pattern? }`。
+   * 先校验全部行 → 暂存渲染 → 排他提交；失败不留半成品、不覆盖已有文件。
+   */
+  templatesGenerate: "templates:generate",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
