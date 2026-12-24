@@ -1,0 +1,31 @@
+{
+  "id": "template-studio",
+  "name": "template-studio",
+  "title": "文档模板工坊 —— v0.44",
+  "description": "v0.44 主题：把固定格式办公文档做成可复用模板，填表单或导入 CSV 批量生成工作区文档",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-24",
+  "completedAt": "2026-12-25",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-24-template-studio-core",
+    "12-24-template-studio-engine",
+    "12-24-template-studio-ui",
+    "12-24-template-studio-e2e"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

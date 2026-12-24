@@ -23,8 +23,8 @@
 
 ## 验收
 
-- [ ] `tests/e2e/template-studio.mjs` 接入 `test:gui` 并在 CI 真实跑过
-- [ ] 文档与 ADR 与实现一致；CHANGELOG 写入 `[Unreleased]`
+- [x] `tests/e2e/template-studio.mjs` 接入 `test:gui` 并在 CI 真实跑过
+- [x] 文档与 ADR 与实现一致；CHANGELOG 写入 `[Unreleased]`
 
 ## 入手位置
 

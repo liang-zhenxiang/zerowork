@@ -30,10 +30,10 @@
 
 ## 验收
 
-- [ ] `tests/unit/doc-template-engine.test.mjs` 覆盖存储、边界/符号链接、保存版本、导入删除、
+- [x] `tests/unit/doc-template-engine.test.mjs` 覆盖存储、边界/符号链接、保存版本、导入删除、
       预览、批量生成先校验后提交、失败无半成品、重名不覆盖、审计不含字段值
-- [ ] docx 引擎测试：跨同格式 run、多处出现、特殊字符转义、换行、跨格式拒绝、其他条目不变
-- [ ] IPC 通道测试与 `npm run lint:all`、`check:unicode` 通过
+- [x] docx 引擎测试：跨同格式 run、多处出现、特殊字符转义、换行、跨格式拒绝、其他条目不变
+- [x] IPC 通道测试与 `npm run lint:all`、`check:unicode` 通过
 
 ## 入手位置
 
