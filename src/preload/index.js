@@ -702,6 +702,21 @@ const INVOKE = {
   batchDocsReject: "batch-docs:reject",
   /** 导出 report 模式的汇总 Markdown 到工作区（入参 `{ jobId }`）。 */
   batchDocsExport: "batch-docs:export",
+  /* ── 文档模板工坊（与 shared/ipc.js 手工副本同步）──────────────── */
+  /** 列出当前工作区模板（无工作区回 no-workspace 失败）。 */
+  templatesList: "templates:list",
+  /** 读取一份模板（含字段与提取文本）。 */
+  templatesRead: "templates:read",
+  /** 新建或编辑模板（文本模板可写正文；docx 只更新元数据）。 */
+  templatesSave: "templates:save",
+  /** 从工作区导入文档作为模板。 */
+  templatesImport: "templates:import",
+  /** 删除模板正文与元数据。 */
+  templatesDelete: "templates:delete",
+  /** 文本预览（docx 为提取文本预览）。 */
+  templatesPreview: "templates:preview",
+  /** 从模板批量生成文档（先校验 → 暂存 → 排他提交）。 */
+  templatesGenerate: "templates:generate",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1070,6 +1085,13 @@ const bridge = {
   batchDocsAccept: (input) => ipcRenderer.invoke(INVOKE.batchDocsAccept, input),
   batchDocsReject: (input) => ipcRenderer.invoke(INVOKE.batchDocsReject, input),
   batchDocsExport: (input) => ipcRenderer.invoke(INVOKE.batchDocsExport, input),
+  templatesList: () => ipcRenderer.invoke(INVOKE.templatesList),
+  templatesRead: (input) => ipcRenderer.invoke(INVOKE.templatesRead, input),
+  templatesSave: (input) => ipcRenderer.invoke(INVOKE.templatesSave, input),
+  templatesImport: (input) => ipcRenderer.invoke(INVOKE.templatesImport, input),
+  templatesDelete: (input) => ipcRenderer.invoke(INVOKE.templatesDelete, input),
+  templatesPreview: (input) => ipcRenderer.invoke(INVOKE.templatesPreview, input),
+  templatesGenerate: (input) => ipcRenderer.invoke(INVOKE.templatesGenerate, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),

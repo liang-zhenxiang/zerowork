@@ -76,6 +76,25 @@ describe("IPC 通道常量", () => {
 		expect(preloadSource).toContain("onBatchDocsEvent:");
 	});
 
+	it("模板工坊的 7 条通道已登记（#755）", () => {
+		const expected = {
+			templatesList: "templates:list",
+			templatesRead: "templates:read",
+			templatesSave: "templates:save",
+			templatesImport: "templates:import",
+			templatesDelete: "templates:delete",
+			templatesPreview: "templates:preview",
+			templatesGenerate: "templates:generate",
+		};
+		for (const [key, channel] of Object.entries(expected)) {
+			expect(INVOKE[key], key).toBe(channel);
+		}
+		const preloadSource = readFileSync(new URL("../../src/preload/index.js", import.meta.url), "utf8");
+		for (const key of Object.keys(expected)) {
+			expect(preloadSource, `preload 缺少 ${key}`).toContain(`${key}:`);
+		}
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");
