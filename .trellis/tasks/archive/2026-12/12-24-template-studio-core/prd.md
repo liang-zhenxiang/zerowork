@@ -21,9 +21,9 @@
 
 ## 验收
 
-- [ ] `tests/unit/doc-template-core.test.mjs` 覆盖上述所有规则与边界
-- [ ] 不启动 Electron、不读真实工作区、不调模型
-- [ ] `npm run check:unicode`、`npm run lint:all` 通过
+- [x] `tests/unit/doc-template-core.test.mjs` 覆盖上述所有规则与边界
+- [x] 不启动 Electron、不读真实工作区、不调模型
+- [x] `npm run check:unicode`、`npm run lint:all` 通过
 
 ## 入手位置
 

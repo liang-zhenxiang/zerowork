@@ -23,10 +23,10 @@
 
 ## 验收
 
-- [ ] `tests/unit/template-studio-ui-core.test.mjs` 通过
-- [ ] `npm run test:gui:template-studio` 真实 Electron 通过并产出浅/深截图
-- [ ] 既有 `playbook` / `palette` / `batch-docs` 等 GUI 回归通过
-- [ ] `build && check:renderer-assets`、`check:unicode`、`lint:all` 通过
+- [x] `tests/unit/template-studio-ui-core.test.mjs` 通过
+- [x] `npm run test:gui:template-studio` 真实 Electron 通过并产出浅/深截图
+- [x] 既有 `playbook` / `palette` / `batch-docs` 等 GUI 回归通过
+- [x] `build && check:renderer-assets`、`check:unicode`、`lint:all` 通过
 
 ## 入手位置
 
