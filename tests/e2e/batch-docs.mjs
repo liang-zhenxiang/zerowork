@@ -90,6 +90,25 @@ const clickText = async (selector, text) => {
 	return clicked;
 };
 
+/** 等按钮可点再点：状态事件先于 actionBusy 复位到达时，直接 click 会扑空。 */
+const clickTextWhenEnabled = async (selector, text, desc = `「${text}」可点`) => {
+	await waitUntil(
+		() =>
+			win.evaluate(
+				({ selector, text }) => {
+					const node = [...document.querySelectorAll(selector)].find(
+						(el) => (el.textContent ?? "").trim() === text,
+					);
+					if (node === undefined || node.disabled === true) return false;
+					node.click();
+					return true;
+				},
+				{ selector, text },
+			),
+		{ timeout: 10_000, desc },
+	);
+};
+
 const openNav = async (label) => {
 	const clicked = await win.evaluate((text) => {
 		const btn = [...document.querySelectorAll(".sidebar-nav button")].find(
@@ -174,15 +193,7 @@ const clickJobFile = async (name) => {
 };
 
 const clickDetailAction = async (label) => {
-	const clicked = await win.evaluate((label) => {
-		const btn = [...document.querySelectorAll(".batch-detail-actions button")].find(
-			(el) => (el.textContent ?? "").trim() === label,
-		);
-		if (!btn || btn.disabled === true) return false;
-		btn.click();
-		return true;
-	}, label);
-	assert.ok(clicked, `详情操作「${label}」不可点`);
+	await clickTextWhenEnabled(".batch-detail-actions button", label, `详情操作「${label}」可点`);
 };
 
 const waitJobFileStatus = (name, status) =>
@@ -673,7 +684,7 @@ await h.check("⑥ 导出汇总：工作区出现汇总 Markdown，重名追加�
 		if (first) first.click();
 	});
 	const before = new Set(readdirSync(cwd));
-	assert.equal(await clickText(".batch-job-foot-actions .primary-btn", "导出汇总"), true, "「导出汇总」不可点");
+	await clickTextWhenEnabled(".batch-job-foot-actions .primary-btn", "导出汇总");
 	const result = await waitUntil(
 		() =>
 			win.evaluate(() => {
@@ -701,7 +712,7 @@ await h.check("⑥ 导出汇总：工作区出现汇总 Markdown，重名追加�
 	assert.ok(existsSync(join(cwd, exported)), "导出的汇总文件应存在");
 
 	// 同一分钟内再导出一次：重名不覆盖，追加（2）。
-	assert.equal(await clickText(".batch-job-foot-actions .primary-btn", "导出汇总"), true, "第二次「导出汇总」不可点");
+	await clickTextWhenEnabled(".batch-job-foot-actions .primary-btn", "导出汇总", "第二次「导出汇总」可点");
 	const exportedSecond = await waitUntil(
 		() => {
 			const fresh = readdirSync(cwd).filter(
@@ -765,11 +776,7 @@ await h.check("⑦ 浅色 / 深色截图，窄窗口折列不横向溢出", asyn
 /* ── ⑧ rewrite 模式 + 工作区剧本：接受写回 / 拒绝不改 / 过期拒写 ────── */
 await h.check("⑧ rewrite + 工作区剧本：接受写回并存旧版本、拒绝不改、过期拒写", async () => {
 	writeFileSync(join(cwd, FILE_C), ORIGINAL_C, "utf8");
-	assert.equal(
-		await clickText(".batch-job-head-actions .mini-btn", "新建批量任务"),
-		true,
-		"「新建批量任务」不可点",
-	);
+	await clickTextWhenEnabled(".batch-job-head-actions .mini-btn", "新建批量任务");
 	await waitBatchPage(1);
 	await waitThreeFileNames();
 	// 新建批量任务保留上一批已选文档与筛选。
@@ -911,11 +918,7 @@ await h.check("⑧ rewrite + 工作区剧本：接受写回并存旧版本、拒
 
 /* ── ⑨ 无可用模型：开始前给出可读错误，不创建作业 ───────────────────── */
 await h.check("⑨ 模型不可用：开始前显示可读错误与设置指引，不发请求", async () => {
-	assert.equal(
-		await clickText(".batch-job-head-actions .mini-btn", "新建批量任务"),
-		true,
-		"「新建批量任务」不可点",
-	);
+	await clickTextWhenEnabled(".batch-job-head-actions .mini-btn", "新建批量任务");
 	await waitBatchPage(1);
 	await waitThreeFileNames();
 	assert.equal(await clickText(".batch-step-actions .primary-btn", "下一步"), true, "下一步不可点");

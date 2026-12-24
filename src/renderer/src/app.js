@@ -13133,6 +13133,12 @@ const IconBatchDocs = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p,
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M16 3v4h4" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M4 7v12a2 2 0 0 0 2 2h9" })
 ] });
+/* 模板工坊：带侧栏的版式框 —— 「模板 = 固定结构的文档」，与批量文档的叠放文档区分开。 */
+const IconTemplateStudio = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("rect", { x: "3.5", y: "4", width: "17", height: "16", rx: "2" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3.5 9h17M9 9v11" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M12.5 12.5h4.5M12.5 16h3" })
+] });
 /* 计划书行内动作：执行（实心三角）。「更多」复用上面的 IconMore。 */
 const IconPlay = (p) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { ...p, children: /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 5.5v13l11-6.5z", fill: "currentColor", stroke: "none" }) });
 const IconAlert = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
@@ -13396,6 +13402,7 @@ const NAV_ITEMS$1 = [
   { icon: IconAutomation, label: "自动化", ready: true, view: "automations" },
   { icon: IconPlan, label: "剧本", ready: true, view: "playbooks" },
   { icon: IconBatchDocs, label: "批量文档", ready: true, view: "batch-docs" },
+  { icon: IconTemplateStudio, label: "模板工坊", ready: true, view: "template-studio" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13542,6 +13549,7 @@ function Sidebar({
   onOpenAutomations,
   onOpenPlaybooks,
   onOpenBatchDocs,
+  onOpenTemplateStudio,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -15005,6 +15013,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
         else if (label === "自动化") onOpenAutomations();
         else if (label === "剧本") onOpenPlaybooks();
         else if (label === "批量文档") onOpenBatchDocs();
+        else if (label === "模板工坊") onOpenTemplateStudio();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32680,6 +32689,28 @@ import {
 	formatBatchFileSize,
 	originalTextFromDiff
 } from "./batch-docs-core.js";
+// 文档模板工坊的界面侧纯逻辑（#756）：筛选 / 字段草稿 / CSV 预览 / 草稿校验 /
+// 输出文件名预览都在 template-studio-core.js，单测直接 import 它。
+import {
+	TEMPLATE_EXTENSIONS,
+	TEMPLATE_STUDIO_SAMPLES,
+	TEMPLATE_STUDIO_STEPS,
+	detectPlaceholderKeys,
+	fieldChips,
+	filterTemplates,
+	formatBytes as formatTemplateBytes,
+	initialFieldValues,
+	mergeDetectedFields,
+	newTemplateDraft,
+	predictOutputNames,
+	previewCsvData,
+	templateResultSummary,
+	templateToDraft,
+	templateTypeKind,
+	templateTypeLabel,
+	validateFieldForm,
+	validateTemplateDraft
+} from "./template-studio-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -83651,6 +83682,889 @@ function BatchDocsView({ cwd, seed, onSeedConsumed, onClose, onToast }) {
   });
 }
 
+/* ── 文档模板工坊（#756）：三步工作台（选模板 / 填数据 / 预览与生成）──────────
+ * 纯逻辑（筛选 / 字段草稿 / CSV 预览 / 草稿校验 / 输出文件名预览）在
+ * template-studio-core.js；这里只负责摆位置与接线。所有失败都显示可读文案。
+ * 模板生成是确定性的，不调模型：没有模型也能用。
+ */
+const templateJsx = jsxRuntimeExports.jsx;
+const templateJsxs = jsxRuntimeExports.jsxs;
+
+function templateExtOfFile(name) {
+  const text = String(name ?? "");
+  const dot = text.lastIndexOf(".");
+  return dot > 0 ? text.slice(dot).toLowerCase() : "";
+}
+
+function TemplateStudioView({ cwd, onClose, onToast }) {
+  const [listState, setListState] = reactExports.useState(void 0);
+  const [query, setQuery] = reactExports.useState("");
+  const [step, setStep] = reactExports.useState(1);
+  const [selectedId, setSelectedId] = reactExports.useState("");
+  const [template, setTemplate] = reactExports.useState(void 0);
+  const [templateLoading, setTemplateLoading] = reactExports.useState(false);
+  const [templateError, setTemplateError] = reactExports.useState("");
+  const [editor, setEditor] = reactExports.useState(void 0);
+  const [editorError, setEditorError] = reactExports.useState("");
+  const [editorSaving, setEditorSaving] = reactExports.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState("");
+  const [deleteBusy, setDeleteBusy] = reactExports.useState(false);
+  const [importOpen, setImportOpen] = reactExports.useState(false);
+  const [importState, setImportState] = reactExports.useState(void 0);
+  const [importingPath, setImportingPath] = reactExports.useState("");
+  const [importError, setImportError] = reactExports.useState("");
+  const [notice, setNotice] = reactExports.useState("");
+  const [source, setSource] = reactExports.useState("manual");
+  const [fieldValues, setFieldValues] = reactExports.useState({});
+  const [fieldErrorKey, setFieldErrorKey] = reactExports.useState("");
+  const [csvText, setCsvText] = reactExports.useState("");
+  const [csvFileError, setCsvFileError] = reactExports.useState("");
+  const [outputDir, setOutputDir] = reactExports.useState("生成");
+  const [outputPattern, setOutputPattern] = reactExports.useState("");
+  const [stepError, setStepError] = reactExports.useState("");
+  const [preview, setPreview] = reactExports.useState(void 0);
+  const [previewLoading, setPreviewLoading] = reactExports.useState(false);
+  const [previewError, setPreviewError] = reactExports.useState("");
+  const [generating, setGenerating] = reactExports.useState(false);
+  const [generateError, setGenerateError] = reactExports.useState("");
+  const [result, setResult] = reactExports.useState(void 0);
+
+  const loadList = reactExports.useCallback(async () => {
+    setListState(void 0);
+    try {
+      const res = await window.kami.templatesList?.();
+      if (res?.ok === true) {
+        setListState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          templates: Array.isArray(res.templates) ? res.templates : [],
+          unloaded: Array.isArray(res.unloaded) ? res.unloaded : [],
+          warnings: Array.isArray(res.warnings) ? res.warnings : []
+        });
+      } else {
+        setListState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取模板失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setListState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  reactExports.useEffect(() => {
+    setQuery("");
+    setStep(1);
+    setSelectedId("");
+    setTemplate(void 0);
+    setTemplateLoading(false);
+    setTemplateError("");
+    setEditor(void 0);
+    setEditorError("");
+    setEditorSaving(false);
+    setConfirmDeleteId("");
+    setDeleteBusy(false);
+    setImportOpen(false);
+    setImportState(void 0);
+    setImportError("");
+    setImportingPath("");
+    setNotice("");
+    setSource("manual");
+    setFieldValues({});
+    setFieldErrorKey("");
+    setCsvText("");
+    setCsvFileError("");
+    setOutputDir("生成");
+    setOutputPattern("");
+    setStepError("");
+    setPreview(void 0);
+    setPreviewLoading(false);
+    setPreviewError("");
+    setGenerating(false);
+    setGenerateError("");
+    setResult(void 0);
+    void loadList();
+  }, [cwd, loadList]);
+
+  const chooseTemplate = reactExports.useCallback(async (item) => {
+    if (item === void 0 || item === null || typeof item.id !== "string" || item.id === "") return;
+    setSelectedId(item.id);
+    setTemplate(void 0);
+    setTemplateLoading(true);
+    setTemplateError("");
+    setStep(2);
+    setSource("manual");
+    setFieldValues({});
+    setFieldErrorKey("");
+    setCsvText("");
+    setCsvFileError("");
+    setOutputDir("生成");
+    setOutputPattern(typeof item.outputPattern === "string" ? item.outputPattern : "");
+    setStepError("");
+    setPreview(void 0);
+    setPreviewError("");
+    setGenerateError("");
+    setResult(void 0);
+    setNotice("");
+    try {
+      const res = await window.kami.templatesRead({ id: item.id });
+      if (res?.ok === true && res.template !== void 0 && res.template !== null) {
+        setTemplate(res.template);
+        setFieldValues(initialFieldValues(res.template.fields, {}));
+        setOutputPattern(typeof res.template.outputPattern === "string" ? res.template.outputPattern : "");
+      } else {
+        setTemplateError(typeof res?.message === "string" && res.message !== "" ? res.message : "读取模板失败，请重试。");
+      }
+    } catch (error) {
+      setTemplateError(errorText(error));
+    } finally {
+      setTemplateLoading(false);
+    }
+  }, []);
+
+  const openNewEditor = () => {
+    setEditor(newTemplateDraft());
+    setEditorError("");
+    setNotice("");
+    setImportOpen(false);
+  };
+
+  const openEditEditor = async (item) => {
+    setEditorError("");
+    setNotice("");
+    setImportOpen(false);
+    try {
+      const res = await window.kami.templatesRead({ id: item.id });
+      if (res?.ok === true && res.template !== void 0 && res.template !== null) {
+        setEditor(templateToDraft(res.template));
+      } else {
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "读取模板失败，无法编辑。");
+      }
+    } catch (error) {
+      setNotice(errorText(error));
+    }
+  };
+
+  const updateEditorBody = (value) => {
+    setEditor((prev) => {
+      if (prev === void 0) return prev;
+      const detected = detectPlaceholderKeys(value);
+      const fields = detected.ok ? mergeDetectedFields(detected.keys, prev.fields) : prev.fields;
+      return { ...prev, body: value, fields };
+    });
+    setEditorError("");
+  };
+
+  const updateEditorField = (key, patch) => {
+    setEditor((prev) => prev === void 0 ? prev : {
+      ...prev,
+      fields: prev.fields.map((field) => field.key === key ? { ...field, ...patch } : field)
+    });
+    setEditorError("");
+  };
+
+  const saveEditor = async () => {
+    if (editor === void 0 || editorSaving) return;
+    const checked = validateTemplateDraft(editor);
+    if (!checked.ok) {
+      setEditorError(checked.message);
+      return;
+    }
+    setEditorSaving(true);
+    setEditorError("");
+    try {
+      const res = await window.kami.templatesSave(checked.payload);
+      if (res?.ok === true) {
+        const savedName = res.template?.name ?? checked.payload.name;
+        setEditor(void 0);
+        setNotice("");
+        onToast?.(`已保存模板：${savedName}`, "success");
+        await loadList();
+      } else {
+        setEditorError(typeof res?.message === "string" && res.message !== "" ? res.message : "保存模板失败，请重试。");
+      }
+    } catch (error) {
+      setEditorError(errorText(error));
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  const openImport = async () => {
+    setImportOpen(true);
+    setImportState(void 0);
+    setImportError("");
+    setNotice("");
+    setEditor(void 0);
+    try {
+      const res = await window.kami.batchDocsListFiles?.();
+      if (res?.ok === true) {
+        const files = Array.isArray(res.files) ? res.files : [];
+        setImportState({
+          ok: true,
+          files: files.filter((file) => TEMPLATE_EXTENSIONS.includes(templateExtOfFile(file?.name ?? file?.path ?? "")))
+        });
+      } else {
+        setImportState({
+          ok: false,
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区文件失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setImportState({ ok: false, message: errorText(error) });
+    }
+  };
+
+  const importOne = async (file) => {
+    if (importingPath !== "") return;
+    setImportingPath(file.path);
+    setImportError("");
+    try {
+      const res = await window.kami.templatesImport({ sourcePath: file.path });
+      if (res?.ok === true) {
+        const importedName = res.template?.name ?? file.name;
+        setImportOpen(false);
+        setNotice("");
+        onToast?.(`已导入模板：${importedName}`, "success");
+        await loadList();
+      } else {
+        setImportError(typeof res?.message === "string" && res.message !== "" ? res.message : "导入模板失败，请重试。");
+      }
+    } catch (error) {
+      setImportError(errorText(error));
+    } finally {
+      setImportingPath("");
+    }
+  };
+
+  const createSample = async (sample) => {
+    setNotice("");
+    try {
+      const res = await window.kami.templatesSave({
+        name: sample.name,
+        description: sample.description,
+        ext: sample.ext,
+        body: sample.body,
+        fields: sample.fields
+      });
+      if (res?.ok === true) {
+        setNotice("");
+        onToast?.(`已从示例创建：${res.template?.name ?? sample.name}`, "success");
+        await loadList();
+      } else {
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "创建示例失败，请重试。");
+      }
+    } catch (error) {
+      setNotice(errorText(error));
+    }
+  };
+
+  const deleteTemplateItem = async (id) => {
+    if (deleteBusy) return;
+    setDeleteBusy(true);
+    setNotice("");
+    try {
+      const res = await window.kami.templatesDelete({ id });
+      if (res?.ok === true) {
+        setConfirmDeleteId("");
+        onToast?.("已删除模板（已生成的文档不受影响）", "success");
+        setNotice("");
+        if (selectedId === id) {
+          setSelectedId("");
+          setTemplate(void 0);
+        }
+        await loadList();
+      } else {
+        setConfirmDeleteId("");
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "删除模板失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmDeleteId("");
+      setNotice(errorText(error));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const csvPreview = reactExports.useMemo(() => {
+    if (template === void 0 || source !== "csv" || csvText.trim() === "") return void 0;
+    return previewCsvData({ csvText, fields: template.fields });
+  }, [template, source, csvText]);
+
+  const stepRows = reactExports.useMemo(() => {
+    if (template === void 0) return [];
+    if (source === "csv") return csvPreview?.ok === true ? csvPreview.rows : [];
+    const checked = validateFieldForm(template.fields, fieldValues);
+    return checked.ok ? [{ rowNumber: 1, values: checked.values }] : [];
+  }, [template, source, csvPreview, fieldValues]);
+
+  const predictedNames = reactExports.useMemo(() => {
+    if (template === void 0) return [];
+    return predictOutputNames({
+      templateName: template.name || template.id,
+      ext: template.ext,
+      rows: stepRows,
+      pattern: outputPattern,
+      batch: source === "csv"
+    });
+  }, [template, stepRows, outputPattern, source]);
+
+  const requestPreview = async (values) => {
+    if (template === void 0) return;
+    setPreviewLoading(true);
+    setPreviewError("");
+    try {
+      const res = await window.kami.templatesPreview({ id: template.id, values });
+      if (res?.ok === true && typeof res.text === "string") {
+        setPreview({ ok: true, text: res.text });
+      } else {
+        setPreview(void 0);
+        setPreviewError(typeof res?.message === "string" && res.message !== "" ? res.message : "预览失败，请重试。");
+      }
+    } catch (error) {
+      setPreview(void 0);
+      setPreviewError(errorText(error));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const goToPreviewStep = () => {
+    setStepError("");
+    if (template === void 0) {
+      setStepError("还没有选择模板。");
+      return;
+    }
+    let values;
+    if (source === "csv") {
+      if (csvPreview === void 0) {
+        setStepError("请粘贴 CSV 或选择 CSV 文件。");
+        return;
+      }
+      if (!csvPreview.ok) {
+        setStepError(csvPreview.message);
+        return;
+      }
+      values = csvPreview.rows[0]?.values;
+    } else {
+      const checked = validateFieldForm(template.fields, fieldValues);
+      if (!checked.ok) {
+        setStepError(checked.message);
+        setFieldErrorKey(checked.fieldKey ?? "");
+        if (typeof checked.fieldKey === "string" && checked.fieldKey !== "") {
+          const input = document.getElementById(`template-field-${checked.fieldKey}`);
+          input?.focus();
+        }
+        return;
+      }
+      setFieldErrorKey("");
+      values = checked.values;
+    }
+    if (values === void 0) {
+      setStepError("没有可预览的数据行。");
+      return;
+    }
+    setStep(3);
+    setResult(void 0);
+    setGenerateError("");
+    setPreview(void 0);
+    setPreviewError("");
+    void requestPreview(values);
+  };
+
+  const generate = async () => {
+    if (template === void 0 || generating) return;
+    setGenerating(true);
+    setGenerateError("");
+    setResult(void 0);
+    try {
+      const payload = {
+        id: template.id,
+        source,
+        outputDir: outputDir.trim(),
+        pattern: outputPattern.trim()
+      };
+      if (source === "csv") {
+        payload.csvText = csvText;
+      } else {
+        const checked = validateFieldForm(template.fields, fieldValues);
+        if (!checked.ok) {
+          setGenerating(false);
+          setGenerateError(checked.message);
+          return;
+        }
+        payload.values = checked.values;
+      }
+      const res = await window.kami.templatesGenerate(payload);
+      if (res?.ok === true) {
+        setResult(res);
+        onToast?.(`已生成 ${res.count} 份文档`, "success");
+      } else {
+        setGenerateError(typeof res?.message === "string" && res.message !== "" ? res.message : "生成失败，请重试。");
+      }
+    } catch (error) {
+      setGenerateError(errorText(error));
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const onCsvFileChange = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (file === void 0 || file === null) return;
+    setCsvFileError("");
+    setStepError("");
+    try {
+      if (file.size > 2 * 1024 * 1024) {
+        setCsvFileError("CSV 文件超过 2 MiB 上限，请拆分后再试。");
+        return;
+      }
+      const text = await file.text();
+      setCsvText(text);
+    } catch (error) {
+      setCsvFileError(errorText(error));
+    } finally {
+      input.value = "";
+    }
+  };
+
+  const editorDetected = editor !== void 0 && editor.ext !== ".docx" ? detectPlaceholderKeys(editor.body ?? "") : void 0;
+
+  const stepHead = templateJsxs("ol", {
+    className: "template-steps",
+    "aria-label": "模板工坊步骤",
+    children: TEMPLATE_STUDIO_STEPS.map((item) => {
+      const current = step === item.id;
+      const done = step > item.id;
+      return templateJsxs("li", {
+        className: `template-step${current ? " template-step-current" : ""}${done ? " template-step-done" : ""}`,
+        "aria-current": current ? "step" : void 0,
+        children: [
+          templateJsx("span", { className: "template-step-no", children: done ? templateJsx(IconCheck, { size: 12 }) : item.id }),
+          templateJsx("span", { className: "template-step-label", children: item.label }),
+          done ? templateJsx("span", { className: "sr-only", children: "已完成" }) : null
+        ]
+      }, item.id);
+    })
+  });
+
+  const templates = listState?.ok === true ? listState.templates : [];
+  const filteredTemplates = filterTemplates(templates, query);
+
+  const renderTemplateCard = (item) => {
+    const chips = fieldChips(item.fields, 4);
+    const kind = templateTypeKind(item.ext);
+    const warnings = Array.isArray(item.warnings) ? item.warnings : [];
+    const confirming = confirmDeleteId === item.id;
+    return templateJsxs("article", {
+      className: "template-card",
+      "data-template-id": item.id,
+      children: [
+        templateJsxs("div", { className: "template-card-head", children: [
+          templateJsx("span", { className: `template-type-badge template-type-${kind}`, children: templateTypeLabel(item.ext) }),
+          templateJsx("span", {
+            className: "template-card-meta",
+            children: `${formatTemplateBytes(item.size)}${Number.isFinite(item.mtime) && item.mtime > 0 ? ` · ${new Date(item.mtime).toLocaleDateString()}` : ""}`
+          })
+        ] }),
+        templateJsx("h3", { className: "template-card-name", children: item.name || item.id }),
+        item.description
+          ? templateJsx("p", { className: "template-card-desc", children: item.description })
+          : templateJsx("p", { className: "template-card-desc template-card-desc-empty", children: "未填写描述" }),
+        templateJsxs("div", { className: "template-field-chips", children: chips.labels.length === 0
+          ? [templateJsx("span", { className: "template-field-chip template-field-chip-muted", children: "没有字段" }, "none")]
+          : [
+              ...chips.labels.map((label, index) => templateJsx("span", { className: "template-field-chip", children: label }, `${index}-${label}`)),
+              chips.extra > 0 ? templateJsx("span", { className: "template-field-chip template-field-chip-more", children: `+${chips.extra}` }, "more") : null
+            ] }),
+        warnings.length > 0 ? templateJsx("p", { className: "template-card-warning", children: warnings.join("；") }) : null,
+        templateJsxs("div", { className: "template-card-actions", children: confirming
+          ? [
+              templateJsx("span", { className: "template-confirm-text", role: "status", children: "确认删除这个模板？" }),
+              templateJsx("button", { type: "button", className: "mini-btn danger template-confirm-delete", disabled: deleteBusy, onClick: () => void deleteTemplateItem(item.id), children: deleteBusy ? "删除中…" : "确认删除" }),
+              templateJsx("button", { type: "button", className: "mini-btn", disabled: deleteBusy, onClick: () => setConfirmDeleteId(""), children: "取消" })
+            ]
+          : [
+              templateJsx("button", { type: "button", className: "primary-btn template-use-btn", onClick: () => void chooseTemplate(item), children: "使用" }),
+              templateJsx("button", { type: "button", className: "mini-btn template-edit-btn", onClick: () => void openEditEditor(item), children: "编辑" }),
+              templateJsx("button", { type: "button", className: "mini-btn danger template-delete-btn", onClick: () => setConfirmDeleteId(item.id), children: "删除" })
+            ] })
+      ]
+    });
+  };
+
+  const editorCard = editor === void 0 ? null : templateJsxs("section", {
+    className: "template-card template-editor",
+    "data-template-editor": true,
+    children: [
+      templateJsxs("div", { className: "template-editor-head", children: [
+        templateJsx("h2", { className: "template-card-title", children: editor.mode === "edit" ? "编辑模板" : "新建文本模板" }),
+        templateJsx("button", { type: "button", className: "mini-btn", onClick: () => { setEditor(void 0); setEditorError(""); }, children: "取消" })
+      ] }),
+      templateJsxs("div", { className: "template-editor-grid", children: [
+        templateJsxs("div", { className: "field", children: [
+          templateJsxs("label", { className: "field-label", htmlFor: "template-editor-name", children: ["模板名称", templateJsx("span", { className: "template-required", children: " *" })] }),
+          templateJsx("input", { id: "template-editor-name", className: "template-input", type: "text", value: editor.name, placeholder: "例如：会议通知", onChange: (event) => { const value = event.currentTarget.value; setEditor((prev) => prev === void 0 ? prev : { ...prev, name: value }); setEditorError(""); } })
+        ] }),
+        editor.mode === "new" ? templateJsxs("div", { className: "field", children: [
+          templateJsx("span", { className: "field-label", children: "格式" }),
+          templateJsxs("div", { className: "seg-toggle", role: "group", "aria-label": "模板格式", children: [".md", ".txt"].map((ext) => templateJsx("button", {
+            type: "button",
+            className: `seg-toggle-btn${editor.ext === ext ? " seg-toggle-active" : ""}`,
+            "aria-pressed": editor.ext === ext,
+            onClick: () => { setEditor((prev) => prev === void 0 ? prev : { ...prev, ext }); setEditorError(""); },
+            children: ext === ".md" ? "Markdown" : "纯文本"
+          }, ext)) })
+        ] }) : templateJsxs("div", { className: "field", children: [
+          templateJsx("span", { className: "field-label", children: "格式" }),
+          templateJsx("p", { className: "template-editor-readonly", children: templateTypeLabel(editor.ext) })
+        ] }),
+        templateJsxs("div", { className: "field template-editor-wide", children: [
+          templateJsx("label", { className: "field-label", htmlFor: "template-editor-description", children: "描述" }),
+          templateJsx("input", { id: "template-editor-description", className: "template-input", type: "text", value: editor.description, placeholder: "一句话说明什么时候用这个模板（可选）", onChange: (event) => { const value = event.currentTarget.value; setEditor((prev) => prev === void 0 ? prev : { ...prev, description: value }); setEditorError(""); } })
+        ] }),
+        editor.ext === ".docx"
+          ? templateJsx("p", { className: "field-hint template-editor-wide", children: "Word 模板的正文请直接在原文件里编辑；这里可以修改名称、描述、字段标签与输出文件名模式。" })
+          : templateJsxs("div", { className: "field template-editor-wide", children: [
+              templateJsxs("label", { className: "field-label", htmlFor: "template-editor-body", children: ["模板正文", templateJsx("span", { className: "template-required", children: " *" })] }),
+              templateJsx("textarea", {
+                id: "template-editor-body",
+                className: "template-editor-body",
+                rows: 10,
+                value: editor.body,
+                placeholder: "用 {{字段名}} 标注变量，例如：\n# 会议通知\n\n定于 {{time}} 在 {{place}} 召开 {{meeting}}。",
+                onChange: (event) => updateEditorBody(event.currentTarget.value)
+              }),
+              editorDetected !== void 0 && !editorDetected.ok
+                ? templateJsx("p", { className: "template-inline-error", role: "alert", children: editorDetected.message })
+                : null
+            ] }),
+        templateJsxs("div", { className: "field template-editor-wide", children: [
+          templateJsx("label", { className: "field-label", htmlFor: "template-editor-pattern", children: "输出文件名模式（可选）" }),
+          templateJsx("input", { id: "template-editor-pattern", className: "template-input", type: "text", value: editor.outputPattern, placeholder: "例如：{{_template}}-{{topic}}", onChange: (event) => { const value = event.currentTarget.value; setEditor((prev) => prev === void 0 ? prev : { ...prev, outputPattern: value }); setEditorError(""); } }),
+          templateJsx("p", { className: "field-hint", children: "可用 {{字段名}}、{{_index}}（第几份）与 {{_template}}（模板名）；留空用默认命名。" })
+        ] })
+      ] }),
+      templateJsxs("div", { className: "template-editor-fields", children: [
+        templateJsx("p", { className: "template-editor-fields-title", children: `字段设置（${editor.fields.length} 个）` }),
+        editor.fields.length === 0
+          ? templateJsx("p", { className: "field-hint", children: editor.ext === ".docx" ? "这个 Word 模板里没有检测到 {{字段}} 占位符。" : "在正文里写 {{字段名}} 后，这里会出现字段设置。" })
+          : templateJsx("div", { className: "template-editor-field-list", children: editor.fields.map((field) => templateJsxs("div", { className: "template-editor-field-row", children: [
+              templateJsx("code", { className: "template-field-key", children: field.key }),
+              templateJsx("input", { className: "template-input template-editor-label-input", type: "text", value: field.label, placeholder: "显示标签", "aria-label": `${field.key} 的标签`, onChange: (event) => updateEditorField(field.key, { label: event.currentTarget.value }) }),
+              templateJsx("input", { className: "template-input template-editor-default-input", type: "text", value: field.default, placeholder: "默认值（可选）", "aria-label": `${field.key} 的默认值`, onChange: (event) => updateEditorField(field.key, { default: event.currentTarget.value }) }),
+              templateJsxs("label", { className: "template-checkbox", children: [
+                templateJsx("input", { type: "checkbox", checked: field.required !== false, onChange: (event) => updateEditorField(field.key, { required: event.currentTarget.checked }) }),
+                "必填"
+              ] })
+            ] }, field.key)) })
+      ] }),
+      editorError !== "" ? templateJsx("div", { className: "template-error-box", role: "alert", children: editorError }) : null,
+      templateJsxs("div", { className: "template-step-actions", children: [
+        templateJsx("button", { type: "button", className: "mini-btn", disabled: editorSaving, onClick: () => { setEditor(void 0); setEditorError(""); }, children: "取消" }),
+        templateJsx("button", { type: "button", className: "primary-btn template-editor-save", disabled: editorSaving, onClick: () => void saveEditor(), children: editorSaving ? "保存中…" : "保存模板" })
+      ] })
+    ]
+  });
+
+  const importCard = !importOpen ? null : templateJsxs("section", {
+    className: "template-card template-import",
+    "data-template-import": true,
+    children: [
+      templateJsxs("div", { className: "template-editor-head", children: [
+        templateJsx("h2", { className: "template-card-title", children: "从工作区导入模板" }),
+        templateJsx("button", { type: "button", className: "mini-btn", onClick: () => { setImportOpen(false); setImportError(""); }, children: "关闭" })
+      ] }),
+      templateJsx("p", { className: "field-hint", children: "选择工作区里的 .docx / .md / .txt 文档，复制为模板（不改原文件）。模板里的 {{字段}} 会自动识别。" }),
+      importError !== "" ? templateJsx("div", { className: "template-error-box", role: "alert", children: importError }) : null,
+      importState === void 0
+        ? templateJsx(LoadingState, { text: "正在读取工作区文档…" })
+        : importState.ok === true && importState.files.length === 0
+          ? templateJsx("p", { className: "template-empty-note", children: "工作区里还没有可导入的 .docx / .md / .txt 文档。" })
+          : importState.ok === true
+            ? templateJsx("div", { className: "template-import-list", children: importState.files.map((file) => templateJsxs("div", { className: "template-import-row", children: [
+                templateJsxs("div", { className: "template-import-main", children: [
+                  templateJsx("span", { className: "template-import-name", children: file.name ?? file.path }),
+                  templateJsx("span", { className: "template-import-path", children: file.path })
+                ] }),
+                templateJsxs("span", { className: "template-import-side", children: [
+                  templateJsx("span", { className: "template-card-meta", children: formatTemplateBytes(file.size) }),
+                  templateJsx("button", { type: "button", className: "mini-btn template-import-btn", disabled: importingPath !== "", onClick: () => void importOne(file), children: importingPath === file.path ? "导入中…" : "导入" })
+                ] })
+              ] }, file.path)) })
+            : templateJsx("div", { className: "template-error-box", role: "alert", children: importState.message })
+    ]
+  });
+
+  const galleryContent = editorCard !== null || importCard !== null
+    ? [editorCard, importCard]
+    : [
+        templateJsx("p", { className: "template-intro", children: "把固定格式的办公文档做成可复用模板：正文里用 {{字段}} 标注变量，填表单或导入 CSV，一次生成一批文档。" }),
+        templateJsxs("div", { className: "template-toolbar", children: [
+          templateJsxs("div", { className: "template-search", children: [
+            templateJsx(IconSearch, { size: 15 }),
+            templateJsx("input", { className: "template-search-input", type: "text", value: query, placeholder: "搜索工作区模板名称、描述或字段…", "aria-label": "搜索模板", onChange: (event) => setQuery(event.currentTarget.value) })
+          ] }),
+          templateJsxs("div", { className: "template-toolbar-ops", children: [
+            templateJsx("button", { type: "button", className: "primary-btn template-new-btn", onClick: openNewEditor, children: "新建文本模板" }),
+            templateJsx("button", { type: "button", className: "mini-btn", onClick: () => void openImport(), children: "从工作区导入" })
+          ] })
+        ] }),
+        templateJsxs("div", { className: "template-section-head", children: [
+          templateJsxs("h2", { className: "template-section-title", children: [
+            "工作区模板",
+            templateJsx("span", { className: "template-count", children: templates.length })
+          ] }),
+          query.trim() !== ""
+            ? templateJsx("span", { className: "template-card-meta", children: `匹配 ${filteredTemplates.length} 个` })
+            : null
+        ] }),
+        notice !== "" ? templateJsx("p", { className: "template-notice", role: "status", children: notice }) : null,
+        listState?.ok === true && listState.warnings.length > 0
+          ? templateJsx("div", { className: "template-notice template-notice-warn", children: listState.warnings.map((warning, index) => templateJsx("p", { children: warning }, index)) })
+          : null,
+        listState?.ok === true && listState.unloaded.length > 0
+          ? templateJsxs("div", { className: "template-notice template-notice-warn", children: [
+              templateJsx("p", { children: `有 ${listState.unloaded.length} 个文件未能加载（其余模板照常可用）：` }),
+              ...listState.unloaded.map((item, index) => templateJsx("p", { className: "template-unloaded-row", children: `${item.fileName}：${item.message}` }, index))
+            ] })
+          : null,
+        listState === void 0
+          ? templateJsx(LoadingState, { text: "正在读取工作区模板…" })
+          : listState.ok !== true
+            ? templateJsxs("div", { className: "template-empty-wrap", children: [
+                templateJsx(ErrorState, { message: listState.message, onRetry: () => void loadList() }),
+                listState.reason === "no-workspace"
+                  ? templateJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开模板工坊。" })
+                  : null
+              ] })
+            : filteredTemplates.length === 0
+              ? templateJsxs("div", { className: "template-empty-wrap", children: [
+                  templateJsx(EmptyState, {
+                    title: templates.length === 0 ? "还没有模板" : "没有匹配的模板",
+                    description: templates.length === 0
+                      ? "新建一份 Markdown / 文本模板，或从工作区导入 .docx 文档；也可以直接从下面的示例创建。"
+                      : "换个关键词，或清空搜索框。"
+                  }),
+                  templates.length === 0
+                    ? templateJsx("div", { className: "template-empty-actions", children: [
+                        templateJsx("button", { type: "button", className: "primary-btn", onClick: openNewEditor, children: "新建文本模板" }),
+                        templateJsx("button", { type: "button", className: "mini-btn", onClick: () => void openImport(), children: "从工作区导入" })
+                      ] })
+                    : null
+                ] })
+              : templateJsx("div", { className: "template-grid", children: filteredTemplates.map(renderTemplateCard) }),
+        query.trim() === "" ? templateJsxs("section", { className: "template-samples", "aria-label": "内置示例模板", children: [
+          templateJsx("h2", { className: "template-samples-title", children: "内置示例" }),
+          templateJsx("p", { className: "field-hint", children: "示例只在点击「从示例创建」后写入当前工作区。" }),
+          templateJsx("div", { className: "template-sample-grid", children: TEMPLATE_STUDIO_SAMPLES.map((sample) => {
+            const chips = fieldChips(sample.fields, 4);
+            return templateJsxs("article", { className: "template-sample", children: [
+              templateJsxs("div", { className: "template-card-head", children: [
+                templateJsx("span", { className: "template-type-badge template-type-markdown", children: "Markdown" }),
+                templateJsx("span", { className: "template-card-meta", children: `${sample.fields.length} 个字段` })
+              ] }),
+              templateJsx("h3", { className: "template-card-name", children: sample.name }),
+              templateJsx("p", { className: "template-card-desc", children: sample.description }),
+              templateJsxs("div", { className: "template-field-chips", children: [
+                ...chips.labels.map((label, index) => templateJsx("span", { className: "template-field-chip", children: label }, index)),
+                chips.extra > 0 ? templateJsx("span", { className: "template-field-chip template-field-chip-more", children: `+${chips.extra}` }, "more") : null
+              ] }),
+              templateJsx("div", { className: "template-card-actions", children: templateJsx("button", { type: "button", className: "mini-btn template-sample-create", onClick: () => void createSample(sample), children: "从示例创建" }) })
+            ] }, sample.key);
+          }) })
+        ] }) : null
+      ];
+
+  const renderFieldInput = (field) => {
+    const label = typeof field.label === "string" && field.label.trim() !== "" ? field.label.trim() : field.key;
+    const required = field.required !== false;
+    const inputId = `template-field-${field.key}`;
+    return templateJsxs("div", { className: "field template-field-form-row", children: [
+      templateJsxs("label", { className: "field-label", htmlFor: inputId, children: [
+        label,
+        required ? templateJsx("span", { className: "template-required", children: " *" }) : null
+      ] }),
+      templateJsx("textarea", {
+        id: inputId,
+        className: "template-field-input",
+        rows: 1,
+        placeholder: field.placeholder || (required ? "必填" : "可选"),
+        value: fieldValues[field.key] ?? "",
+        "aria-required": required ? "true" : void 0,
+        "aria-invalid": fieldErrorKey === field.key ? "true" : void 0,
+        onChange: (event) => {
+          const value = event.currentTarget.value;
+          setFieldValues((prev) => ({ ...prev, [field.key]: value }));
+          setStepError("");
+          setFieldErrorKey("");
+        }
+      }),
+      fieldErrorKey === field.key && stepError !== ""
+        ? templateJsx("p", { className: "template-inline-error", role: "alert", children: stepError })
+        : null
+    ] }, field.key);
+  };
+
+  const stepTwoContent = (() => {
+    if (templateLoading) return templateJsx(LoadingState, { text: "正在读取模板…" });
+    if (templateError !== "") {
+      return templateJsxs("div", { className: "template-empty-wrap", children: [
+        templateJsx(ErrorState, { message: templateError, onRetry: () => { setStep(1); } }),
+        templateJsx("button", { type: "button", className: "mini-btn", onClick: () => setStep(1), children: "回到选模板" })
+      ] });
+    }
+    if (template === void 0) return null;
+    return [
+      templateJsxs("div", { className: "template-selected-bar", children: [
+        templateJsxs("div", { className: "template-selected-main", children: [
+          templateJsx("span", { className: `template-type-badge template-type-${templateTypeKind(template.ext)}`, children: templateTypeLabel(template.ext) }),
+          templateJsx("span", { className: "template-selected-name", children: template.name || template.id }),
+          templateJsx("span", { className: "template-card-meta", children: `${template.fields.length} 个字段` })
+        ] }),
+        templateJsx("button", { type: "button", className: "mini-btn", onClick: () => { setStep(1); setStepError(""); }, children: "换模板" })
+      ] }),
+      templateJsx("p", { className: "template-intro", children: "选择数据来源：手动填写生成 1 份，或粘贴 / 选择 CSV 一行生成一份。" }),
+      templateJsxs("div", { className: "template-card", children: [
+        templateJsx("h2", { className: "template-card-title", children: "数据来源" }),
+        templateJsxs("div", { className: "seg-toggle", role: "group", "aria-label": "数据来源", children: [
+          templateJsx("button", { type: "button", className: `seg-toggle-btn${source === "manual" ? " seg-toggle-active" : ""}`, "aria-pressed": source === "manual", onClick: () => { setSource("manual"); setStepError(""); setFieldErrorKey(""); }, children: "手动填写" }),
+          templateJsx("button", { type: "button", className: `seg-toggle-btn${source === "csv" ? " seg-toggle-active" : ""}`, "aria-pressed": source === "csv", onClick: () => { setSource("csv"); setStepError(""); setFieldErrorKey(""); }, children: "CSV 批量" })
+        ] }),
+        source === "manual"
+          ? templateJsx("div", { className: "template-field-form", children: template.fields.length === 0
+              ? templateJsx("p", { className: "field-hint", children: "这个模板没有需要填写的字段，可直接下一步预览。" })
+              : template.fields.map(renderFieldInput) })
+          : templateJsxs("div", { className: "template-csv-panel", children: [
+              templateJsxs("div", { className: "template-csv-head", children: [
+                templateJsx("label", { className: "mini-btn template-file-label", children: ["选择 CSV 文件", templateJsx("input", { type: "file", className: "template-csv-file", accept: ".csv,text/csv", onChange: (event) => void onCsvFileChange(event) })] }),
+                templateJsx("span", { className: "field-hint", children: "或直接把 CSV 粘贴到下面" })
+              ] }),
+              templateJsx("textarea", {
+                className: "template-csv-input",
+                rows: 6,
+                value: csvText,
+                placeholder: "第一行是表头（字段名），一行数据生成一份文档；支持带引号的逗号与换行。",
+                "aria-label": "CSV 数据",
+                onChange: (event) => { setCsvText(event.currentTarget.value); setStepError(""); setCsvFileError(""); }
+              }),
+              templateJsx("p", { className: "field-hint", children: `需要包含这些列：${template.fields.map((field) => `${field.label || field.key}（${field.key}）`).join("、") || "（无字段）"}；最多 100 行。` }),
+              csvFileError !== "" ? templateJsx("p", { className: "template-inline-error", role: "alert", children: csvFileError }) : null,
+              csvPreview === void 0
+                ? null
+                : csvPreview.ok === true
+                  ? templateJsxs("div", { className: "template-csv-summary", children: [
+                      templateJsx("p", { className: "template-csv-summary-line", children: `已识别表头：${csvPreview.headers.join("、")} · 共 ${csvPreview.rowCount} 行` }),
+                      templateJsxs("div", { className: "template-csv-table-wrap", children: templateJsxs("table", { className: "template-csv-table", children: [
+                        templateJsx("thead", { children: templateJsx("tr", { children: csvPreview.headers.map((header) => templateJsx("th", { children: header }, header)) }) }),
+                        templateJsx("tbody", { children: csvPreview.previewRows.map((cells, rowIndex) => templateJsx("tr", { children: csvPreview.headers.map((header, cellIndex) => templateJsx("td", { children: cells[cellIndex] ?? "" }, `${header}-${cellIndex}`)) }, rowIndex)) })
+                      ] }) }),
+                      csvPreview.rowCount > csvPreview.previewRows.length
+                        ? templateJsx("p", { className: "field-hint", children: `仅预览前 ${csvPreview.previewRows.length} 行，其余将在生成时一并处理。` })
+                        : null
+                    ] })
+                  : templateJsx("p", { className: "template-inline-error", role: "alert", children: csvPreview.message })
+            ] })
+      ] }),
+      templateJsxs("div", { className: "template-card", children: [
+        templateJsx("h2", { className: "template-card-title", children: "输出设置" }),
+        templateJsxs("div", { className: "template-editor-grid", children: [
+          templateJsxs("div", { className: "field", children: [
+            templateJsx("label", { className: "field-label", htmlFor: "template-output-dir", children: "输出目录" }),
+            templateJsx("input", { id: "template-output-dir", className: "template-input template-output-dir", type: "text", value: outputDir, placeholder: "生成", onChange: (event) => { setOutputDir(event.currentTarget.value); setStepError(""); } }),
+            templateJsx("p", { className: "field-hint", children: "工作区内的相对目录，默认「生成」；不覆盖已有文件。" })
+          ] }),
+          templateJsxs("div", { className: "field", children: [
+            templateJsx("label", { className: "field-label", htmlFor: "template-output-pattern", children: "输出文件名模式（可选）" }),
+            templateJsx("input", { id: "template-output-pattern", className: "template-input template-output-pattern", type: "text", value: outputPattern, placeholder: "留空用默认命名", onChange: (event) => { setOutputPattern(event.currentTarget.value); setStepError(""); } }),
+            templateJsx("p", { className: "field-hint", children: "可用 {{字段名}}、{{_index}} 与 {{_template}}。" })
+          ] })
+        ] })
+      ] }),
+      stepError !== "" ? templateJsx("div", { className: "template-error-box", role: "alert", children: stepError }) : null,
+      templateJsxs("div", { className: "template-step-actions", children: [
+        templateJsx("button", { type: "button", className: "mini-btn", onClick: () => { setStep(1); setStepError(""); }, children: "上一步" }),
+        templateJsx("button", { type: "button", className: "primary-btn template-next-btn", onClick: goToPreviewStep, children: "预览并继续" })
+      ] })
+    ];
+  })();
+
+  const stepThreeContent = template === void 0
+    ? null
+    : [
+        templateJsxs("div", { className: "template-selected-bar", children: [
+          templateJsxs("div", { className: "template-selected-main", children: [
+            templateJsx("span", { className: `template-type-badge template-type-${templateTypeKind(template.ext)}`, children: templateTypeLabel(template.ext) }),
+            templateJsx("span", { className: "template-selected-name", children: template.name || template.id }),
+            templateJsx("span", { className: "template-card-meta", children: `${source === "csv" ? "CSV 批量" : "手动填写"} · ${predictedNames.length} 份` })
+          ] }),
+          templateJsx("button", { type: "button", className: "mini-btn", onClick: () => { setStep(1); setGenerateError(""); setResult(void 0); }, children: "换模板" })
+        ] }),
+        templateJsx("p", { className: "template-intro", children: `确认预览与将生成的文件名（输出到 ${outputDir.trim() || "生成"}/），然后生成。` }),
+        templateJsxs("div", { className: "template-review-grid", children: [
+          templateJsxs("div", { className: "template-card", children: [
+            templateJsx("h2", { className: "template-card-title", children: "预览（第一份）" }),
+            template.ext === ".docx"
+              ? templateJsx("p", { className: "field-hint", children: "文本预览：最终版式以生成后的 .docx 为准。" })
+              : null,
+            previewLoading
+              ? templateJsx(LoadingState, { text: "正在生成预览…" })
+              : previewError !== ""
+                ? templateJsx("div", { className: "template-error-box", role: "alert", children: previewError })
+                : preview !== void 0
+                  ? templateJsx("pre", { className: "template-preview-text", children: preview.text })
+                  : templateJsx("p", { className: "field-hint", children: "暂无预览。" })
+          ] }),
+          templateJsxs("div", { className: "template-card", children: [
+            templateJsx("h2", { className: "template-card-title", children: `将生成的文件（${predictedNames.length} 份）` }),
+            predictedNames.length === 0
+              ? templateJsx("p", { className: "field-hint", children: "没有可生成的文件。" })
+              : templateJsx("ol", { className: "template-file-preview-list", children: predictedNames.map((name, index) => templateJsxs("li", { className: "template-file-preview-row", children: [
+                  templateJsx("span", { className: "template-file-index", children: index + 1 }),
+                  templateJsx("code", { className: "template-file-name", children: name })
+                ] }, `${index}-${name}`)) }),
+            templateJsx("p", { className: "field-hint", children: "重名会在生成时自动追加编号，不覆盖已有文件。" })
+          ] })
+        ] }),
+        generateError !== "" ? templateJsx("div", { className: "template-error-box", role: "alert", children: generateError }) : null,
+        templateJsxs("div", { className: "template-step-actions", children: [
+          templateJsx("button", { type: "button", className: "mini-btn", disabled: generating, onClick: () => { setStep(2); setGenerateError(""); }, children: "上一步" }),
+          templateJsx("button", { type: "button", className: "primary-btn template-generate-btn", disabled: generating, onClick: () => void generate(), children: generating ? "生成中…" : `生成 ${predictedNames.length} 份` })
+        ] }),
+        result !== void 0 && result.ok === true
+          ? templateJsxs("div", { className: "template-result", role: "status", children: [
+              templateJsx("p", { className: "template-result-summary", children: templateResultSummary(result) }),
+              templateJsx("ul", { className: "template-result-list", children: (Array.isArray(result.files) ? result.files : []).map((file, index) => templateJsxs("li", { className: "template-result-row", children: [
+                templateJsx("span", { className: "template-result-name", children: file.name }),
+                templateJsx("code", { className: "template-result-path", children: file.relPath }),
+                templateJsx("span", { className: "template-card-meta", children: formatTemplateBytes(file.bytes) })
+              ] }, `${index}-${file.name}`)) })
+            ] })
+          : null
+      ];
+
+  return templateJsxs("main", {
+    className: "settings template-page",
+    "data-template-page": true,
+    "data-template-step": step,
+    children: [
+      templateJsxs("header", { className: "settings-head", children: [
+        templateJsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: templateJsx(IconBack, { size: 17 }) }),
+        templateJsx("h1", { children: "模板工坊" }),
+        templateJsx("span", { className: "bar-spacer" })
+      ] }),
+      templateJsxs("div", { className: "settings-body template-body", children: [
+        stepHead,
+        step === 1 ? galleryContent : null,
+        step === 2 ? stepTwoContent : null,
+        step === 3 ? stepThreeContent : null
+      ] })
+    ]
+  });
+}
+
 function Toast({ messages, onDismiss }) {
   if (messages.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "toast-stack", role: "status", children: messages.map((message) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `toast toast-${message.type}`, children: [
@@ -83773,6 +84687,7 @@ function paletteActionEntries(ctx) {
     { id: "action:automations", title: "打开自动化", keywords: ["自动化", "定时", "任务", "automation"], run: ctx.openAutomations },
     { id: "action:playbooks", title: "打开剧本", subtitle: "把常用步骤与输入项保存成剧本，一键运行", keywords: ["剧本", "playbook", "脚本", "模板"], run: ctx.openPlaybooks },
     { id: "action:batch-docs", title: "打开批量文档", subtitle: "选多份文档，按指令改写或生成审阅报告", keywords: ["批量", "文档", "工作台", "改写", "审阅", "batch", "docs"], run: ctx.openBatchDocs },
+    { id: "action:template-studio", title: "打开模板工坊", subtitle: "选模板、填数据或导入 CSV，批量生成文档", keywords: ["模板", "模板工坊", "生成", "批量生成", "template", "docx", "csv"], run: ctx.openTemplateStudio },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -86487,6 +87402,10 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("batch-docs");
   }, [view]);
+  const openTemplateStudio = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("template-studio");
+  }, [view]);
   const openBatchDocsWithPlaybook = reactExports.useCallback((book) => {
     if (book === void 0 || book === null || typeof book.id !== "string" || book.id === "") return;
     setBatchDocsSeed({ playbookId: book.id });
@@ -86644,6 +87563,7 @@ function App() {
       openAutomations,
       openPlaybooks,
       openBatchDocs,
+      openTemplateStudio,
       openCompare,
       openPlanBook
     });
@@ -86948,6 +87868,7 @@ function App() {
         onOpenAutomations: openAutomations,
         onOpenPlaybooks: openPlaybooks,
         onOpenBatchDocs: openBatchDocs,
+        onOpenTemplateStudio: openTemplateStudio,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -87187,6 +88108,14 @@ function App() {
         cwd: conversation.state.cwd,
         seed: batchDocsSeed,
         onSeedConsumed: clearBatchDocsSeed,
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
+    view === "template-studio" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      TemplateStudioView,
+      {
+        cwd: conversation.state.cwd,
         onClose: () => setView(returnView),
         onToast: showToast
       }
