@@ -80,7 +80,7 @@ async function searchSessionMessages(query, options) {
 			continue;
 		}
 		scanned += 1;
-		const found = searchFileHits(content, terms, { limit: hitsPerSession });
+		const found = searchFileHits(content, terms, { limit: hitsPerSession, cwd: options.cwd });
 		if (found === null) continue;
 		if (
 			options.excludeSessionId !== void 0 &&

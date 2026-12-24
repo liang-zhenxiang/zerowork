@@ -1083,11 +1083,21 @@ function buildHitSnippet(text, terms, radius) {
 function searchFileHits(content, terms, options) {
   const limit = options?.limit ?? 3;
   const radius = options?.radius ?? 140;
+  const cwdFilterRaw = typeof options?.cwd === "string" && options.cwd !== "" ? options.cwd : void 0;
+  /* macOS 的 /var 是 /private/var 的符号链接：setWorkspace 可能 resolve 过，
+     jsonl 里的 cwd 没有——两端 resolve 后再比，避免符号链接形态不一致。 */
+  let cwdFilter = cwdFilterRaw === void 0 ? void 0 : resolve(cwdFilterRaw);
+  try {
+    cwdFilter = realpathSync(cwdFilter);
+  } catch {
+    /* 目录不存在（还没建）就保留 resolve 形态 */
+  }
   const lines = content.split("\n");
   let sessionId;
   let sawHeader = false;
   let name;
   let firstUserText = "";
+  let cwd;
   let totalHits = 0;
   const hits = [];
   for (const line of lines) {
@@ -1102,6 +1112,7 @@ function searchFileHits(content, terms, options) {
       if (entry.type !== "session" || typeof entry.id !== "string") return null;
       sawHeader = true;
       sessionId = entry.id;
+      if (typeof entry.cwd === "string" && entry.cwd !== "") cwd = entry.cwd;
       continue;
     }
     if (entry.type === "session_info") {
@@ -1126,9 +1137,21 @@ function searchFileHits(content, terms, options) {
       matches: built.matches
     });
   }
+  /* #761 第六十一轮 F5：限定工作区（cwd 精确匹配；未传 = 不过滤）。 */
+  if (cwdFilter !== void 0) {
+    if (cwd === void 0) return null;
+    let cwdResolved;
+    try {
+      cwdResolved = realpathSync(cwd);
+    } catch {
+      return null;
+    }
+    if (cwdResolved !== cwdFilter) return null;
+  }
   if (!sawHeader || sessionId === void 0 || totalHits === 0) return null;
   return {
     sessionId,
+    cwd,
     title: deriveSessionTitle(name, firstUserText),
     totalHits,
     hits
@@ -1153,6 +1176,7 @@ function searchOneFile(content, terms) {
     if (!sawHeader) {
       if (entry.type !== "session" || typeof entry.id !== "string") return null;
       sawHeader = true;
+      if (typeof entry.cwd === "string" && entry.cwd !== "") cwd = entry.cwd;
       sessionId = entry.id;
       continue;
     }
@@ -1184,6 +1208,7 @@ function searchOneFile(content, terms) {
       if (allFound) hit = { text, matchStart, matchEnd };
     }
   }
+  /* #761 第六十一轮 F5：限定工作区（cwd 精确匹配；未传 = 不过滤）。 */
   if (!sawHeader || sessionId === void 0 || hit === void 0) return null;
   return {
     sessionId,
