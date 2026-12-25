@@ -74743,7 +74743,7 @@ function HealthArchivePanel({ history, health }) {
   ] });
 }
 
-function HealthScoreView({ health }) {
+function HealthScoreView({ health, onOpenSetting }) {
 	if (health === void 0) {
 		return /* @__PURE__ */ jsxRuntimeExports.jsx(LoadingState, { text: "正在读取健康状态…" });
 	}
@@ -74780,14 +74780,17 @@ function HealthScoreView({ health }) {
 			/* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "health-rows", children: health.items.map((item) => /* @__PURE__ */ jsxRuntimeExports.jsxs("li", { className: "health-row", children: [
 				/* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "health-row-name", children: item.label }),
 				/* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `health-row-state ${item.status}`, children: item.stateText }),
-				/* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "health-row-score", children: [item.score, " / ", HEALTH_MAX_PER_ITEM] })
+				/* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "health-row-score", children: [item.score, " / ", HEALTH_MAX_PER_ITEM] }),
+				/* #768 第六十二轮 F2：非满分项给「去处理」直达（onOpenSetting 由调用方按 key 路由）。 */
+				item.status !== "ok" && onOpenSetting !== void 0 && jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn health-row-fix", onClick: () => onOpenSetting(item.key), children: "去处理" })
 			] }, item.key)) }),
 			/* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "health-advice", children: health.advice })
 		] })
 	] });
 }
 function DiagnosticsView({
-  onClose
+  onClose,
+  onOpenSetting
 }) {
   const [snapshot, setSnapshot] = reactExports.useState(
     void 0
@@ -74824,6 +74827,8 @@ function DiagnosticsView({
    */
   const [healthInput, setHealthInput] = reactExports.useState(void 0);
   const healthSeq = reactExports.useRef(0);
+  /* #768 第六十二轮 F5：上次刷新时间戳（手动刷新时记录）。 */
+  const [refreshedAt, setRefreshedAt] = reactExports.useState(void 0);
   /* #636 第四十四轮 F8：健康快照短 TTL 缓存（60s 内复用上次结果，不重发
      四个 IPC）。诊断页是低频页面，缓存只影响「连续打开两次」的场景。 */
   const loadHealth = reactExports.useCallback((options = {}) => {
@@ -74960,18 +74965,20 @@ function DiagnosticsView({
         {
           type: "button",
           className: "mini-btn",
-          title: "重新拉取统计",
+          title: "重新拉取统计（绕过健康缓存）",
           onClick: () => {
             refresh();
-            loadHealth();
+            loadHealth({ force: true });
             refreshLedger(selectedSessionId);
+            setRefreshedAt(Date.now());
           },
           children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx(IconRefresh, { size: 13 }),
             "刷新"
           ]
         }
-      )
+      ),
+      refreshedAt !== void 0 && jsxRuntimeExports.jsx("span", { className: "stat-hint", children: `上次刷新 ${new Date(refreshedAt).toLocaleTimeString("zh-CN", { hour12: false })}` }),
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "settings-body", children: [
       error !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(ErrorState, { message: error }),
@@ -74980,7 +74987,7 @@ function DiagnosticsView({
           /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "健康评分" }),
           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "stat-hint", children: "四项各 25 分 · 读不到的项按「无法判断」计" })
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(HealthScoreView, { health }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(HealthScoreView, { health, onOpenSetting: (key) => onOpenSetting?.(key) }),
         /* #608 第四十二轮 F1/F2/F3/F8/F9：健康档案（历史趋势/最近失败/分组/说明）。 */
         jsxRuntimeExports.jsx(HealthArchivePanel, { history: healthHistory, health })
 
@@ -88017,7 +88024,21 @@ function App() {
         onOpenDiagnostics: openDiagnostics
       }
     ),
-    view === "diagnostics" && /* @__PURE__ */ jsxRuntimeExports.jsx(DiagnosticsView, { onClose: () => setView(returnView) }),
+    view === "diagnostics" && /* @__PURE__ */ jsxRuntimeExports.jsx(DiagnosticsView, {
+      onClose: () => setView(returnView),
+      /* #768 第六十二轮 F2：健康项「去处理」→ 设置对应子页（key→路由映射）。 */
+      onOpenSetting: (key) => {
+        /* 健康项 key（health-score.js）：model/runtimes/tasks/shortcut。 */
+        const target = key === "model" ? "models" : key === "runtimes" ? "runtimes" : key === "shortcut" ? "general" : void 0;
+        if (target !== void 0) {
+          setSettingsPage(target);
+          setView("settings");
+          return;
+        }
+        /* tasks（最近任务成功率）→ 自动化主视图。 */
+        if (key === "tasks") setView("automations");
+      }
+    }),
     view === "stats" && /* @__PURE__ */ jsxRuntimeExports.jsx(StatsView, { onClose: () => setView(returnView) }),
     view === "knowledge" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       KnowledgeView,
