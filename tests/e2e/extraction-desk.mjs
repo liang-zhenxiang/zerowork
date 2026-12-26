@@ -3,12 +3,15 @@
  *
  * 覆盖「只有真实启动 Electron 才暴露的那一层」：
  *   ① 命令面板「打开资料抽取台」与侧栏常驻入口；
- *   ② 第 1 步：工作区文档清单、筛选、多选；方案编辑器的校验与保存；套用示例；
- *      浅 / 深色截图与窄窗口不横向溢出；
+ *   ② 第 1 步：工作区文档清单、筛选、多选；方案编辑器的校验、保存、新建与删除二次确认；
+ *      套用示例；浅 / 深色截图与窄窗口不横向溢出；
  *   ③ 第 2 步：文档与字段回顾、补充说明、开始抽取（mock 模型真的收到 2 次请求）；
- *   ④ 第 3 步：结果表格、单元格状态与引文、编辑并保存；纳入开关；
+ *   ④ 第 3 步：结果表格、单元格状态与引文、编辑并保存；纳入开关与全选表头；
  *      导出 CSV / XLSX、重名追加编号不覆盖；浅 / 深色截图与窄窗口；
- *   ⑤ 原文档内容不变。
+ *   ⑤ 模型不可用：可读错误、停留第 2 步、不发请求；
+ *   ⑥ 四态单元格（已核对 / 待核对 / 类型不符 / 缺失）与损坏文档单份失败原因；
+ *   ⑦ 取消运行（慢速 mock）：中止当前请求、不再发起下一份；
+ *   ⑧ 审计不含字段值、不创建会话、不修改原文档。
  *
  * 纯逻辑（筛选 / 草稿校验 / 状态文案 / 表格列 / 事件归并 / 导出摘要）在
  * `tests/unit/extraction-ui-core.test.mjs` 里钉死，这里不重复。
@@ -17,18 +20,27 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import JSZip from "jszip";
+import { auditLogDir } from "../../src/main/daemon/audit.js";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 import { startMockModelServer } from "./mock-model-server.mjs";
 
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 const PROVIDER = "e2e-extraction-desk";
 const MODEL = "extract-mock";
+const STATE_PROVIDER = "e2e-extraction-state";
+const STATE_MODEL = "extract-state-mock";
+const SLOW_PROVIDER = "e2e-extraction-slow";
+const SLOW_MODEL = "extract-slow-mock";
 const CONTRACT_NAME = "采购合同";
 const OTHER_NAME = "补充协议";
+const STATE_NAME = "状态样例";
+const CORRUPT_NAME = "损坏";
 const ORIGINAL_A =
 	"合同名称：软件采购合同\n甲方：甲公司\n乙方：乙公司\n合同总金额：1,234.50 元\n签署日期：2026 年 1 月 5 日\n";
 const ORIGINAL_B =
 	"合同名称：软件采购合同\n甲方：甲公司\n乙方：乙公司\n合同总金额：1,234.50 元\n签署日期：2026 年 1 月 5 日\n备注：补充协议\n";
+const ORIGINAL_STATE = "备注：可核对文本\n这一行用于四态单元格测试。\n";
+const ORIGINAL_CORRUPT = "这不是一个合法的 docx 压缩包";
 
 const REPLY = JSON.stringify({
 	contract_name: { value: "软件采购合同", evidence: "合同名称：软件采购合同" },
@@ -38,9 +50,18 @@ const REPLY = JSON.stringify({
 	sign_date: { value: "2026年1月5日", evidence: "签署日期：2026 年 1 月 5 日" },
 });
 
+const STATE_REPLY = JSON.stringify({
+	ok_text: { value: "可核对文本", evidence: "备注：可核对文本" },
+	unverified_text: { value: "未出现", evidence: "原文里没有这句话" },
+	invalid_number: { value: "abc", evidence: "备注：可核对文本" },
+	missing_text: { value: null, evidence: "" },
+});
+
 const h = createHarness({ name: "extraction-desk" });
 process.env.ZEROWORK_CONFIG_DIR = h.CONFIG_DIR;
 const mock = await startMockModelServer({ reply: REPLY, models: [MODEL] });
+const stateMock = await startMockModelServer({ reply: STATE_REPLY, models: [STATE_MODEL] });
+let slowMock;
 await h.launch();
 const win = h.window();
 await h.dismissWhatsNew();
@@ -49,6 +70,8 @@ const cwd = join(h.WORKSPACE_DIR, "资料抽取工作区");
 mkdirSync(cwd, { recursive: true });
 writeFileSync(join(cwd, `${CONTRACT_NAME}.md`), ORIGINAL_A, "utf8");
 writeFileSync(join(cwd, `${OTHER_NAME}.txt`), ORIGINAL_B, "utf8");
+writeFileSync(join(cwd, `${STATE_NAME}.md`), ORIGINAL_STATE, "utf8");
+writeFileSync(join(cwd, `${CORRUPT_NAME}.docx`), ORIGINAL_CORRUPT, "utf8");
 await win.evaluate((target) => window.kami.newTask(target), cwd);
 await waitUntil(
 	() => win.evaluate(async (target) => (await window.kami.snapshot()).state.cwd === target, cwd),
@@ -216,36 +239,58 @@ async function resizeWindow(width, height) {
 	);
 }
 
+const listSessionKeys = () =>
+	win.evaluate(async () => {
+		const result = await globalThis.kami.listSessions();
+		const list = Array.isArray(result) ? result : result?.sessions ?? [];
+		return list.map((item) => item?.path ?? item?.id ?? item?.file ?? "").sort();
+	});
+
+let sessionKeysBefore = [];
+
 /* ── 准备：注册 mock 模型 ─────────────────────────────────────────── */
 await h.check("准备：注册 mock 模型并设为当前模型", async () => {
 	const saved = await win.evaluate(
-		async ({ baseUrl, provider, model }) => {
+		async ({ baseUrl, provider, model, stateBaseUrl, stateProvider, stateModel }) => {
 			const k = globalThis.kami;
+			const providerPayload = (id, name, url, modelId, modelName) => ({
+				id,
+				name,
+				baseUrl: url,
+				api: "openai-completions",
+				models: [
+					{
+						id: modelId,
+						name: modelName,
+						reasoning: false,
+						vision: false,
+						contextWindow: 128000,
+						maxTokens: 4096,
+					},
+				],
+			});
 			await k.saveCustomProvider(
-				{
-					id: provider,
-					name: "E2E Extraction Desk",
-					baseUrl,
-					api: "openai-completions",
-					models: [
-						{
-							id: model,
-							name: "Mock Extract",
-							reasoning: false,
-							vision: false,
-							contextWindow: 128000,
-							maxTokens: 4096,
-						},
-					],
-				},
+				providerPayload(provider, "E2E Extraction Desk", baseUrl, model, "Mock Extract"),
 				"sk-e2e-dummy",
+			);
+			await k.saveCustomProvider(
+				providerPayload(stateProvider, "E2E Extraction State", stateBaseUrl, stateModel, "Mock State"),
+				"sk-e2e-state",
 			);
 			await k.setModel(`${provider}/${model}`);
 			return k.snapshot();
 		},
-		{ baseUrl: mock.baseUrl, provider: PROVIDER, model: MODEL },
+		{
+			baseUrl: mock.baseUrl,
+			provider: PROVIDER,
+			model: MODEL,
+			stateBaseUrl: stateMock.baseUrl,
+			stateProvider: STATE_PROVIDER,
+			stateModel: STATE_MODEL,
+		},
 	);
 	assert.equal(saved?.state?.modelId, `${PROVIDER}/${MODEL}`, "当前模型应切到 mock 模型");
+	sessionKeysBefore = await listSessionKeys();
 });
 
 /* ── ① 入口 ───────────────────────────────────────────────────────── */
@@ -311,10 +356,12 @@ await h.check("② 第 1 步：文档筛选 / 多选；方案编辑器校验与�
 	await waitUntil(
 		() =>
 			win.evaluate(() => {
-				const empty = document.querySelector(".extract-files-card .state-empty-title")?.textContent ?? "";
-				return empty.includes("没有匹配的文档") ? { empty: true } : null;
+				const names = [...document.querySelectorAll(".extract-file-row .extract-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return names.length === 1 && names[0] === "损坏.docx" ? names : null;
 			}),
-		{ timeout: 5_000, desc: "无 Word 文档时显示空态" },
+		{ timeout: 5_000, desc: "Word 筛选只剩损坏.docx" },
 	);
 	assert.equal(await clickText(".extract-type-filter button", "全部"), true, "全部筛选不可点");
 	await waitFileNames();
@@ -392,6 +439,101 @@ await h.check("② 第 1 步：文档筛选 / 多选；方案编辑器校验与�
 	assert.ok(
 		existsSync(join(cwd, ".zerowork", "extractors", "合同关键信息.json")),
 		"保存的方案应写入 .zerowork/extractors/",
+	);
+
+	// 新建一份临时方案并删除（二次确认），再切回合同关键信息。
+	assert.equal(await clickSelector(".extract-new-schema-btn"), true, "「新建方案」不可点");
+	await waitUntil(() => win.evaluate(() => document.querySelector("[data-extract-editor]") !== null), {
+		timeout: 8_000,
+		desc: "新建方案编辑器出现",
+	});
+	await setInput("#extract-schema-name", "临时方案");
+	await setInput(".extract-field-key-input", "tmp_field");
+	await setInput(".extract-field-label-input", "临时字段");
+	assert.equal(await clickSelector(".extract-schema-save"), true, "临时方案「保存方案」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const editorGone = document.querySelector("[data-extract-editor]") === null;
+				const card = document.querySelector('.extract-schema-card[data-schema-id="临时方案"]');
+				return editorGone && card !== null ? { saved: "临时方案" } : null;
+			}),
+		{ timeout: 15_000, desc: "临时方案卡片出现" },
+	);
+	assert.equal(
+		await clickSelector('.extract-schema-card[data-schema-id="临时方案"] .extract-schema-delete'),
+		true,
+		"临时方案「删除」不可点",
+	);
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector('.extract-schema-card[data-schema-id="临时方案"] .extract-confirm-delete') !== null
+					? { confirm: true }
+					: null,
+			),
+		{ timeout: 8_000, desc: "删除方案二次确认出现" },
+	);
+	assert.equal(
+		await clickSelector('.extract-schema-card[data-schema-id="临时方案"] .extract-confirm-delete'),
+		true,
+		"「确认删除」不可点",
+	);
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector('.extract-schema-card[data-schema-id="临时方案"]') === null
+					? { removed: true }
+					: null,
+			),
+		{ timeout: 15_000, desc: "删除后临时方案卡片消失" },
+	);
+	assert.equal(existsSync(join(cwd, ".zerowork", "extractors", "临时方案.json")), false, "临时方案文件应被删除");
+	assert.equal(
+		await clickSelector('.extract-schema-card[data-schema-id="合同关键信息"] .extract-schema-use'),
+		true,
+		"切回合同关键信息方案不可点",
+	);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const use = document.querySelector('.extract-schema-card[data-schema-id="合同关键信息"] .extract-schema-use');
+				const next = document.querySelector(".extract-next-btn");
+				return use?.textContent === "已选用" && next !== null && next.disabled === false
+					? { ready: true }
+					: null;
+			}),
+		{ timeout: 8_000, desc: "切回合同关键信息后下一步可用" },
+	);
+
+	// 编辑已保存方案（改描述）走同一条保存路径。
+	assert.equal(
+		await clickSelector('.extract-schema-card[data-schema-id="合同关键信息"] .extract-schema-edit'),
+		true,
+		"合同关键信息「编辑」不可点",
+	);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const editor = document.querySelector("[data-extract-editor]");
+				return editor !== null && editor.querySelector("#extract-schema-name")?.value === "合同关键信息"
+					? { editing: true }
+					: null;
+			}),
+		{ timeout: 8_000, desc: "编辑已保存方案的编辑器出现" },
+	);
+	await setInput("#extract-schema-description", "编辑后的合同抽取描述");
+	assert.equal(await clickSelector(".extract-schema-save"), true, "编辑保存不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const editorGone = document.querySelector("[data-extract-editor]") === null;
+				const desc =
+					document.querySelector('.extract-schema-card[data-schema-id="合同关键信息"] .extract-schema-desc')
+						?.textContent ?? "";
+				return editorGone && desc.includes("编辑后的合同抽取描述") ? { desc } : null;
+			}),
+		{ timeout: 15_000, desc: "编辑方案保存后卡片描述更新" },
 	);
 
 	await closeWhatsNewBanner();
@@ -594,6 +736,11 @@ await h.check("④ 第 3 步：表格与引文、编辑保存、纳入开关、�
 		timeout: 5_000,
 		desc: "导出目录 抽取结果/ 出现",
 	});
+	assert.equal(
+		await win.evaluate(() => document.querySelector(".extract-include-all")?.indeterminate === true),
+		true,
+		"部分行取消勾选后表头全选框应处于半选状态",
+	);
 	const csvFilesFirst = readdirSync(outDir).filter((name) => name.endsWith(".csv"));
 	assert.equal(csvFilesFirst.length, 1, `应只有一个 CSV 文件：${JSON.stringify(csvFilesFirst)}`);
 	const firstCsvPath = join(outDir, csvFilesFirst[0]);
@@ -636,12 +783,351 @@ await h.check("④ 第 3 步：表格与引文、编辑保存、纳入开关、�
 	assert.equal(readFileSync(firstCsvPath, "utf8"), csvText, "第一次导出的 CSV 内容不应被改写");
 });
 
-/* ── ⑤ 原文档不变 ─────────────────────────────────────────────────── */
-await h.check("⑤ 抽取与导出不修改原文档", async () => {
-	assert.equal(readFileSync(join(cwd, `${CONTRACT_NAME}.md`), "utf8"), ORIGINAL_A, "原 Markdown 文档应保持不变");
-	assert.equal(readFileSync(join(cwd, `${OTHER_NAME}.txt`), "utf8"), ORIGINAL_B, "原文本文件应保持不变");
+/* ── ⑤ 无可用模型：可读错误、不创建作业、不发请求 ───────────────── */
+await h.check("⑤ 模型不可用：开始前显示可读错误与设置指引，不发请求", async () => {
+	assert.equal(await clickSelector(".extract-new-job-btn"), true, "「新建抽取」不可点");
+	await waitExtractPage(1);
+	await waitFileNames();
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const names = [...document.querySelectorAll(".extract-file-row .extract-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return names.includes("状态样例.md") && names.includes("损坏.docx") ? names : null;
+			}),
+		{ timeout: 10_000, desc: "第 1 步列出四份文档" },
+	);
+	await toggleFile(`${CONTRACT_NAME}.md`);
+	await toggleFile(`${OTHER_NAME}.txt`);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const next = document.querySelector(".extract-next-btn");
+				return next !== null && next.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 8_000, desc: "沿用已保存方案重新选文档后下一步可用" },
+	);
+	assert.equal(await clickSelector(".extract-next-btn"), true, "「下一步」不可点");
+	await waitExtractPage(2);
+	await win.evaluate((provider) => window.kami.removeApiKey(provider), PROVIDER);
+	const beforeRequests = mock.requests.length;
+	assert.equal(await clickSelector(".extract-start-btn"), true, "「开始抽取」不可点");
+	const message = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".extract-error-box")?.textContent ?? "";
+				return text.trim() === "" ? null : text.trim();
+			}),
+		{ timeout: 15_000, desc: "模型不可用错误文案出现" },
+	);
+	assert.ok(message.includes("模型"), `错误文案应说明模型问题：${message}`);
+	assert.ok(message.includes("设置"), `错误文案应给出到设置检查的指引：${message}`);
+	const page = await waitExtractPage();
+	assert.equal(page.step, "2", "模型不可用时不应进入第 3 步");
+	assert.equal(mock.requests.length, beforeRequests, "模型不可用时不应发出任何请求");
+	await win.evaluate(({ provider, key }) => window.kami.setApiKey(provider, key), {
+		provider: PROVIDER,
+		key: "sk-e2e-dummy",
+	});
+	await win.evaluate((key) => window.kami.setModel(key), `${PROVIDER}/${MODEL}`);
 });
 
-await mock.close();
+/* ── ⑥ 四态单元格与单份失败 ───────────────────────────────────────── */
+await h.check("⑥ 四态（已核对 / 待核对 / 类型不符 / 缺失）与单份失败原因", async () => {
+	await clickText(".extract-step-actions .mini-btn", "上一步");
+	await waitExtractPage(1);
+	await waitSamples();
+
+	const fillFieldRow = async (index, { key, label, type }) => {
+		await win.evaluate(
+			({ index, key, label, type }) => {
+				const row = document.querySelector(`[data-extract-editor] .extract-field-row[data-field-index="${index}"]`);
+				if (!row) throw new Error(`找不到第 ${index + 1} 个字段行`);
+				const setValue = (selector, value) => {
+					const el = row.querySelector(selector);
+					if (!el) throw new Error(`找不到输入框 ${selector}`);
+					const proto = el.tagName === "SELECT" ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+					const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+					setter.call(el, value);
+					el.dispatchEvent(new window.Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+				};
+				setValue(".extract-field-key-input", key);
+				setValue(".extract-field-label-input", label);
+				setValue(".extract-field-type", type);
+			},
+			{ index, key, label, type },
+		);
+	};
+
+	assert.equal(await clickSelector(".extract-new-schema-btn"), true, "「新建方案」不可点");
+	await waitUntil(() => win.evaluate(() => document.querySelector("[data-extract-editor]") !== null), {
+		timeout: 8_000,
+		desc: "状态方案编辑器出现",
+	});
+	await setInput("#extract-schema-name", "状态方案");
+	const stateFields = [
+		{ key: "ok_text", label: "可核对文本", type: "text" },
+		{ key: "unverified_text", label: "待核对文本", type: "text" },
+		{ key: "invalid_number", label: "数字字段", type: "number" },
+		{ key: "missing_text", label: "缺失字段", type: "text" },
+	];
+	for (let index = 0; index < stateFields.length; index += 1) {
+		if (index > 0) {
+			assert.equal(await clickSelector(".extract-add-field"), true, "「添加字段」不可点");
+			await waitUntil(
+				() =>
+					win.evaluate((count) => {
+						const rows = document.querySelectorAll("[data-extract-editor] .extract-field-row").length;
+						return rows === count ? { rows } : null;
+					}, index + 1),
+				{ timeout: 5_000, desc: `字段行增加到 ${index + 1} 行` },
+			);
+		}
+		await fillFieldRow(index, stateFields[index]);
+	}
+	await setInput("#extract-schema-instruction", "依次核对四个状态");
+	assert.equal(await clickSelector(".extract-schema-save"), true, "状态方案「保存方案」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const editorGone = document.querySelector("[data-extract-editor]") === null;
+				const card = document.querySelector('.extract-schema-card[data-schema-id="状态方案"]');
+				return editorGone && card !== null ? { saved: true } : null;
+			}),
+		{ timeout: 15_000, desc: "状态方案保存到工作区" },
+	);
+
+	assert.equal(await clickText(".extract-files-foot-ops .mini-btn", "清空"), true, "「清空」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				(document.querySelector(".extract-selection-count")?.textContent ?? "").includes("已选 0 份")
+					? { cleared: true }
+					: null,
+			),
+		{ timeout: 5_000, desc: "清空选择" },
+	);
+	await toggleFile(`${STATE_NAME}.md`);
+	await toggleFile(`${CORRUPT_NAME}.docx`);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const count = (document.querySelector(".extract-selection-count")?.textContent ?? "").includes("已选 2 份");
+				const next = document.querySelector(".extract-next-btn");
+				return count && next !== null && next.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 5_000, desc: "选中状态样例与损坏文档" },
+	);
+	assert.equal(await clickSelector(".extract-next-btn"), true, "「下一步」不可点");
+	await waitExtractPage(2);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const fields = document.querySelector(".extract-review-fields")?.textContent ?? "";
+				return fields.includes("可核对文本") && fields.includes("数字字段") && fields.includes("缺失字段")
+					? { ready: true }
+					: null;
+			}),
+		{ timeout: 8_000, desc: "第 2 步展示状态方案四个字段" },
+	);
+	await win.evaluate((key) => window.kami.setModel(key), `${STATE_PROVIDER}/${STATE_MODEL}`);
+	const beforeState = stateMock.requests.length;
+	assert.equal(await clickSelector(".extract-start-btn"), true, "「开始抽取」不可点");
+	await waitExtractPage(3);
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".extract-job-head")?.getAttribute("data-job-status") === "done"
+					? { done: true }
+					: null,
+			),
+		{ timeout: 30_000, desc: "状态方案抽取完成（含单份失败）" },
+	);
+	await waitUntil(() => stateMock.requests.length >= beforeState + 1, {
+		timeout: 15_000,
+		desc: "mock 收到状态方案一次请求",
+	});
+	assert.equal(stateMock.requests.length, beforeState + 1, "损坏文档不应发起模型请求");
+	const stateBody = JSON.stringify(stateMock.requests[stateMock.requests.length - 1]?.body ?? {});
+	assert.ok(stateBody.includes("依次核对四个状态"), "提示词应带方案补充说明");
+	assert.ok(stateBody.includes("ok_text"), "提示词应带字段 key");
+	assert.ok(stateBody.includes("备注：可核对文本"), "提示词应带文档原文");
+
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const rows = document.querySelectorAll(".extract-table tbody tr").length;
+				const failed = document.querySelector('.extract-job-file[data-status="failed"] .extract-job-file-error');
+				const text = failed?.textContent ?? "";
+				return rows === 2 && text.includes("损坏.docx") ? { error: text } : null;
+			}),
+		{ timeout: 20_000, desc: "失败单份显示原因，表格有 2 行" },
+	);
+	const stateRow = await win.evaluate(() => {
+		const row = [...document.querySelectorAll(".extract-table tbody tr")].find(
+			(tr) => (tr.querySelector(".extract-table-file-name")?.textContent ?? "").trim() === "状态样例.md",
+		);
+		if (!row) return null;
+		return [...row.querySelectorAll(".extract-cell")].map((button) => ({
+			value: (button.querySelector(".extract-cell-value")?.textContent ?? "").trim(),
+			status: (button.querySelector(".extract-cell-status")?.textContent ?? "").trim(),
+			label: button.getAttribute("aria-label") ?? "",
+		}));
+	});
+	assert.ok(stateRow !== null, "表格里应找到状态样例.md 行");
+	assert.deepEqual(
+		stateRow.map((cell) => cell.status),
+		["已核对", "待核对", "类型不符", "缺失"],
+	);
+	assert.deepEqual(
+		stateRow.map((cell) => cell.value),
+		["可核对文本", "未出现", "abc", "缺失"],
+	);
+	assert.ok(stateRow.every((cell) => cell.label.includes(cell.status)), "单元格 aria-label 应带状态");
+	const corruptRowStatus = await win.evaluate(() => {
+		const row = [...document.querySelectorAll(".extract-table tbody tr")].find(
+			(tr) => (tr.querySelector(".extract-table-file-name")?.textContent ?? "").trim() === "损坏.docx",
+		);
+		return (row?.querySelector(".extract-table-file-status")?.textContent ?? "").trim();
+	});
+	assert.equal(corruptRowStatus, "失败", "损坏文档行状态应为失败");
+});
+
+/* ── ⑦ 取消运行：不再发起后续请求 ─────────────────────────────────── */
+await h.check("⑦ 取消运行：中止当前请求、不再发起下一份，未完成份标为已取消", async () => {
+	assert.equal(await clickSelector(".extract-new-job-btn"), true, "「新建抽取」不可点");
+	await waitExtractPage(1);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const names = [...document.querySelectorAll(".extract-file-row .extract-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return names.includes("采购合同.md") && names.includes("补充协议.txt") ? names : null;
+			}),
+		{ timeout: 10_000, desc: "第 1 步重新列出文档" },
+	);
+	await toggleFile(`${CONTRACT_NAME}.md`);
+	await toggleFile(`${OTHER_NAME}.txt`);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const count = (document.querySelector(".extract-selection-count")?.textContent ?? "").includes("已选 2 份");
+				const next = document.querySelector(".extract-next-btn");
+				return count && next !== null && next.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 8_000, desc: "重新选中两份文档" },
+	);
+	assert.equal(await clickSelector(".extract-next-btn"), true, "「下一步」不可点");
+	await waitExtractPage(2);
+	slowMock = await startMockModelServer({
+		reply: STATE_REPLY,
+		models: [SLOW_MODEL],
+		delayMs: 250,
+	});
+	await win.evaluate(
+		async ({ baseUrl, provider, model }) => {
+			const k = globalThis.kami;
+			await k.saveCustomProvider(
+				{
+					id: provider,
+					name: "E2E Extraction Slow",
+					baseUrl,
+					api: "openai-completions",
+					models: [
+						{
+							id: model,
+							name: "Mock Slow",
+							reasoning: false,
+							vision: false,
+							contextWindow: 128000,
+							maxTokens: 4096,
+						},
+					],
+				},
+				"sk-e2e-slow",
+			);
+			await k.setModel(`${provider}/${model}`);
+		},
+		{ baseUrl: slowMock.baseUrl, provider: SLOW_PROVIDER, model: SLOW_MODEL },
+	);
+	const beforeSlow = slowMock.requests.length;
+	assert.equal(await clickSelector(".extract-start-btn"), true, "「开始抽取」不可点");
+	await waitExtractPage(3);
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".extract-job-head")?.getAttribute("data-job-status") === "running"
+					? { running: true }
+					: null,
+			),
+		{ timeout: 15_000, desc: "抽取作业进入运行中" },
+	);
+	await waitUntil(() => (slowMock.requests.length >= beforeSlow + 1 ? { started: true } : null), {
+		timeout: 30_000,
+		desc: "慢速 mock 收到第一份文档请求",
+	});
+	assert.equal(await clickSelector(".extract-cancel-btn"), true, "「取消运行」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				(document.querySelector(".extract-confirm-text")?.textContent ?? "").includes("确认取消正在运行的抽取任务")
+					? { confirm: true }
+					: null,
+			),
+		{ timeout: 5_000, desc: "取消确认提示出现" },
+	);
+	assert.equal(await clickSelector(".extract-confirm-cancel"), true, "「确认取消」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const status = document.querySelector(".extract-job-head")?.getAttribute("data-job-status") ?? "";
+				const statuses = [
+					...document.querySelectorAll(".extract-table tbody tr .extract-table-file-status"),
+				].map((el) => (el.textContent ?? "").trim());
+				return status === "cancelled" && statuses.length === 2 && statuses.every((item) => item === "已取消")
+					? { statuses }
+					: null;
+			}),
+		{ timeout: 20_000, desc: "作业与两份文档状态变为已取消" },
+	);
+	assert.equal(
+		slowMock.requests.length,
+		beforeSlow + 1,
+		`取消后不应发起剩余文档的请求，实际 ${slowMock.requests.length - beforeSlow}`,
+	);
+	assert.ok(
+		await win.evaluate(() =>
+			(document.querySelector(".extract-job-title-row .extract-status-badge")?.textContent ?? "") === "已取消",
+		),
+		"作业标题应显示已取消",
+	);
+});
+
+/* ── ⑧ 审计、会话与原文 ───────────────────────────────────────────── */
+await h.check("⑧ 审计不含字段值；不创建会话；不修改原文档", async () => {
+	const auditDir = auditLogDir();
+	const auditText = readdirSync(auditDir)
+		.filter((name) => name.endsWith(".jsonl"))
+		.map((name) => readFileSync(join(auditDir, name), "utf8"))
+		.join("\n");
+	assert.ok(auditText.includes("抽取方案保存："), "审计应记录方案保存");
+	assert.ok(auditText.includes("抽取方案删除："), "审计应记录方案删除");
+	assert.ok(auditText.includes("抽取导出："), "审计应记录抽取导出");
+	for (const secret of ["甲公司（修订）", "可核对文本", "未出现", "软件采购合同"]) {
+		assert.equal(auditText.includes(secret), false, `审计不应包含字段值：${secret}`);
+	}
+	const sessionKeysAfter = await listSessionKeys();
+	assert.deepEqual(sessionKeysAfter, sessionKeysBefore, "抽取与导出不应创建会话或历史");
+	assert.equal(readFileSync(join(cwd, `${CONTRACT_NAME}.md`), "utf8"), ORIGINAL_A, "原 Markdown 文档应保持不变");
+	assert.equal(readFileSync(join(cwd, `${OTHER_NAME}.txt`), "utf8"), ORIGINAL_B, "原文本文件应保持不变");
+	assert.equal(readFileSync(join(cwd, `${STATE_NAME}.md`), "utf8"), ORIGINAL_STATE, "状态样例文档应保持不变");
+	assert.equal(readFileSync(join(cwd, `${CORRUPT_NAME}.docx`), "utf8"), ORIGINAL_CORRUPT, "损坏文档应保持不变");
+});
+
 await h.app().close();
+await mock.close();
+await stateMock.close();
+if (slowMock !== undefined) await slowMock.close();
 await h.finish();
