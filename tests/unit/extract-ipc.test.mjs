@@ -139,7 +139,7 @@ describe("extract IPC —— 文件清单与方案存储", () => {
 			const listed = await invoke(INVOKE.extractListFiles);
 			expect(listed.ok).toBe(true);
 			expect(listed.root).toBe(WS);
-			expect(listed.files.map((file) => file.path).sort()).toEqual(
+			expect(listed.files.map((file) => file.path.replace(/\\/g, "/")).sort()).toEqual(
 				["a.md", "b.txt", "c.pdf", "d.docx", "e.markdown", "sub/f.md"].sort(),
 			);
 			expect(listed.truncated).toBe(false);

@@ -203,7 +203,7 @@ describe("文件清单与路径校验", () => {
 		symlinkSync(join(ws, "c.md"), join(ws, "link.md"));
 		const listed = listExtractionFiles(ws);
 		expect(EXTRACT_FILE_EXTENSIONS).toEqual([".pdf", ".docx", ".md", ".markdown", ".txt"]);
-		expect(listed.files.map((file) => file.path).sort()).toEqual(
+		expect(listed.files.map((file) => file.path.replace(/\\/g, "/")).sort()).toEqual(
 			["a.pdf", "b.docx", "c.md", "d.txt", "nested/e.markdown"].sort(),
 		);
 		expect(listed.truncated).toBe(false);
