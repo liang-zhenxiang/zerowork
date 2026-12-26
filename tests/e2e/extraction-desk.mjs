@@ -489,6 +489,16 @@ await h.check("② 第 1 步：文档筛选 / 多选；方案编辑器校验与�
 		{ timeout: 15_000, desc: "删除后临时方案卡片消失" },
 	);
 	assert.equal(existsSync(join(cwd, ".zerowork", "extractors", "临时方案.json")), false, "临时方案文件应被删除");
+	// 删除后会重新读取方案列表（期间显示加载态）；等列表重新渲染出可点的方案再切回。
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const card = document.querySelector('.extract-schema-card[data-schema-id="合同关键信息"]');
+				const use = card?.querySelector(".extract-schema-use");
+				return use !== null && use !== undefined && use.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 15_000, desc: "删除后重新列出可用的合同关键信息方案" },
+	);
 	assert.equal(
 		await clickSelector('.extract-schema-card[data-schema-id="合同关键信息"] .extract-schema-use'),
 		true,
