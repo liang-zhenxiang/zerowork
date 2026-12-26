@@ -13139,6 +13139,12 @@ const IconTemplateStudio = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { 
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3.5 9h17M9 9v11" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M12.5 12.5h4.5M12.5 16h3" })
 ] });
+/* 资料抽取台：带表格网格的文档 —— 「抽取成结构化表格」与模板工坊的版式框区分开。 */
+const IconExtractionDesk = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("rect", { x: "3.5", y: "4", width: "17", height: "16", rx: "2" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3.5 9h17M9 9v11M13.5 12.5h4M13.5 16h2.5" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M6.2 12.5h.01M6.2 16h.01" })
+] });
 /* 计划书行内动作：执行（实心三角）。「更多」复用上面的 IconMore。 */
 const IconPlay = (p) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { ...p, children: /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 5.5v13l11-6.5z", fill: "currentColor", stroke: "none" }) });
 const IconAlert = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
@@ -13403,6 +13409,7 @@ const NAV_ITEMS$1 = [
   { icon: IconPlan, label: "剧本", ready: true, view: "playbooks" },
   { icon: IconBatchDocs, label: "批量文档", ready: true, view: "batch-docs" },
   { icon: IconTemplateStudio, label: "模板工坊", ready: true, view: "template-studio" },
+  { icon: IconExtractionDesk, label: "资料抽取台", ready: true, view: "extraction-desk" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13550,6 +13557,7 @@ function Sidebar({
   onOpenPlaybooks,
   onOpenBatchDocs,
   onOpenTemplateStudio,
+  onOpenExtractionDesk,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -15014,6 +15022,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
         else if (label === "剧本") onOpenPlaybooks();
         else if (label === "批量文档") onOpenBatchDocs();
         else if (label === "模板工坊") onOpenTemplateStudio();
+        else if (label === "资料抽取台") onOpenExtractionDesk();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32711,6 +32720,42 @@ import {
 	validateFieldForm,
 	validateTemplateDraft
 } from "./template-studio-core.js";
+// 资料抽取台的界面侧纯逻辑（#772）：文件筛选 / 方案草稿校验 / 状态文案 /
+// 表格列与展示文本 / 事件归并 / 导出摘要都在 extraction-core.js。
+import {
+	EXTRACT_DEFAULT_OUTPUT_DIR,
+	EXTRACT_FIELD_TYPES,
+	EXTRACT_MAX_FIELDS,
+	EXTRACT_MAX_FILES,
+	EXTRACT_STEPS,
+	EXTRACT_TYPE_FILTERS,
+	EXTRACT_TYPE_LABELS,
+	applyExtractEvent,
+	canProceedStep1,
+	cellDisplayText,
+	cellStatusLabel,
+	cellStatusTone,
+	exportResultSummary,
+	extractionColumns,
+	extractionFileKind,
+	extractionFileTypeLabel,
+	extractionSelectionSummary,
+	fieldChips as extractFieldChips,
+	fieldLabel as extractFieldLabel,
+	filterExtractionFiles,
+	fileStatusLabel,
+	fileStatusTone,
+	formatCellCounts,
+	formatExtractionBytes,
+	formatExtractionCounts,
+	jobProgressPercent,
+	jobSummaryText,
+	newSchemaDraft,
+	newSchemaField,
+	sampleToDraft,
+	schemaToDraft,
+	validateSchemaDraft
+} from "./extraction-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -84572,6 +84617,1250 @@ function TemplateStudioView({ cwd, onClose, onToast }) {
   });
 }
 
+/* ── 资料抽取台（#772）：三步工作台（选文档与方案 / 确认并运行 / 审阅与导出）──
+ * 纯逻辑（筛选 / 方案草稿校验 / 状态文案 / 表格列与展示 / 事件归并 / 导出摘要）
+ * 在 extraction-core.js；这里只负责摆位置与接线。所有失败都显示可读文案。
+ * 抽取走一次性无工具内存宿主：没有模型时给出可读原因且不创建作业。
+ */
+const extractJsx = jsxRuntimeExports.jsx;
+const extractJsxs = jsxRuntimeExports.jsxs;
+
+function ExtractionDeskView({ cwd, onClose, onToast }) {
+  const [filesState, setFilesState] = reactExports.useState(void 0);
+  const [schemaState, setSchemaState] = reactExports.useState(void 0);
+  const [query, setQuery] = reactExports.useState("");
+  const [typeFilter, setTypeFilter] = reactExports.useState("all");
+  const [selected, setSelected] = reactExports.useState(() => /* @__PURE__ */ new Set());
+  const [selectionNotice, setSelectionNotice] = reactExports.useState("");
+  const [chosenSchema, setChosenSchema] = reactExports.useState(void 0);
+  const [schemaNotice, setSchemaNotice] = reactExports.useState("");
+  const [editorDraft, setEditorDraft] = reactExports.useState(void 0);
+  const [editorError, setEditorError] = reactExports.useState(void 0);
+  const [editorSaving, setEditorSaving] = reactExports.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState("");
+  const [deleteBusy, setDeleteBusy] = reactExports.useState(false);
+  const [step, setStep] = reactExports.useState(1);
+  const [extraInstruction, setExtraInstruction] = reactExports.useState("");
+  const [startError, setStartError] = reactExports.useState("");
+  const [starting, setStarting] = reactExports.useState(false);
+  const [job, setJob] = reactExports.useState(void 0);
+  const [selectedCell, setSelectedCell] = reactExports.useState(void 0);
+  const [editValue, setEditValue] = reactExports.useState("");
+  const [cellSaving, setCellSaving] = reactExports.useState(false);
+  const [cellError, setCellError] = reactExports.useState("");
+  const [includedBusy, setIncludedBusy] = reactExports.useState(false);
+  const [actionBusy, setActionBusy] = reactExports.useState(false);
+  const [confirmCancel, setConfirmCancel] = reactExports.useState(false);
+  const [outputDir, setOutputDir] = reactExports.useState(EXTRACT_DEFAULT_OUTPUT_DIR);
+  const [exporting, setExporting] = reactExports.useState("");
+  const [exportError, setExportError] = reactExports.useState("");
+  const [exportResult, setExportResult] = reactExports.useState(void 0);
+  const [reviewNotice, setReviewNotice] = reactExports.useState("");
+  const pendingEventsRef = reactExports.useRef([]);
+
+  const loadFiles = reactExports.useCallback(async () => {
+    setFilesState(void 0);
+    try {
+      const res = await window.kami.extractListFiles?.();
+      if (res?.ok === true) {
+        const list = Array.isArray(res.files) ? res.files : [];
+        setFilesState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          files: list,
+          truncated: res.truncated === true,
+          skipped: Number.isInteger(res.skipped) && res.skipped >= 0 ? res.skipped : 0
+        });
+        setSelected((prev) => {
+          if (prev.size === 0) return prev;
+          const existing = new Set(list.map((file) => file?.path));
+          const next = new Set([...prev].filter((path) => existing.has(path)));
+          return next.size === prev.size ? prev : next;
+        });
+      } else {
+        setFilesState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区文档失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setFilesState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const loadSchemas = reactExports.useCallback(async () => {
+    setSchemaState(void 0);
+    try {
+      const res = await window.kami.extractListSchemas?.();
+      if (res?.ok === true) {
+        setSchemaState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          schemas: Array.isArray(res.schemas) ? res.schemas : [],
+          samples: Array.isArray(res.samples) ? res.samples : [],
+          unloaded: Array.isArray(res.unloaded) ? res.unloaded : []
+        });
+      } else {
+        setSchemaState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取抽取方案失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setSchemaState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const syncJob = reactExports.useCallback(async (jobId) => {
+    try {
+      const res = await window.kami.extractState?.({ jobId });
+      if (res?.ok === true && res.job !== null && res.job !== void 0) {
+        setJob((prev) => prev !== void 0 && prev.id === res.job.id ? res.job : prev);
+      }
+    } catch {
+      // 同步失败不覆盖界面已有状态；下一次事件或手动操作会纠正。
+    }
+  }, []);
+
+  reactExports.useEffect(() => {
+    setFilesState(void 0);
+    setSchemaState(void 0);
+    setQuery("");
+    setTypeFilter("all");
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setChosenSchema(void 0);
+    setSchemaNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setEditorSaving(false);
+    setConfirmDeleteId("");
+    setDeleteBusy(false);
+    setStep(1);
+    setExtraInstruction("");
+    setStartError("");
+    setStarting(false);
+    setJob(void 0);
+    setSelectedCell(void 0);
+    setEditValue("");
+    setCellSaving(false);
+    setCellError("");
+    setIncludedBusy(false);
+    setActionBusy(false);
+    setConfirmCancel(false);
+    setOutputDir(EXTRACT_DEFAULT_OUTPUT_DIR);
+    setExporting("");
+    setExportError("");
+    setExportResult(void 0);
+    setReviewNotice("");
+    pendingEventsRef.current = [];
+    void loadFiles();
+    void loadSchemas();
+    void (async () => {
+      try {
+        const res = await window.kami.extractState?.();
+        if (res?.ok === true && res.job !== null && res.job !== void 0) {
+          setJob(res.job);
+          setStep(3);
+        }
+      } catch {
+        // 恢复失败不阻塞新任务：留在第 1 步让用户照常开始。
+      }
+    })();
+  }, [cwd, loadFiles, loadSchemas]);
+
+  reactExports.useEffect(() => {
+    const off = window.kami.onExtractEvent?.((event) => {
+      if (event === null || typeof event !== "object") return;
+      const buffer = pendingEventsRef.current;
+      buffer.push(event);
+      if (buffer.length > 400) buffer.shift();
+      setJob((prev) => {
+        if (prev === void 0) return prev;
+        return applyExtractEvent(prev, event);
+      });
+    });
+    return () => off?.();
+  }, []);
+
+  const loadedFiles = filesState?.ok === true ? filesState.files : [];
+  const visibleFiles = filterExtractionFiles(loadedFiles, { query, typeFilter });
+  const savedSchemas = schemaState?.ok === true ? schemaState.schemas : [];
+  const sampleSchemas = schemaState?.ok === true ? schemaState.samples : [];
+  const unloadedSchemas = schemaState?.ok === true ? schemaState.unloaded : [];
+  const selectedCount = selected.size;
+  const step1Check = canProceedStep1({ selectedCount, schema: chosenSchema });
+
+  const toggleSelected = (path) => {
+    if (selected.has(path)) {
+      const next = new Set(selected);
+      next.delete(path);
+      setSelected(next);
+      setSelectionNotice("");
+      return;
+    }
+    if (selected.size >= EXTRACT_MAX_FILES) {
+      setSelectionNotice(`最多选择 ${EXTRACT_MAX_FILES} 份文档，已选满。`);
+      return;
+    }
+    const next = new Set(selected);
+    next.add(path);
+    setSelected(next);
+    setSelectionNotice("");
+  };
+
+  const selectVisibleFiles = () => {
+    const next = new Set(selected);
+    let skipped = 0;
+    for (const file of visibleFiles) {
+      if (next.has(file.path)) continue;
+      if (next.size >= EXTRACT_MAX_FILES) {
+        skipped += 1;
+        continue;
+      }
+      next.add(file.path);
+    }
+    setSelected(next);
+    setSelectionNotice(skipped > 0 ? `最多选择 ${EXTRACT_MAX_FILES} 份文档，还有 ${skipped} 份未选中。` : "");
+  };
+
+  const clearSelection = () => {
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+  };
+
+  const chooseSavedSchema = (schema) => {
+    setChosenSchema({
+      id: schema.id,
+      name: schema.name,
+      description: typeof schema.description === "string" ? schema.description : "",
+      instruction: typeof schema.instruction === "string" ? schema.instruction : "",
+      fields: Array.isArray(schema.fields) ? schema.fields.map((field) => ({ ...field })) : []
+    });
+    setSchemaNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const applySample = (sample) => {
+    const draft = sampleToDraft(sample);
+    setChosenSchema({
+      name: draft.name,
+      description: draft.description,
+      instruction: draft.instruction,
+      fields: draft.fields.map((field) => ({ ...field }))
+    });
+    setSchemaNotice(`已套用示例「${draft.name}」；可直接下一步，或点「修改当前方案」后保存为工作区方案。`);
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const openNewEditor = () => {
+    setEditorDraft(newSchemaDraft());
+    setEditorError(void 0);
+    setSchemaNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditEditor = (schema) => {
+    setEditorDraft(schemaToDraft(schema));
+    setEditorError(void 0);
+    setSchemaNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditChosen = () => {
+    if (chosenSchema === void 0) return;
+    setEditorDraft(schemaToDraft(chosenSchema));
+    setEditorError(void 0);
+    setSchemaNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const updateEditor = (patch) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : { ...prev, ...patch });
+    setEditorError(void 0);
+  };
+
+  const updateEditorField = (index, patch) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : {
+      ...prev,
+      fields: prev.fields.map((field, fieldIndex) => fieldIndex === index ? { ...field, ...patch } : field)
+    });
+    setEditorError(void 0);
+  };
+
+  const addEditorField = () => {
+    if (editorDraft === void 0) return;
+    if (editorDraft.fields.length >= EXTRACT_MAX_FIELDS) {
+      setEditorError({ message: `抽取字段最多 ${EXTRACT_MAX_FIELDS} 个（当前 ${editorDraft.fields.length} 个）` });
+      return;
+    }
+    setEditorDraft({ ...editorDraft, fields: [...editorDraft.fields, newSchemaField()] });
+    setEditorError(void 0);
+  };
+
+  const removeEditorField = (index) => {
+    if (editorDraft === void 0 || editorDraft.fields.length <= 1) return;
+    setEditorDraft({
+      ...editorDraft,
+      fields: editorDraft.fields.filter((_, fieldIndex) => fieldIndex !== index)
+    });
+    setEditorError(void 0);
+  };
+
+  const saveEditor = async () => {
+    if (editorDraft === void 0 || editorSaving) return;
+    const checked = validateSchemaDraft(editorDraft);
+    if (!checked.ok) {
+      setEditorError({
+        message: checked.message,
+        fieldIndex: Number.isInteger(checked.fieldIndex) ? checked.fieldIndex : void 0
+      });
+      return;
+    }
+    setEditorSaving(true);
+    setEditorError(void 0);
+    try {
+      const res = await window.kami.extractSaveSchema(checked.payload);
+      if (res?.ok === true && res.schema !== void 0 && res.schema !== null) {
+        const saved = res.schema;
+        setEditorDraft(void 0);
+        setChosenSchema({
+          id: saved.id,
+          name: saved.name,
+          description: typeof saved.description === "string" ? saved.description : "",
+          instruction: typeof saved.instruction === "string" ? saved.instruction : "",
+          fields: Array.isArray(saved.fields) ? saved.fields.map((field) => ({ ...field })) : []
+        });
+        setSchemaNotice("");
+        onToast?.(`已保存抽取方案：${saved.name}`, "success");
+        await loadSchemas();
+      } else {
+        setEditorError({
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "保存抽取方案失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setEditorError({ message: errorText(error) });
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  const deleteSchemaItem = async (id) => {
+    if (deleteBusy) return;
+    setDeleteBusy(true);
+    setSchemaNotice("");
+    try {
+      const res = await window.kami.extractDeleteSchema({ id });
+      if (res?.ok === true) {
+        setConfirmDeleteId("");
+        onToast?.("已删除抽取方案（已导出的结果不受影响）", "success");
+        if (chosenSchema !== void 0 && chosenSchema.id === id) setChosenSchema(void 0);
+        await loadSchemas();
+      } else {
+        setConfirmDeleteId("");
+        setSchemaNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "删除抽取方案失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmDeleteId("");
+      setSchemaNotice(errorText(error));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const goToStepTwo = () => {
+    if (!step1Check.ok) {
+      setSchemaNotice(step1Check.message);
+      return;
+    }
+    setExtraInstruction("");
+    setStartError("");
+    setStep(2);
+  };
+
+  const startJob = async () => {
+    if (starting || chosenSchema === void 0 || job !== void 0 && job.status === "running") return;
+    const check = canProceedStep1({ selectedCount, schema: chosenSchema });
+    if (!check.ok) {
+      setStartError(check.message);
+      return;
+    }
+    setStarting(true);
+    setStartError("");
+    try {
+      const res = await window.kami.extractStart({
+        paths: [...selected],
+        schema: {
+          name: chosenSchema.name,
+          description: chosenSchema.description ?? "",
+          instruction: chosenSchema.instruction ?? "",
+          fields: chosenSchema.fields
+        },
+        instruction: extraInstruction
+      });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        pendingEventsRef.current = pendingEventsRef.current.filter((event) => event?.jobId === res.jobId);
+        let nextJob = res.job;
+        for (const event of pendingEventsRef.current) nextJob = applyExtractEvent(nextJob, event);
+        pendingEventsRef.current = [];
+        setJob(nextJob);
+        setStep(3);
+        setSelectedCell(void 0);
+        setEditValue("");
+        setCellError("");
+        setCellSaving(false);
+        setIncludedBusy(false);
+        setActionBusy(false);
+        setConfirmCancel(false);
+        setOutputDir(EXTRACT_DEFAULT_OUTPUT_DIR);
+        setExporting("");
+        setExportError("");
+        setExportResult(void 0);
+        setReviewNotice("");
+        return;
+      }
+      setStartError(
+        typeof res?.message === "string" && res.message !== ""
+          ? res.message
+          : "开始抽取失败，请稍后重试。"
+      );
+    } catch (error) {
+      setStartError(errorText(error));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const cancelJob = async () => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setReviewNotice("");
+    try {
+      const res = await window.kami.extractCancel({ jobId: job.id });
+      setConfirmCancel(false);
+      if (res?.ok === true) {
+        setReviewNotice("已请求取消，正在中断当前文档…");
+        await syncJob(job.id);
+      } else {
+        setReviewNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "取消失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmCancel(false);
+      setReviewNotice(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const toggleIncluded = async (rowIndex, included) => {
+    if (job === void 0 || includedBusy) return;
+    setIncludedBusy(true);
+    setReviewNotice("");
+    try {
+      const res = await window.kami.extractSetIncluded({ jobId: job.id, rowIndex, included });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        setJob(res.job);
+      } else {
+        setReviewNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "更新纳入状态失败，请重试。");
+      }
+    } catch (error) {
+      setReviewNotice(errorText(error));
+    } finally {
+      setIncludedBusy(false);
+    }
+  };
+
+  const setAllIncluded = async (included) => {
+    if (job === void 0 || includedBusy || job.status === "running") return;
+    setIncludedBusy(true);
+    setReviewNotice("");
+    try {
+      let latest = job;
+      for (const file of job.files) {
+        if ((file.included !== false) === included) continue;
+        const res = await window.kami.extractSetIncluded({ jobId: job.id, rowIndex: file.index, included });
+        if (res?.ok !== true || res.job === void 0 || res.job === null) {
+          setReviewNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "更新纳入状态失败，请重试。");
+          break;
+        }
+        latest = res.job;
+      }
+      setJob(latest);
+    } catch (error) {
+      setReviewNotice(errorText(error));
+    } finally {
+      setIncludedBusy(false);
+    }
+  };
+
+  const selectCell = (rowIndex, fieldKey) => {
+    if (job === void 0) return;
+    const cell = job.files[rowIndex]?.cells?.[fieldKey];
+    setSelectedCell({ rowIndex, fieldKey });
+    setEditValue(typeof cell?.value === "string" ? cell.value : "");
+    setCellError("");
+  };
+
+  const saveCell = async () => {
+    if (job === void 0 || selectedCell === void 0 || cellSaving || job.status === "running") return;
+    setCellSaving(true);
+    setCellError("");
+    try {
+      const res = await window.kami.extractUpdateCell({
+        jobId: job.id,
+        rowIndex: selectedCell.rowIndex,
+        fieldKey: selectedCell.fieldKey,
+        value: editValue
+      });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        setJob(res.job);
+        const cell = res.job.files[selectedCell.rowIndex]?.cells?.[selectedCell.fieldKey];
+        if (cell !== void 0 && typeof cell.value === "string") setEditValue(cell.value);
+        setReviewNotice("");
+        onToast?.("已保存修改", "success");
+      } else {
+        setCellError(typeof res?.message === "string" && res.message !== "" ? res.message : "保存修改失败，请重试。");
+      }
+    } catch (error) {
+      setCellError(errorText(error));
+    } finally {
+      setCellSaving(false);
+    }
+  };
+
+  const exportJob = async (format) => {
+    if (job === void 0 || exporting !== "" || job.status === "running") return;
+    setExporting(format);
+    setExportError("");
+    try {
+      const res = await window.kami.extractExport({ jobId: job.id, format, outputDir });
+      if (res?.ok === true) {
+        setExportResult(res);
+        onToast?.(`已导出 ${res.fileName}（${res.rows} 行）`, "success");
+      } else {
+        setExportResult(void 0);
+        setExportError(typeof res?.message === "string" && res.message !== "" ? res.message : "导出失败，请重试。");
+      }
+    } catch (error) {
+      setExportResult(void 0);
+      setExportError(errorText(error));
+    } finally {
+      setExporting("");
+    }
+  };
+
+  const startNewJob = () => {
+    setJob(void 0);
+    setStep(1);
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setSelectedCell(void 0);
+    setEditValue("");
+    setCellSaving(false);
+    setCellError("");
+    setIncludedBusy(false);
+    setActionBusy(false);
+    setConfirmCancel(false);
+    setOutputDir(EXTRACT_DEFAULT_OUTPUT_DIR);
+    setExporting("");
+    setExportError("");
+    setExportResult(void 0);
+    setReviewNotice("");
+    setStartError("");
+    setExtraInstruction("");
+    void loadFiles();
+  };
+
+  const stepsHead = extractJsxs("ol", {
+    className: "extract-steps",
+    "aria-label": "资料抽取台步骤",
+    children: EXTRACT_STEPS.map((item) => {
+      const current = step === item.id;
+      const done = step > item.id;
+      return extractJsxs("li", {
+        className: `extract-step${current ? " extract-step-current" : ""}${done ? " extract-step-done" : ""}`,
+        "aria-current": current ? "step" : void 0,
+        children: [
+          extractJsx("span", { className: "extract-step-no", children: done ? extractJsx(IconCheck, { size: 12 }) : item.id }),
+          extractJsx("span", { className: "extract-step-label", children: item.label }),
+          done ? extractJsx("span", { className: "sr-only", children: "已完成" }) : null
+        ]
+      }, item.id);
+    })
+  });
+
+  const renderFileTypeBadge = (file) => {
+    const kind = extractionFileKind(file);
+    return extractJsx("span", {
+      className: `extract-file-type extract-file-type-${kind}`,
+      children: extractionFileTypeLabel(file)
+    });
+  };
+
+  const renderSchemaCard = (schema) => {
+    const chips = extractFieldChips(schema.fields, 4);
+    const isChosen = chosenSchema !== void 0 && typeof chosenSchema.id === "string" && chosenSchema.id === schema.id;
+    const confirming = confirmDeleteId === schema.id;
+    return extractJsxs("article", {
+      className: `extract-schema-card${isChosen ? " extract-schema-card-selected" : ""}`,
+      "data-schema-id": schema.id,
+      children: [
+        extractJsxs("div", { className: "extract-schema-head", children: [
+          extractJsx("h3", { className: "extract-schema-name", children: schema.name || schema.id })
+        ] }),
+        typeof schema.description === "string" && schema.description !== ""
+          ? extractJsx("p", { className: "extract-schema-desc", children: schema.description })
+          : extractJsx("p", { className: "extract-schema-desc extract-schema-desc-empty", children: "未填写描述" }),
+        extractJsxs("div", { className: "extract-field-chips", children: chips.labels.length === 0
+          ? [extractJsx("span", { className: "extract-field-chip extract-field-chip-muted", children: "没有字段" }, "none")]
+          : [
+              ...chips.labels.map((label, index) => extractJsx("span", { className: "extract-field-chip", children: label }, `${index}-${label}`)),
+              chips.extra > 0 ? extractJsx("span", { className: "extract-field-chip extract-field-chip-more", children: `+${chips.extra}` }, "more") : null
+            ] }),
+        extractJsx("div", { className: "extract-schema-actions", children: confirming
+          ? [
+              extractJsx("span", { className: "extract-confirm-text", role: "status", children: "确认删除这个方案？" }),
+              extractJsx("button", { type: "button", className: "mini-btn danger extract-confirm-delete", disabled: deleteBusy, onClick: () => void deleteSchemaItem(schema.id), children: deleteBusy ? "删除中…" : "确认删除" }),
+              extractJsx("button", { type: "button", className: "mini-btn", disabled: deleteBusy, onClick: () => setConfirmDeleteId(""), children: "取消" })
+            ]
+          : [
+              extractJsx("button", { type: "button", className: isChosen ? "mini-btn extract-schema-use" : "primary-btn extract-schema-use", disabled: isChosen, "aria-pressed": isChosen, onClick: () => chooseSavedSchema(schema), children: isChosen ? "已选用" : "使用" }),
+              extractJsx("button", { type: "button", className: "mini-btn extract-schema-edit", onClick: () => openEditEditor(schema), children: "编辑" }),
+              extractJsx("button", { type: "button", className: "mini-btn danger extract-schema-delete", onClick: () => setConfirmDeleteId(schema.id), children: "删除" })
+            ] })
+      ]
+    });
+  };
+
+  const renderSampleCard = (sample) => {
+    const chips = extractFieldChips(sample.fields, 4);
+    return extractJsxs("article", {
+      className: "extract-sample-card",
+      "data-sample-key": sample.key,
+      children: [
+        extractJsxs("div", { className: "extract-schema-head", children: [
+          extractJsx("h3", { className: "extract-sample-name", children: sample.name }),
+          extractJsx("span", { className: "extract-card-meta", children: `${Array.isArray(sample.fields) ? sample.fields.length : 0} 个字段` })
+        ] }),
+        extractJsx("p", { className: "extract-schema-desc", children: sample.description }),
+        extractJsxs("div", { className: "extract-field-chips", children: [
+          ...chips.labels.map((label, index) => extractJsx("span", { className: "extract-field-chip", children: label }, index)),
+          chips.extra > 0 ? extractJsx("span", { className: "extract-field-chip extract-field-chip-more", children: `+${chips.extra}` }, "more") : null
+        ] }),
+        extractJsx("div", { className: "extract-sample-actions", children: extractJsx("button", {
+          type: "button",
+          className: "mini-btn extract-sample-apply",
+          onClick: () => applySample(sample),
+          children: "套用示例"
+        }) })
+      ]
+    });
+  };
+
+  const renderSchemaEditor = () => {
+    if (editorDraft === void 0) return null;
+    return extractJsxs("section", {
+      className: "extract-card extract-schema-editor",
+      "data-extract-editor": true,
+      children: [
+        extractJsxs("div", { className: "extract-card-head", children: [
+          extractJsx("h2", { className: "extract-card-title", children: editorDraft.mode === "edit" && editorDraft.id !== "" ? "编辑抽取方案" : "新建抽取方案" }),
+          extractJsx("button", { type: "button", className: "mini-btn", onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" })
+        ] }),
+        extractJsxs("div", { className: "extract-form-grid", children: [
+          extractJsxs("div", { className: "field", children: [
+            extractJsxs("label", { className: "field-label", htmlFor: "extract-schema-name", children: ["方案名称", extractJsx("span", { className: "extract-required", children: " *" })] }),
+            extractJsx("input", {
+              id: "extract-schema-name",
+              className: "extract-input",
+              type: "text",
+              value: editorDraft.name,
+              placeholder: "例如：合同关键信息",
+              onChange: (event) => updateEditor({ name: event.currentTarget.value })
+            })
+          ] }),
+          extractJsxs("div", { className: "field", children: [
+            extractJsx("label", { className: "field-label", htmlFor: "extract-schema-description", children: "描述（可选）" }),
+            extractJsx("input", {
+              id: "extract-schema-description",
+              className: "extract-input",
+              type: "text",
+              value: editorDraft.description,
+              placeholder: "一句话说明这个方案抽取什么",
+              onChange: (event) => updateEditor({ description: event.currentTarget.value })
+            })
+          ] }),
+          extractJsxs("div", { className: "field extract-form-wide", children: [
+            extractJsx("label", { className: "field-label", htmlFor: "extract-schema-instruction", children: "补充说明（可选）" }),
+            extractJsx("textarea", {
+              id: "extract-schema-instruction",
+              className: "extract-input extract-textarea",
+              rows: 3,
+              value: editorDraft.instruction,
+              placeholder: "告诉模型抽取时的额外口径，例如：金额只取合同总金额",
+              onChange: (event) => updateEditor({ instruction: event.currentTarget.value })
+            })
+          ] })
+        ] }),
+        extractJsxs("div", { className: "extract-field-editor", children: [
+          extractJsxs("p", { className: "extract-field-editor-title", children: [`字段定义（${editorDraft.fields.length} 个，上限 ${EXTRACT_MAX_FIELDS}）`] }),
+          extractJsx("div", { className: "extract-field-rows", children: editorDraft.fields.map((field, index) => {
+            const invalid = editorError !== void 0 && editorError.fieldIndex === index;
+            return extractJsxs("div", {
+              className: `extract-field-row${invalid ? " extract-field-row-invalid" : ""}`,
+              "data-field-index": index,
+              children: [
+                extractJsx("input", {
+                  className: "extract-input extract-field-key-input",
+                  type: "text",
+                  value: field.key,
+                  placeholder: "key（英文字母/数字/_）",
+                  "aria-label": `第 ${index + 1} 个字段的 key`,
+                  "aria-invalid": invalid ? "true" : void 0,
+                  onChange: (event) => updateEditorField(index, { key: event.currentTarget.value })
+                }),
+                extractJsx("input", {
+                  className: "extract-input extract-field-label-input",
+                  type: "text",
+                  value: field.label,
+                  placeholder: "显示标签",
+                  "aria-label": `第 ${index + 1} 个字段的标签`,
+                  onChange: (event) => updateEditorField(index, { label: event.currentTarget.value })
+                }),
+                extractJsx("select", {
+                  className: "extract-select extract-field-type",
+                  value: field.type,
+                  "aria-label": `第 ${index + 1} 个字段的类型`,
+                  onChange: (event) => updateEditorField(index, { type: event.currentTarget.value }),
+                  children: EXTRACT_FIELD_TYPES.map((entry) => extractJsx("option", { value: entry.id, children: entry.label }, entry.id))
+                }),
+                extractJsx("input", {
+                  className: "extract-input extract-field-desc",
+                  type: "text",
+                  value: field.description,
+                  placeholder: "字段说明（可选）",
+                  "aria-label": `第 ${index + 1} 个字段的说明`,
+                  onChange: (event) => updateEditorField(index, { description: event.currentTarget.value })
+                }),
+                extractJsxs("label", { className: "extract-checkbox", children: [
+                  extractJsx("input", {
+                    type: "checkbox",
+                    checked: field.required !== false,
+                    onChange: (event) => updateEditorField(index, { required: event.currentTarget.checked })
+                  }),
+                  "必填"
+                ] }),
+                extractJsx("button", {
+                  type: "button",
+                  className: "mini-btn danger extract-remove-field",
+                  disabled: editorDraft.fields.length <= 1,
+                  onClick: () => removeEditorField(index),
+                  children: "删除"
+                }),
+                invalid ? extractJsx("p", { className: "extract-inline-error", role: "alert", children: editorError.message }) : null
+              ]
+            }, index);
+          }) }),
+          extractJsx("button", { type: "button", className: "mini-btn extract-add-field", onClick: addEditorField, children: "添加字段" })
+        ] }),
+        editorError !== void 0 && editorError.fieldIndex === void 0
+          ? extractJsx("div", { className: "extract-error-box", role: "alert", children: editorError.message })
+          : null,
+        extractJsxs("div", { className: "extract-step-actions", children: [
+          extractJsx("button", { type: "button", className: "mini-btn", disabled: editorSaving, onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" }),
+          extractJsx("button", { type: "button", className: "primary-btn extract-schema-save", disabled: editorSaving, onClick: () => void saveEditor(), children: editorSaving ? "保存中…" : "保存方案" })
+        ] })
+      ]
+    });
+  };
+
+  const filesPanel = extractJsxs("section", { className: "extract-card extract-files-card", children: [
+    extractJsxs("div", { className: "extract-card-head", children: [
+      extractJsxs("h2", { className: "extract-card-title", children: ["工作区文档", extractJsx("span", { className: "extract-count", children: loadedFiles.length })] }),
+      extractJsx("span", { className: "extract-card-meta", children: "支持 PDF / Word / Markdown / 文本" })
+    ] }),
+    extractJsxs("div", { className: "extract-toolbar", children: [
+      extractJsxs("div", { className: "extract-search", children: [
+        extractJsx(IconSearch, { size: 15 }),
+        extractJsx("input", {
+          className: "extract-search-input",
+          type: "text",
+          value: query,
+          placeholder: "搜索文档名称或路径…",
+          "aria-label": "搜索文档",
+          onChange: (event) => setQuery(event.currentTarget.value)
+        })
+      ] }),
+      extractJsx("div", { className: "seg-toggle extract-type-filter", role: "group", "aria-label": "文档类型筛选", children: EXTRACT_TYPE_FILTERS.map((item) => extractJsx("button", {
+        type: "button",
+        className: `seg-toggle-btn${typeFilter === item.id ? " seg-toggle-active" : ""}`,
+        "aria-pressed": typeFilter === item.id,
+        title: item.id === "text" ? "包含 Markdown（.md / .markdown）与纯文本（.txt）" : void 0,
+        onClick: () => setTypeFilter(item.id),
+        children: item.label
+      }, item.id)) })
+    ] }),
+    selectionNotice !== ""
+      ? extractJsx("p", { className: "extract-notice extract-notice-warn", role: "status", children: selectionNotice })
+      : null,
+    filesState === void 0
+      ? extractJsx(LoadingState, { text: "正在读取工作区文档…" })
+      : filesState.ok !== true
+        ? extractJsxs("div", { className: "extract-empty-wrap", children: [
+            extractJsx(ErrorState, { message: filesState.message, onRetry: () => void loadFiles() }),
+            filesState.reason === "no-workspace"
+              ? extractJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开资料抽取台。" })
+              : null
+          ] })
+        : visibleFiles.length === 0
+          ? extractJsx(EmptyState, {
+              title: loadedFiles.length === 0 ? "还没有可抽取的文档" : "没有匹配的文档",
+              description: loadedFiles.length === 0
+                ? "把 .pdf / .docx / .md / .txt 文档放进工作区后重试；也可以刷新列表。"
+                : "换个关键词或类型筛选，或清空搜索。"
+            })
+          : extractJsx("div", { className: "extract-file-list", role: "group", "aria-label": "可抽取文档", children: visibleFiles.map((file) => {
+              const checked = selected.has(file.path);
+              return extractJsxs("label", {
+                className: `extract-file-row${checked ? " extract-file-row-selected" : ""}`,
+                "data-path": file.path,
+                children: [
+                  extractJsx("input", {
+                    type: "checkbox",
+                    checked,
+                    "aria-label": `选择 ${file.name ?? file.path}`,
+                    onChange: () => toggleSelected(file.path)
+                  }),
+                  renderFileTypeBadge(file),
+                  extractJsxs("span", { className: "extract-file-main", children: [
+                    extractJsx("span", { className: "extract-file-name", children: file.name ?? file.path }),
+                    typeof file.path === "string" && file.path !== file.name
+                      ? extractJsx("span", { className: "extract-file-path", children: file.path })
+                      : null
+                  ] }),
+                  extractJsx("span", { className: "extract-file-meta", children: formatExtractionBytes(file.size) })
+                ]
+              }, file.path);
+            }) }),
+    filesState?.ok === true && filesState.truncated
+      ? extractJsx("p", { className: "field-hint", children: "文档数量较多，仅列出前 200 份；可在搜索框里缩小范围。" })
+      : null,
+    extractJsxs("div", { className: "extract-files-foot", children: [
+      extractJsx("span", { className: "extract-selection-count", children: `已选 ${selectedCount} 份（上限 ${EXTRACT_MAX_FILES}）` }),
+      extractJsxs("div", { className: "extract-files-foot-ops", children: [
+        extractJsx("button", { type: "button", className: "mini-btn", disabled: visibleFiles.length === 0, onClick: selectVisibleFiles, children: "全选可见" }),
+        extractJsx("button", { type: "button", className: "mini-btn", disabled: selectedCount === 0, onClick: clearSelection, children: "清空" })
+      ] })
+    ] })
+  ] });
+
+  const schemasPanel = extractJsxs("section", { className: "extract-card extract-schemas-card", children: [
+    extractJsxs("div", { className: "extract-card-head", children: [
+      extractJsxs("h2", { className: "extract-card-title", children: ["抽取方案", extractJsx("span", { className: "extract-count", children: savedSchemas.length })] }),
+      extractJsx("button", { type: "button", className: "mini-btn extract-new-schema-btn", onClick: openNewEditor, children: "新建方案" })
+    ] }),
+    schemaNotice !== ""
+      ? extractJsx("p", { className: "extract-notice", role: "status", children: schemaNotice })
+      : null,
+    unloadedSchemas.length > 0
+      ? extractJsxs("div", { className: "extract-notice extract-notice-warn", children: [
+          extractJsx("p", { children: `有 ${unloadedSchemas.length} 个方案文件未能加载（其余方案照常可用）：` }),
+          ...unloadedSchemas.map((item, index) => extractJsx("p", { className: "extract-unloaded-row", children: `${item.fileName}：${item.message}` }, index))
+        ] })
+      : null,
+    schemaState === void 0
+      ? extractJsx(LoadingState, { text: "正在读取抽取方案…" })
+      : schemaState.ok !== true
+        ? extractJsxs("div", { className: "extract-empty-wrap", children: [
+            extractJsx(ErrorState, { message: schemaState.message, onRetry: () => void loadSchemas() }),
+            schemaState.reason === "no-workspace"
+              ? extractJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开资料抽取台。" })
+              : null
+          ] })
+        : extractJsxs(jsxRuntimeExports.Fragment, { children: [
+            renderSchemaEditor(),
+            chosenSchema !== void 0 && !(typeof chosenSchema.id === "string" && chosenSchema.id !== "" && savedSchemas.some((item) => item?.id === chosenSchema.id))
+              ? extractJsxs("div", { className: "extract-chosen-bar", children: [
+                  extractJsxs("div", { className: "extract-chosen-main", children: [
+                    extractJsx("span", { className: "extract-chosen-label", children: "当前方案" }),
+                    extractJsx("span", { className: "extract-chosen-name", children: chosenSchema.name }),
+                    extractJsx("span", { className: "extract-card-meta", children: `${Array.isArray(chosenSchema.fields) ? chosenSchema.fields.length : 0} 个字段` })
+                  ] }),
+                  extractJsx("button", { type: "button", className: "mini-btn extract-edit-chosen", onClick: openEditChosen, children: "修改当前方案" })
+                ] })
+              : null,
+            savedSchemas.length === 0
+              ? extractJsx("p", { className: "extract-empty-note", children: "工作区里还没有保存的方案；可以套用下面的内置示例，或新建一个方案。" })
+              : extractJsx("div", { className: "extract-schema-list", children: savedSchemas.map(renderSchemaCard) }),
+            extractJsxs("section", { className: "extract-samples", "aria-label": "内置示例方案", children: [
+              extractJsx("h3", { className: "extract-samples-title", children: "内置示例" }),
+              extractJsx("p", { className: "field-hint", children: "示例只读展示，点击「套用示例」即可直接使用；需要保存为工作区方案时点「修改当前方案」再保存。" }),
+              extractJsx("div", { className: "extract-sample-list", children: sampleSchemas.map(renderSampleCard) })
+            ] })
+          ] })
+  ] });
+
+  const stepOneContent = extractJsxs(jsxRuntimeExports.Fragment, { children: [
+    extractJsx("p", { className: "extract-intro", children: "选工作区里的文档与一个字段方案：模型逐份抽取字段并给出原文引文，核对后可编辑并导出 CSV / XLSX。一次最多 30 份文档。" }),
+    extractJsxs("div", { className: "extract-step1-grid", children: [filesPanel, schemasPanel] }),
+    extractJsxs("div", { className: "extract-footer-bar", children: [
+      extractJsxs("div", { className: "extract-footer-main", children: [
+        extractJsx("span", { className: "extract-footer-summary", children: extractionSelectionSummary({ selectedCount, schema: chosenSchema }) }),
+        extractJsx("span", { className: "extract-footer-hint", children: step1Check.ok ? "下一步可确认文档与字段并开始抽取" : step1Check.message })
+      ] }),
+      extractJsx("button", {
+        type: "button",
+        className: "primary-btn extract-next-btn",
+        disabled: !step1Check.ok,
+        onClick: goToStepTwo,
+        children: "下一步：确认并运行"
+      })
+    ] })
+  ] });
+
+  const stepTwoContent = chosenSchema === void 0
+    ? null
+    : (() => {
+        const fields = Array.isArray(chosenSchema.fields) ? chosenSchema.fields : [];
+        const selectedFiles = loadedFiles.filter((file) => selected.has(file.path));
+        return extractJsxs(jsxRuntimeExports.Fragment, { children: [
+          extractJsxs("div", { className: "extract-selected-bar", children: [
+            extractJsxs("div", { className: "extract-selected-main", children: [
+              extractJsx("span", { className: "extract-selected-name", children: chosenSchema.name }),
+              extractJsx("span", { className: "extract-card-meta", children: `${selectedCount} 份文档 · ${fields.length} 个字段` })
+            ] })
+          ] }),
+          extractJsx("p", { className: "extract-intro", children: "确认本次要抽取的文档与字段。开始后按顺序逐份调用模型，过程中可随时取消；已完成的文档仍会保留并可导出。" }),
+          extractJsxs("div", { className: "extract-review-grid", children: [
+            extractJsxs("section", { className: "extract-card", children: [
+              extractJsxs("h2", { className: "extract-card-title", children: ["文档（", selectedCount, " 份）"] }),
+              extractJsx("ul", { className: "extract-review-file-list", children: selectedFiles.map((file) => extractJsxs("li", { className: "extract-review-file-row", children: [
+                renderFileTypeBadge(file),
+                extractJsxs("span", { className: "extract-review-file-main", children: [
+                  extractJsx("span", { className: "extract-file-name", children: file.name ?? file.path }),
+                  typeof file.path === "string" && file.path !== file.name
+                    ? extractJsx("span", { className: "extract-file-path", children: file.path })
+                    : null
+                ] }),
+                extractJsx("span", { className: "extract-file-meta", children: formatExtractionBytes(file.size) })
+              ] }, file.path)) })
+            ] }),
+            extractJsxs("section", { className: "extract-card", children: [
+              extractJsx("h2", { className: "extract-card-title", children: "字段方案" }),
+              typeof chosenSchema.description === "string" && chosenSchema.description !== ""
+                ? extractJsx("p", { className: "extract-schema-desc", children: chosenSchema.description })
+                : null,
+              extractJsx("div", { className: "extract-review-fields-wrap", children: extractJsxs("table", { className: "extract-review-fields", children: [
+                extractJsx("thead", { children: extractJsx("tr", { children: [
+                  extractJsx("th", { children: "字段" }),
+                  extractJsx("th", { children: "key" }),
+                  extractJsx("th", { children: "类型" }),
+                  extractJsx("th", { children: "必填" })
+                ] }) }),
+                extractJsx("tbody", { children: fields.map((field) => extractJsxs("tr", { children: [
+                  extractJsx("td", { children: extractFieldLabel(field) }),
+                  extractJsx("td", { children: extractJsx("code", { className: "extract-field-key", children: field.key }) }),
+                  extractJsx("td", { children: EXTRACT_TYPE_LABELS[field.type] ?? "文本" }),
+                  extractJsx("td", { children: field.required === false ? "可选" : "必填" })
+                ] }, field.key)) })
+              ] }) }),
+              typeof chosenSchema.instruction === "string" && chosenSchema.instruction !== ""
+                ? extractJsx("p", { className: "field-hint", children: `方案说明：${chosenSchema.instruction}` })
+                : null
+            ] })
+          ] }),
+          extractJsxs("section", { className: "extract-card", children: [
+            extractJsx("h2", { className: "extract-card-title", children: "补充说明（可选）" }),
+            extractJsx("label", { className: "field-label", htmlFor: "extract-extra-instruction", children: "本次抽取的额外口径" }),
+            extractJsx("textarea", {
+              id: "extract-extra-instruction",
+              className: "extract-input extract-textarea",
+              rows: 3,
+              value: extraInstruction,
+              placeholder: "例如：日期一律按 YYYY-MM-DD 填写；没有写明的字段留空。",
+              onChange: (event) => { setExtraInstruction(event.currentTarget.value); setStartError(""); }
+            }),
+            extractJsx("p", { className: "field-hint", children: "会追加到方案说明之后，只影响本次抽取。" })
+          ] }),
+          startError !== ""
+            ? extractJsx("div", { className: "extract-error-box", role: "alert", children: startError })
+            : null,
+          extractJsxs("div", { className: "extract-step-actions", children: [
+            extractJsx("button", { type: "button", className: "mini-btn", disabled: starting, onClick: () => { setStep(1); setStartError(""); }, children: "上一步" }),
+            extractJsx("button", { type: "button", className: "primary-btn extract-start-btn", disabled: starting, onClick: () => void startJob(), children: starting ? "提交中…" : `开始抽取（${selectedCount} 份）` })
+          ] })
+        ] });
+      })();
+
+  const renderJobFileRow = (file) => extractJsxs("div", {
+    className: "extract-job-file",
+    "data-status": file.status,
+    children: [
+      extractJsx("span", { className: `extract-status-badge extract-tone-${fileStatusTone(file.status)}`, children: fileStatusLabel(file.status) }),
+      extractJsx("span", { className: "extract-file-index", children: file.index + 1 }),
+      extractJsxs("span", { className: "extract-job-file-main", children: [
+        extractJsx("span", { className: "extract-job-file-name", children: file.name ?? file.relPath }),
+        typeof file.relPath === "string" && file.relPath !== file.name
+          ? extractJsx("span", { className: "extract-job-file-path", children: file.relPath })
+          : null,
+        typeof file.error === "string" && file.error !== ""
+          ? extractJsx("span", { className: "extract-job-file-error", children: file.error })
+          : null
+      ] }),
+      file.included === false
+        ? extractJsx("span", { className: "extract-job-file-excluded", children: "未纳入导出" })
+        : null
+    ]
+  }, file.index);
+
+  const renderInspector = () => {
+    if (job === void 0) return null;
+    if (selectedCell === void 0) {
+      return extractJsx("aside", { id: "extract-cell-inspector", className: "extract-inspector extract-inspector-empty", "aria-label": "单元格详情", children: extractJsxs("div", { children: [
+        extractJsx("h2", { className: "extract-card-title", children: "单元格详情" }),
+        extractJsx("p", { className: "field-hint", children: "选择表格中的任一单元格，查看状态、原文引文并修改值。" })
+      ] }) });
+    }
+    const file = job.files[selectedCell.rowIndex];
+    const field = (Array.isArray(job.schema?.fields) ? job.schema.fields : []).find((entry) => entry?.key === selectedCell.fieldKey);
+    if (file === void 0 || field === void 0) {
+      return extractJsx("aside", { id: "extract-cell-inspector", className: "extract-inspector extract-inspector-empty", "aria-label": "单元格详情", children: extractJsx("p", { className: "field-hint", children: "选中的单元格已不存在，请重新选择。" }) });
+    }
+    const cell = file.cells?.[field.key];
+    const status = typeof cell?.status === "string" ? cell.status : "missing";
+    const value = typeof cell?.value === "string" ? cell.value : "";
+    const evidence = typeof cell?.evidence === "string" ? cell.evidence : "";
+    const message = typeof cell?.message === "string" ? cell.message : "";
+    const running = job.status === "running";
+    return extractJsxs("aside", { id: "extract-cell-inspector", className: "extract-inspector", "aria-label": "单元格详情", children: [
+      extractJsxs("div", { className: "extract-inspector-head", "aria-live": "polite", children: [
+        extractJsx("h2", { className: "extract-card-title", children: "单元格详情" }),
+        extractJsx("span", { className: `extract-status-badge extract-tone-${cellStatusTone(status)}`, children: cellStatusLabel(status) })
+      ] }),
+      extractJsxs("dl", { className: "extract-inspector-meta", children: [
+        extractJsx("dt", { children: "字段" }),
+        extractJsx("dd", { children: `${extractFieldLabel(field)}（${field.key}）` }),
+        extractJsx("dt", { children: "文档" }),
+        extractJsx("dd", { children: file.name ?? file.relPath })
+      ] }),
+      extractJsx("label", { className: "field-label", htmlFor: "extract-cell-value", children: "值" }),
+      extractJsx("textarea", {
+        id: "extract-cell-value",
+        className: "extract-input extract-textarea extract-cell-value-input",
+        rows: 3,
+        value: editValue,
+        disabled: running || cellSaving,
+        placeholder: "填写该字段的值",
+        onChange: (event) => { setEditValue(event.currentTarget.value); setCellError(""); }
+      }),
+      extractJsx("p", { className: "field-hint", children: running ? "抽取进行中，结束后可修改单元格。" : "保存后标记为「已修改」，原文引文仍会保留。" }),
+      editValue !== value && !running
+        ? extractJsx("p", { className: "extract-inspector-original", children: `原值：${value === "" ? cellStatusLabel(status) : value}` })
+        : null,
+      message !== "" && message !== "已手动修改" ? extractJsx("p", { className: "extract-inspector-message", children: message }) : null,
+      extractJsxs("div", { className: "extract-evidence-block", children: [
+        extractJsx("h3", { className: "extract-evidence-title", children: "原文引文" }),
+        evidence !== ""
+          ? extractJsx("blockquote", { className: "extract-evidence", children: evidence })
+          : extractJsx("p", { className: "field-hint", children: "没有引文（模型未提供原文依据，或该字段缺失）。" })
+      ] }),
+      cellError !== "" ? extractJsx("div", { className: "extract-error-box", role: "alert", children: cellError }) : null,
+      extractJsx("button", {
+        type: "button",
+        className: "primary-btn extract-save-cell-btn",
+        disabled: running || cellSaving || editValue === value,
+        onClick: () => void saveCell(),
+        children: cellSaving ? "保存中…" : "保存修改"
+      })
+    ] });
+  };
+
+  const stepThreeContent = job === void 0
+    ? extractJsx(EmptyState, {
+        title: "还没有抽取任务",
+        description: "先回到第 1 步选择文档与方案并开始抽取。",
+        action: extractJsx("button", { type: "button", className: "mini-btn", onClick: () => setStep(1), children: "回到选文档" })
+      })
+    : (() => {
+        const columns = extractionColumns(job.schema);
+        const fields = Array.isArray(job.schema?.fields) ? job.schema.fields : [];
+        const counts = job.counts ?? {};
+        const percent = jobProgressPercent(job);
+        const running = job.status === "running";
+        const includedCount = Number.isInteger(counts.included) ? counts.included : 0;
+        const exportDisabled = running || exporting !== "" || includedCount === 0;
+        const tableFiles = Array.isArray(job.files) ? job.files : [];
+        const allDoneClean = tableFiles.length > 0 && tableFiles.every((file) => file.status === "done" && (typeof file.error !== "string" || file.error === ""));
+        const includedFiles = tableFiles.filter((file) => file.included !== false).length;
+        const allIncluded = tableFiles.length > 0 && includedFiles === tableFiles.length;
+        const someIncluded = includedFiles > 0 && !allIncluded;
+        return extractJsxs(jsxRuntimeExports.Fragment, { children: [
+          extractJsxs("div", { className: "extract-job-head", "data-job-status": job.status, children: [
+            extractJsxs("div", { className: "extract-job-main", children: [
+              extractJsxs("div", { className: "extract-job-title-row", children: [
+                extractJsx("span", { className: `extract-status-badge extract-tone-${job.status === "running" ? "running" : job.status === "cancelled" ? "muted" : "ok"}`, children: job.status === "running" ? "抽取中" : job.status === "cancelled" ? "已取消" : "已完成" }),
+                extractJsx("span", { className: "extract-job-schema", children: job.schema?.name ?? "抽取方案" })
+              ] }),
+              extractJsx("p", { className: "extract-job-summary", children: jobSummaryText(job) }),
+              extractJsx("div", {
+                className: "extract-progress",
+                role: "progressbar",
+                "aria-label": "抽取进度",
+                "aria-valuemin": 0,
+                "aria-valuemax": 100,
+                "aria-valuenow": percent,
+                children: extractJsx("span", { className: "extract-progress-fill", style: { width: `${percent}%` } })
+              }),
+              extractJsxs("div", { className: "extract-job-counts", children: [
+                extractJsx("span", { className: "extract-job-counts-line", children: formatExtractionCounts(counts) }),
+                counts.cells !== void 0 ? extractJsx("span", { className: "extract-job-cell-counts", children: `单元格：${formatCellCounts(counts.cells)}` }) : null
+              ] })
+            ] }),
+            extractJsxs("div", { className: "extract-job-head-actions", children: confirmCancel
+              ? [
+                  extractJsx("span", { className: "extract-confirm-text", role: "status", children: "确认取消正在运行的抽取任务？已完成的行仍可编辑与导出。" }),
+                  extractJsx("button", { type: "button", className: "mini-btn danger extract-confirm-cancel", disabled: actionBusy, onClick: () => void cancelJob(), children: actionBusy ? "处理中…" : "确认取消" }),
+                  extractJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmCancel(false), children: "继续运行" })
+                ]
+              : running
+                ? extractJsx("button", { type: "button", className: "mini-btn danger extract-cancel-btn", disabled: actionBusy, onClick: () => setConfirmCancel(true), children: "取消运行" })
+                : extractJsx("button", { type: "button", className: "mini-btn extract-new-job-btn", disabled: actionBusy, onClick: startNewJob, children: "新建抽取" }) })
+          ] }),
+          extractJsx("p", { className: "extract-intro", children: running
+            ? "抽取按顺序逐份进行；可以随时取消，已完成的行仍可保留并导出。"
+            : "抽取已结束：勾选要纳入的行，点击单元格查看引文并修改，再导出 CSV / XLSX。导出只包含已勾选的行；字段较多时表格可左右滑动查看。" }),
+          reviewNotice !== "" ? extractJsx("p", { className: "extract-notice", role: "status", children: reviewNotice }) : null,
+          allDoneClean
+            ? extractJsxs("details", { className: "extract-job-files-collapsed", children: [
+                extractJsx("summary", { children: `全部 ${tableFiles.length} 份文档已完成（展开查看每份状态）` }),
+                extractJsx("div", { className: "extract-job-files", role: "group", "aria-label": "文档抽取状态", children: tableFiles.map(renderJobFileRow) })
+              ] })
+            : extractJsx("div", { className: "extract-job-files", role: "group", "aria-label": "文档抽取状态", children: tableFiles.map(renderJobFileRow) }),
+          extractJsxs("div", { className: "extract-review-grid extract-table-layout", children: [
+            extractJsxs("div", { className: "extract-table-pane", children: [
+              fields.length > 2
+                ? extractJsx("p", { className: "extract-table-hint", children: `共 ${fields.length} 个字段列，可左右滑动查看全部（文档列固定在左侧）` })
+                : null,
+              extractJsx("div", {
+                className: "extract-table-wrap",
+                tabIndex: 0,
+                role: "region",
+                "aria-label": "抽取结果表格，可左右滚动",
+                children: extractJsxs("table", { className: "extract-table", children: [
+                  extractJsx("thead", { children: extractJsx("tr", { children: [
+                    extractJsx("th", {
+                      scope: "col",
+                      className: "extract-cell-include-head",
+                      children: extractJsx("input", {
+                        type: "checkbox",
+                        className: "extract-include-checkbox extract-include-all",
+                        checked: allIncluded,
+                        disabled: running || includedBusy || tableFiles.length === 0,
+                        "aria-label": "全选纳入导出",
+                        ref: (element) => { if (element !== null) element.indeterminate = someIncluded; },
+                        onChange: (event) => void setAllIncluded(event.currentTarget.checked)
+                      })
+                    }),
+                    ...columns.map((column) => extractJsx("th", {
+                      scope: "col",
+                      title: column.kind === "field" ? `${column.label}（${column.key}）` : column.label,
+                      children: column.label
+                    }, column.key))
+                  ] }) }),
+                  extractJsx("tbody", { children: tableFiles.map((file) => extractJsxs("tr", { key: file.index, "data-row-index": file.index, children: [
+                    extractJsx("td", { children: extractJsx("input", {
+                      type: "checkbox",
+                      className: "extract-include-checkbox",
+                      checked: file.included !== false,
+                      disabled: running || includedBusy,
+                      "aria-label": `纳入 ${file.name ?? file.relPath}`,
+                      onChange: (event) => void toggleIncluded(file.index, event.currentTarget.checked)
+                    }) }),
+                    extractJsxs("td", { className: "extract-doc-cell", children: [
+                      extractJsx("span", { className: "extract-table-file-name", children: file.name ?? file.relPath }),
+                      extractJsx("span", { className: `extract-table-file-status extract-tone-${fileStatusTone(file.status)}`, children: fileStatusLabel(file.status) })
+                    ] }),
+                    ...fields.map((field) => {
+                      const cell = file.cells?.[field.key];
+                      const status = typeof cell?.status === "string" ? cell.status : "missing";
+                      const selected = selectedCell !== void 0 && selectedCell.rowIndex === file.index && selectedCell.fieldKey === field.key;
+                      const display = cellDisplayText(cell);
+                      return extractJsx("td", { children: extractJsxs("button", {
+                        type: "button",
+                        className: `extract-cell extract-cell-${status}${selected ? " extract-cell-selected" : ""}`,
+                        "aria-label": `${file.name ?? file.relPath} ${extractFieldLabel(field)}：${display}，${cellStatusLabel(status)}`,
+                        "aria-controls": "extract-cell-inspector",
+                        "aria-pressed": selected,
+                        disabled: running,
+                        title: display,
+                        onClick: () => selectCell(file.index, field.key),
+                        children: [
+                          extractJsx("span", { className: "extract-cell-value", children: display }),
+                          extractJsx("span", { className: `extract-cell-status extract-tone-${cellStatusTone(status)}`, children: cellStatusLabel(status) })
+                        ]
+                      }) }, field.key);
+                    })
+                  ] }, file.index)) })
+                ] })
+              })
+            ] }),
+            renderInspector()
+          ] }),
+          extractJsxs("section", { className: "extract-card extract-export-bar", children: [
+            extractJsx("h2", { className: "extract-card-title", children: "导出结果" }),
+            extractJsxs("div", { className: "extract-export-grid", children: [
+              extractJsxs("div", { className: "field", children: [
+                extractJsx("label", { className: "field-label", htmlFor: "extract-output-dir", children: "输出目录" }),
+                extractJsx("input", {
+                  id: "extract-output-dir",
+                  className: "extract-input",
+                  type: "text",
+                  value: outputDir,
+                  placeholder: EXTRACT_DEFAULT_OUTPUT_DIR,
+                  onChange: (event) => { setOutputDir(event.currentTarget.value); setExportError(""); }
+                })
+              ] }),
+              extractJsxs("div", { className: "extract-export-actions", children: [
+                extractJsx("button", { type: "button", className: "primary-btn extract-export-csv", disabled: exportDisabled, onClick: () => void exportJob("csv"), children: exporting === "csv" ? "导出中…" : "导出 CSV" }),
+                extractJsx("button", { type: "button", className: "mini-btn extract-export-xlsx", disabled: exportDisabled, onClick: () => void exportJob("xlsx"), children: exporting === "xlsx" ? "导出中…" : "导出 XLSX" })
+              ] })
+            ] }),
+            extractJsx("p", { className: "field-hint", children: "工作区内的相对目录，默认「抽取结果」；只导出已勾选的行，重名自动追加编号，不覆盖已有文件。" }),
+            running ? extractJsx("p", { className: "field-hint", children: "抽取进行中，结束后可导出。" }) : null,
+            !running && includedCount === 0 ? extractJsx("p", { className: "field-hint", children: "请至少勾选一份文档再导出。" }) : null,
+            exportError !== "" ? extractJsx("div", { className: "extract-error-box", role: "alert", children: exportError }) : null,
+            exportResult !== void 0 ? extractJsx("div", { className: "extract-export-result", role: "status", children: exportResultSummary(exportResult) }) : null
+          ] })
+        ] });
+      })();
+
+  return extractJsxs("main", {
+    className: "settings extract-page",
+    "data-extract-page": true,
+    "data-extract-step": step,
+    children: [
+      extractJsxs("header", { className: "settings-head", children: [
+        extractJsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: extractJsx(IconBack, { size: 17 }) }),
+        extractJsx("h1", { children: "资料抽取台" }),
+        extractJsx("span", { className: "bar-spacer" })
+      ] }),
+      extractJsxs("div", { className: "settings-body extract-body", children: [
+        stepsHead,
+        step === 1 ? stepOneContent : null,
+        step === 2 ? stepTwoContent : null,
+        step === 3 ? stepThreeContent : null
+      ] })
+    ]
+  });
+}
+
 function Toast({ messages, onDismiss }) {
   if (messages.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "toast-stack", role: "status", children: messages.map((message) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `toast toast-${message.type}`, children: [
@@ -84695,6 +85984,7 @@ function paletteActionEntries(ctx) {
     { id: "action:playbooks", title: "打开剧本", subtitle: "把常用步骤与输入项保存成剧本，一键运行", keywords: ["剧本", "playbook", "脚本", "模板"], run: ctx.openPlaybooks },
     { id: "action:batch-docs", title: "打开批量文档", subtitle: "选多份文档，按指令改写或生成审阅报告", keywords: ["批量", "文档", "工作台", "改写", "审阅", "batch", "docs"], run: ctx.openBatchDocs },
     { id: "action:template-studio", title: "打开模板工坊", subtitle: "选模板、填数据或导入 CSV，批量生成文档", keywords: ["模板", "模板工坊", "生成", "批量生成", "template", "docx", "csv"], run: ctx.openTemplateStudio },
+    { id: "action:extraction-desk", title: "打开资料抽取台", subtitle: "从文档抽取字段并核对引文，导出 CSV / XLSX", keywords: ["抽取", "资料抽取台", "提取", "字段", "表格", "extract", "extraction", "csv", "xlsx"], run: ctx.openExtractionDesk },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -87413,6 +88703,10 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("template-studio");
   }, [view]);
+  const openExtractionDesk = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("extraction-desk");
+  }, [view]);
   const openBatchDocsWithPlaybook = reactExports.useCallback((book) => {
     if (book === void 0 || book === null || typeof book.id !== "string" || book.id === "") return;
     setBatchDocsSeed({ playbookId: book.id });
@@ -87571,6 +88865,7 @@ function App() {
       openPlaybooks,
       openBatchDocs,
       openTemplateStudio,
+      openExtractionDesk,
       openCompare,
       openPlanBook
     });
@@ -87688,7 +88983,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -87876,6 +89171,7 @@ function App() {
         onOpenPlaybooks: openPlaybooks,
         onOpenBatchDocs: openBatchDocs,
         onOpenTemplateStudio: openTemplateStudio,
+        onOpenExtractionDesk: openExtractionDesk,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -88135,6 +89431,14 @@ function App() {
     ),
     view === "template-studio" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       TemplateStudioView,
+      {
+        cwd: conversation.state.cwd,
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
+    view === "extraction-desk" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      ExtractionDeskView,
       {
         cwd: conversation.state.cwd,
         onClose: () => setView(returnView),
