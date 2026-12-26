@@ -424,7 +424,7 @@ function jobSummaryText(job) {
 function formatExtractionCounts(counts) {
 	const source = isPlainObject(counts) ? counts : {};
 	const pick = (key) => (Number.isInteger(source[key]) ? source[key] : 0);
-	return `共 ${pick("total")} 份 · 完成 ${pick("done")} · 失败 ${pick("failed")} · 已取消 ${pick("cancelled")} · 纳入 ${pick("included")}`;
+	return `文档：完成 ${pick("done")} · 失败 ${pick("failed")} · 已取消 ${pick("cancelled")} · 已勾选 ${pick("included")}`;
 }
 
 function formatCellCounts(counts) {

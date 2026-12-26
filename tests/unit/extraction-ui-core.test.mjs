@@ -369,8 +369,8 @@ describe("作业进度、计数与事件归并", () => {
 	});
 
 	it("计数文案", () => {
-		expect(formatExtractionCounts(job.counts)).toBe("共 2 份 · 完成 0 · 失败 0 · 已取消 0 · 纳入 2");
-		expect(formatExtractionCounts(null)).toBe("共 0 份 · 完成 0 · 失败 0 · 已取消 0 · 纳入 0");
+		expect(formatExtractionCounts(job.counts)).toBe("文档：完成 0 · 失败 0 · 已取消 0 · 已勾选 2");
+		expect(formatExtractionCounts(null)).toBe("文档：完成 0 · 失败 0 · 已取消 0 · 已勾选 0");
 		expect(formatCellCounts({ ok: 4, unverified: 1, invalid: 2, edited: 1, missing: 1 })).toBe(
 			"已核对 4 · 待核对 1 · 类型不符 2 · 已修改 1 · 缺失 1",
 		);
