@@ -1,0 +1,31 @@
+{
+  "id": "extraction-desk",
+  "name": "extraction-desk",
+  "title": "资料抽取台 —— v0.45",
+  "description": "v0.45 主题：选一批文档与字段方案，AI 抽取出带原文证据的结构化表格，审阅后导出 CSV / XLSX",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-26",
+  "completedAt": "2026-12-26",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-26-extraction-desk-core",
+    "12-26-extraction-desk-daemon",
+    "12-26-extraction-desk-ui",
+    "12-26-extraction-desk-e2e"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
