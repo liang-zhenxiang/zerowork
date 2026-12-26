@@ -75,6 +75,14 @@ import {
 } from "./doc-templates.js";
 import { generateTemplates } from "./template-runner.js";
 import {
+  deleteExtractSchema,
+  listExtractSchemas,
+  readExtractSchema,
+  sampleExtractSchemas,
+  saveExtractSchema,
+} from "./extract-schemas.js";
+import { createExtractRunner, listExtractionFiles } from "./extract-runner.js";
+import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
 	previewMatchingFiles,
@@ -3240,6 +3248,38 @@ function pushBatchDocsEvent(event) {
   }
 }
 
+/**
+ * 资料抽取执行器单例（#771）。
+ *
+ * 与 batchDocsRunner 同款：进程级单例、无桶上下文、不接权限门 / 台账（一次性
+ * 无工具内存宿主）。审计只记相对路径 / 行数 / 字节数，不记字段值或正文。
+ */
+const extractRunner = createExtractRunner({
+  getModelKey: () => activeModelKey,
+  getCatalog,
+  getThinkingLevel: () => readPreferences().thinkingLevel,
+  resources: RESOURCES,
+  isTempCwd,
+  pushEvent: pushExtractEvent,
+  reportError: (message) => eventLog.append({ kind: "extract_error", message })
+});
+
+/**
+ * 把一条资料抽取事件推给渲染层（通道形状见 PUSH.extractEvent 的契约注释）。
+ * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记字段值）。
+ */
+function pushExtractEvent(event) {
+  post({ kind: "push", channel: PUSH.extractEvent, payload: event });
+  if (event !== null && typeof event === "object" && event.type === "job" && (event.status === "done" || event.status === "cancelled")) {
+    eventLog.append({
+      kind: "extract_finished",
+      jobId: event.jobId,
+      status: event.status,
+      counts: event.counts
+    });
+  }
+}
+
 async function wakeMember(leaderSessionId, memberName, memberSessionId, text) {
   const handle = memberHandlesBySession.get(memberSessionId);
   if (handle === void 0) throw new Error(`成员会话丢失：${memberSessionId}`);
@@ -5323,6 +5363,33 @@ async function safeTemplateCall(action, fn) {
   }
 }
 
+/* 资料抽取台的工作区根：与批量文档 / 模板工坊同口径。 */
+function extractWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return cwd;
+}
+
+function extractNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 资料抽取台 IPC 的兜底：意外异常也不许抛到渲染层。 */
+async function safeExtractCall(action, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "extract_error", action, message });
+    return { ok: false, reason: "internal-error", message: `${action}失败：${message}` };
+  }
+}
+
 /*
  * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
  * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
@@ -5958,6 +6025,119 @@ const handlers = {
         eventLog.append({ kind: "template_generate_failed", templateId: payload.id, reason: generated.reason });
       }
       return generated;
+    }),
+  /* ── 资料抽取台（#771）────────────────────────────────────────── */
+  [INVOKE.extractListFiles]: async () =>
+    safeExtractCall("列出可抽取的文档", () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return extractNoWorkspace();
+      return { ok: true, root, ...listExtractionFiles(root) };
+    }),
+  [INVOKE.extractListSchemas]: async () =>
+    safeExtractCall("列出抽取方案", () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return extractNoWorkspace();
+      const listed = listExtractSchemas({ cwd: root });
+      if (!listed.ok) return listed;
+      return { ...listed, samples: sampleExtractSchemas(), root };
+    }),
+  [INVOKE.extractSaveSchema]: async ([input]) =>
+    safeExtractCall("保存抽取方案", () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return extractNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const saved = saveExtractSchema({ ...payload, cwd: root });
+      if (saved.ok) {
+        eventLog.append({
+          kind: "extract_schema_saved",
+          id: saved.schema.id,
+          updated: saved.updated === true
+        });
+      }
+      return saved;
+    }),
+  [INVOKE.extractDeleteSchema]: async ([input]) =>
+    safeExtractCall("删除抽取方案", () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return extractNoWorkspace();
+      const id = typeof input === "string" ? input : typeof input === "object" && input !== null ? input.id : void 0;
+      const deleted = deleteExtractSchema({ cwd: root, id });
+      if (deleted.ok) eventLog.append({ kind: "extract_schema_deleted", id: deleted.id });
+      return deleted;
+    }),
+  /**
+   * 开始一次资料抽取：入参 `{ paths, schema?, schemaId?, instruction? }`。
+   * 受理即返回 `{ ok:true, jobId, job }`；逐份进度经 PUSH.extractEvent 推送。
+   */
+  [INVOKE.extractStart]: async ([input]) =>
+    safeExtractCall("开始资料抽取", async () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return extractNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      let schema = payload.schema;
+      if ((schema === void 0 || schema === null) && typeof payload.schemaId === "string" && payload.schemaId !== "") {
+        const read = readExtractSchema({ cwd: root, id: payload.schemaId });
+        if (!read.ok) return read;
+        schema = read.schema;
+      }
+      const started = await extractRunner.start({
+        workspaceDir: root,
+        paths: payload.paths,
+        schema,
+        instruction: payload.instruction
+      });
+      if (!started.ok) {
+        // 启动失败只记原因，不记方案正文 / 补充说明 / 文档正文。
+        eventLog.append({ kind: "extract_start_failed", reason: started.reason });
+        return started;
+      }
+      eventLog.append({
+        kind: "extract_started",
+        jobId: started.jobId,
+        schemaName: started.job.schema.name,
+        total: started.job.files.length
+      });
+      return started;
+    }),
+  [INVOKE.extractState]: async ([input]) =>
+    safeExtractCall("读取资料抽取状态", () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return { ok: true, job: null, jobs: [] };
+      return extractRunner.getState(
+        typeof input === "object" && input !== null ? input.jobId : void 0,
+        { workspaceDir: root }
+      );
+    }),
+  [INVOKE.extractCancel]: async ([input]) =>
+    safeExtractCall("取消资料抽取", () =>
+      extractRunner.cancel(
+        typeof input === "string" ? input : typeof input === "object" && input !== null ? input.jobId : void 0
+      )
+    ),
+  [INVOKE.extractUpdateCell]: async ([input]) =>
+    safeExtractCall("修改抽取结果单元格", () =>
+      extractRunner.updateCell(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.extractSetIncluded]: async ([input]) =>
+    safeExtractCall("设置抽取结果纳入状态", () =>
+      extractRunner.setIncluded(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.extractExport]: async ([input]) =>
+    safeExtractCall("导出抽取结果", async () => {
+      const root = extractWorkspaceRoot();
+      if (root === void 0) return extractNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const exported = await extractRunner.exportResult(payload);
+      if (exported.ok) {
+        eventLog.append({
+          kind: "extract_exported",
+          jobId: payload.jobId,
+          fileName: exported.fileName,
+          rows: exported.rows,
+          bytes: exported.bytes
+        });
+      }
+      return exported;
     }),
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   [INVOKE.automationList]: async () => automationStore.list(),

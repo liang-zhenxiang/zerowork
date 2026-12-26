@@ -64,7 +64,8 @@ function compareNames(a, b) {
  * 与「截断即停」两个退出条件都写在同一个循环里，读起来不必在两处维护。
  *
  * @param {string} workspaceDir 工作区根目录（daemon 侧传 `currentBucket.cwd`）
- * @param {{ maxFiles?: number, maxDepth?: number }} [options]
+ * @param {{ maxFiles?: number, maxDepth?: number, extensions?: Iterable<string> }} [options]
+ *   `extensions` 可由调用方覆盖（资料抽取台要连同 `.pdf` 一起列出）；缺省仍是对照台的扩展名集合。
  * @returns {{ files: Array<{path:string,name:string,dir:string,size:number,mtime:number}>, truncated: boolean, skipped: number }}
  *   `path` 是相对工作区的路径（引擎与文件来源都按这个口径解析）；
  *   `truncated` 表示「还有文件没列出来」；`skipped` 是读不了的目录/文件数。
@@ -76,6 +77,10 @@ function listComparableFiles(workspaceDir, options = {}) {
 	const root = resolve(workspaceDir);
 	const maxFiles = positiveInt(options.maxFiles, DEFAULT_MAX_FILES);
 	const maxDepth = positiveInt(options.maxDepth, DEFAULT_MAX_DEPTH);
+	const extensions =
+		options.extensions !== undefined && options.extensions !== null
+			? new Set(options.extensions)
+			: COMPARABLE_EXTENSIONS;
 
 	const files = [];
 	let skipped = 0;
@@ -107,7 +112,7 @@ function listComparableFiles(workspaceDir, options = {}) {
 				continue;
 			}
 			if (!dirent.isFile()) continue;
-			if (!COMPARABLE_EXTENSIONS.has(extname(dirent.name).toLowerCase())) continue;
+			if (!extensions.has(extname(dirent.name).toLowerCase())) continue;
 			if (files.length >= maxFiles) {
 				truncated = true;
 				break;
