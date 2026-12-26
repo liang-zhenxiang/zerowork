@@ -717,6 +717,27 @@ const INVOKE = {
   templatesPreview: "templates:preview",
   /** 从模板批量生成文档（先校验 → 暂存 → 排他提交）。 */
   templatesGenerate: "templates:generate",
+  /* ── 资料抽取台（与 shared/ipc.js 手工副本同步）────────────────── */
+  /** 列出当前工作区可抽取的文档（无工作区回 no-workspace 失败）。 */
+  extractListFiles: "extract:list-files",
+  /** 列出抽取方案与内置示例。 */
+  extractListSchemas: "extract:list-schemas",
+  /** 新建或编辑抽取方案（原子写，重名新建自动编号）。 */
+  extractSaveSchema: "extract:save-schema",
+  /** 删除抽取方案。 */
+  extractDeleteSchema: "extract:delete-schema",
+  /** 开始一次资料抽取（受理即返回 jobId，进度走 onExtractEvent）。 */
+  extractStart: "extract:start",
+  /** 读取抽取任务状态（入参 `{ jobId? }`）。 */
+  extractState: "extract:state",
+  /** 取消进行中的抽取任务（入参 `{ jobId }`）。 */
+  extractCancel: "extract:cancel",
+  /** 手动修改结果单元格（入参 `{ jobId, rowIndex, fieldKey, value }`）。 */
+  extractUpdateCell: "extract:update-cell",
+  /** 勾选 / 取消勾选一行是否纳入导出（入参 `{ jobId, rowIndex, included }`）。 */
+  extractSetIncluded: "extract:set-included",
+  /** 导出抽取结果为 CSV / XLSX（入参 `{ jobId, format?, outputDir? }`）。 */
+  extractExport: "extract:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -829,7 +850,9 @@ const PUSH = {
   /** 速令事件流（`{ runId, type:"delta"|"done"|"error"|"cancelled", ... }`）。 */
   quickEvent: "quick:event",
   /** 批量文档事件流（`{ type:"file"|"job", jobId, ... }`，不含正文与绝对路径）。 */
-  batchDocsEvent: "batch-docs:event"
+  batchDocsEvent: "batch-docs:event",
+  /** 资料抽取事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
+  extractEvent: "extract:event"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -1092,6 +1115,17 @@ const bridge = {
   templatesDelete: (input) => ipcRenderer.invoke(INVOKE.templatesDelete, input),
   templatesPreview: (input) => ipcRenderer.invoke(INVOKE.templatesPreview, input),
   templatesGenerate: (input) => ipcRenderer.invoke(INVOKE.templatesGenerate, input),
+  /** 资料抽取台：文件 / 方案 / 开始 / 状态 / 取消 / 编辑 / 纳入 / 导出。 */
+  extractListFiles: () => ipcRenderer.invoke(INVOKE.extractListFiles),
+  extractListSchemas: () => ipcRenderer.invoke(INVOKE.extractListSchemas),
+  extractSaveSchema: (input) => ipcRenderer.invoke(INVOKE.extractSaveSchema, input),
+  extractDeleteSchema: (input) => ipcRenderer.invoke(INVOKE.extractDeleteSchema, input),
+  extractStart: (input) => ipcRenderer.invoke(INVOKE.extractStart, input),
+  extractState: (input) => ipcRenderer.invoke(INVOKE.extractState, input),
+  extractCancel: (input) => ipcRenderer.invoke(INVOKE.extractCancel, input),
+  extractUpdateCell: (input) => ipcRenderer.invoke(INVOKE.extractUpdateCell, input),
+  extractSetIncluded: (input) => ipcRenderer.invoke(INVOKE.extractSetIncluded, input),
+  extractExport: (input) => ipcRenderer.invoke(INVOKE.extractExport, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),
@@ -1138,7 +1172,9 @@ const bridge = {
   /** 速令事件流：`{ runId, type:"delta"|"done"|"error"|"cancelled", ... }`。返回取消订阅函数。 */
   onQuickEvent: (listener) => subscribe(PUSH.quickEvent, listener),
   /** 批量文档事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
-  onBatchDocsEvent: (listener) => subscribe(PUSH.batchDocsEvent, listener)
+  onBatchDocsEvent: (listener) => subscribe(PUSH.batchDocsEvent, listener),
+  /** 资料抽取事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
+  onExtractEvent: (listener) => subscribe(PUSH.extractEvent, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。

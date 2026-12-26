@@ -95,6 +95,30 @@ describe("IPC 通道常量", () => {
 		}
 	});
 
+	it("资料抽取台的 10 条通道与事件流已登记（#771）", () => {
+		const expected = {
+			extractListFiles: "extract:list-files",
+			extractListSchemas: "extract:list-schemas",
+			extractSaveSchema: "extract:save-schema",
+			extractDeleteSchema: "extract:delete-schema",
+			extractStart: "extract:start",
+			extractState: "extract:state",
+			extractCancel: "extract:cancel",
+			extractUpdateCell: "extract:update-cell",
+			extractSetIncluded: "extract:set-included",
+			extractExport: "extract:export",
+		};
+		for (const [key, channel] of Object.entries(expected)) {
+			expect(INVOKE[key], key).toBe(channel);
+		}
+		expect(PUSH.extractEvent).toBe("extract:event");
+		const preloadSource = readFileSync(new URL("../../src/preload/index.js", import.meta.url), "utf8");
+		for (const key of Object.keys(expected)) {
+			expect(preloadSource, `preload 缺少 ${key}`).toContain(`${key}:`);
+		}
+		expect(preloadSource).toContain("onExtractEvent:");
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");

@@ -994,6 +994,47 @@ const INVOKE = {
    * 先校验全部行 → 暂存渲染 → 排他提交；失败不留半成品、不覆盖已有文件。
    */
   templatesGenerate: "templates:generate",
+  /* ── 资料抽取台（#771）───────────────────────────────────────────── */
+  /**
+   * 列出当前工作区可抽取的文档（`.pdf/.docx/.md/.markdown/.txt`）。
+   * 工作区根只取 daemon 的 `currentBucket.cwd`；空工作区 / 临时任务目录回
+   * `{ ok:false, reason:"no-workspace", message }`，不静默读默认目录。
+   */
+  extractListFiles: "extract:list-files",
+  /**
+   * 列出抽取方案与内置示例：`{ ok:true, schemas, unloaded, samples, root }`。
+   * 内置示例只读返回、不自动写盘；坏文件进 `unloaded` 不拖垮列表。
+   */
+  extractListSchemas: "extract:list-schemas",
+  /**
+   * 新建或编辑抽取方案：入参 `{ id?, name, description?, instruction?, fields }`。
+   * 新建重名自动编号；原子写盘；成功 `{ ok:true, updated, schema }`。
+   */
+  extractSaveSchema: "extract:save-schema",
+  /** 删除抽取方案：入参 `{ id }`；只删 `.zerowork/extractors/<id>.json`，不动导出结果。 */
+  extractDeleteSchema: "extract:delete-schema",
+  /**
+   * 开始一次资料抽取：入参 `{ paths, schema?, schemaId?, instruction? }`。
+   * 可预期失败（无工作区 / 无模型 / busy / 校验不通过）一律 `{ ok:false, reason, message }`；
+   * 受理即返回 `{ ok:true, jobId, job }`，逐份进度经 PUSH.extractEvent 推送。
+   */
+  extractStart: "extract:start",
+  /** 读取抽取任务状态：入参 `{ jobId? }`，返回 `{ ok:true, job, jobs, activeJobId? }`（按工作区隔离）。 */
+  extractState: "extract:state",
+  /** 取消进行中的抽取任务：入参 `{ jobId }`；已完成的行仍可编辑 / 导出。 */
+  extractCancel: "extract:cancel",
+  /**
+   * 手动修改结果单元格：入参 `{ jobId, rowIndex, fieldKey, value }`。
+   * 仅作业非 running 时允许；值 trim / 截断 2000 字，状态置 edited 并保留引文。
+   */
+  extractUpdateCell: "extract:update-cell",
+  /** 勾选 / 取消勾选一行是否纳入导出：入参 `{ jobId, rowIndex, included }`。 */
+  extractSetIncluded: "extract:set-included",
+  /**
+   * 导出抽取结果到工作区（默认 `抽取结果/`）：入参 `{ jobId, format?:"csv"|"xlsx", outputDir? }`。
+   * 只导出勾选行；文件名重名追加编号、排他写不覆盖；失败不留半成品。
+   */
+  extractExport: "extract:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1231,7 +1272,14 @@ const PUSH = {
    * 边界：**不走 sessionEvent**（一次性调用不碰会话状态、用量与台账）。
    * 公开载荷不含 absPath / originalText / 文档正文审计。
    */
-  batchDocsEvent: "batch-docs:event"
+  batchDocsEvent: "batch-docs:event",
+  /**
+   * 资料抽取事件流（daemon → 渲染层）：`{ type:"file", jobId, index, file }` 与
+   * `{ type:"job", jobId, status, counts }`。与 batchDocsEvent 同一条边界：
+   * **不走 sessionEvent**（一次性调用不碰会话状态、用量与台账）。
+   * 公开载荷不含 absPath / 原文；审计与事件日志不记字段值。
+   */
+  extractEvent: "extract:event"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
 /** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */
