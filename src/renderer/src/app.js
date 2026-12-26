@@ -84647,11 +84647,24 @@ function ExtractionDeskView({ cwd, onClose, onToast }) {
   const [selectedCell, setSelectedCell] = reactExports.useState(void 0);
   const [editValue, setEditValue] = reactExports.useState("");
   const [cellSaving, setCellSaving] = reactExports.useState(false);
+  const [cellEditing, setCellEditing] = reactExports.useState(false);
   const [cellError, setCellError] = reactExports.useState("");
   const [includedBusy, setIncludedBusy] = reactExports.useState(false);
   const [actionBusy, setActionBusy] = reactExports.useState(false);
   const [confirmCancel, setConfirmCancel] = reactExports.useState(false);
-  const [outputDir, setOutputDir] = reactExports.useState(EXTRACT_DEFAULT_OUTPUT_DIR);
+  /* #780 第六十三轮 F6：输出目录会话内记忆（下次打开抽取台沿用上次输入）。 */
+  const [outputDir, setOutputDir] = reactExports.useState(() => {
+    try {
+      return window.sessionStorage.getItem("zw:extract-output-dir") || EXTRACT_DEFAULT_OUTPUT_DIR;
+    } catch {
+      return EXTRACT_DEFAULT_OUTPUT_DIR;
+    }
+  });
+  reactExports.useEffect(() => {
+    try {
+      window.sessionStorage.setItem("zw:extract-output-dir", outputDir);
+    } catch {}
+  }, [outputDir]);
   const [exporting, setExporting] = reactExports.useState("");
   const [exportError, setExportError] = reactExports.useState("");
   const [exportResult, setExportResult] = reactExports.useState(void 0);
@@ -85100,11 +85113,17 @@ function ExtractionDeskView({ cwd, onClose, onToast }) {
     }
   };
 
+  /* #780 第六十三轮 F4：编辑原值（selectCell 时记录，「撤销修改」恢复）。 */
+  const editOriginalRef = reactExports.useRef("");
+  const [editDirty, setEditDirty] = reactExports.useState(false);
   const selectCell = (rowIndex, fieldKey) => {
     if (job === void 0) return;
     const cell = job.files[rowIndex]?.cells?.[fieldKey];
     setSelectedCell({ rowIndex, fieldKey });
-    setEditValue(typeof cell?.value === "string" ? cell.value : "");
+    const original = typeof cell?.value === "string" ? cell.value : "";
+    editOriginalRef.current = original;
+    setEditValue(original);
+    setEditDirty(false);
     setCellError("");
   };
 
@@ -85658,7 +85677,7 @@ function ExtractionDeskView({ cwd, onClose, onToast }) {
         value: editValue,
         disabled: running || cellSaving,
         placeholder: "填写该字段的值",
-        onChange: (event) => { setEditValue(event.currentTarget.value); setCellError(""); }
+        onChange: (event) => { setEditValue(event.currentTarget.value); setEditDirty(event.currentTarget.value !== editOriginalRef.current); setCellError(""); }
       }),
       extractJsx("p", { className: "field-hint", children: running ? "抽取进行中，结束后可修改单元格。" : "保存后标记为「已修改」，原文引文仍会保留。" }),
       editValue !== value && !running
@@ -85672,6 +85691,17 @@ function ExtractionDeskView({ cwd, onClose, onToast }) {
           : extractJsx("p", { className: "field-hint", children: "没有引文（模型未提供原文依据，或该字段缺失）。" })
       ] }),
       cellError !== "" ? extractJsx("div", { className: "extract-error-box", role: "alert", children: cellError }) : null,
+      /* #780 第六十三轮 F4：撤销修改——恢复 selectCell 时的原值。 */
+      editDirty && extractJsx("button", {
+        type: "button",
+        className: "mini-btn extract-undo-cell-btn",
+        disabled: cellSaving,
+        onClick: () => {
+          setEditValue(editOriginalRef.current);
+          setEditDirty(false);
+        },
+        children: "撤销修改"
+      }),
       extractJsx("button", {
         type: "button",
         className: "primary-btn extract-save-cell-btn",
