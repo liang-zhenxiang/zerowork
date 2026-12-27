@@ -738,6 +738,25 @@ const INVOKE = {
   extractSetIncluded: "extract:set-included",
   /** 导出抽取结果为 CSV / XLSX（入参 `{ jobId, format?, outputDir? }`）。 */
   extractExport: "extract:export",
+  /* ── 文档审阅规则台（与 shared/ipc.js 手工副本同步）────────────── */
+  /** 列出当前工作区可审阅的文档（无工作区回 no-workspace 失败）。 */
+  reviewListFiles: "review:list-files",
+  /** 列出审阅规则包与内置示例。 */
+  reviewListRulesets: "review:list-rulesets",
+  /** 新建或编辑审阅规则包（原子写，重名新建自动编号）。 */
+  reviewSaveRuleset: "review:save-ruleset",
+  /** 删除审阅规则包。 */
+  reviewDeleteRuleset: "review:delete-ruleset",
+  /** 开始一次文档审阅（受理即返回 jobId，进度走 onReviewEvent）。 */
+  reviewStart: "review:start",
+  /** 读取审阅任务状态（入参 `{ jobId? }`）。 */
+  reviewState: "review:state",
+  /** 取消进行中的审阅任务（入参 `{ jobId }`）。 */
+  reviewCancel: "review:cancel",
+  /** 逐条采纳 / 忽略发现（入参 `{ jobId, fileIndex, findingIndex, included }`）。 */
+  reviewSetFindingIncluded: "review:set-finding-included",
+  /** 导出 Markdown 审阅报告（入参 `{ jobId, outputDir? }`）。 */
+  reviewExport: "review:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -852,7 +871,9 @@ const PUSH = {
   /** 批量文档事件流（`{ type:"file"|"job", jobId, ... }`，不含正文与绝对路径）。 */
   batchDocsEvent: "batch-docs:event",
   /** 资料抽取事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
-  extractEvent: "extract:event"
+  extractEvent: "extract:event",
+  /** 文档审阅事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
+  reviewEvent: "review:event"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -1126,6 +1147,16 @@ const bridge = {
   extractUpdateCell: (input) => ipcRenderer.invoke(INVOKE.extractUpdateCell, input),
   extractSetIncluded: (input) => ipcRenderer.invoke(INVOKE.extractSetIncluded, input),
   extractExport: (input) => ipcRenderer.invoke(INVOKE.extractExport, input),
+  /** 文档审阅规则台：文件 / 规则包 / 开始 / 状态 / 取消 / 采纳状态 / 导出。 */
+  reviewListFiles: () => ipcRenderer.invoke(INVOKE.reviewListFiles),
+  reviewListRulesets: () => ipcRenderer.invoke(INVOKE.reviewListRulesets),
+  reviewSaveRuleset: (input) => ipcRenderer.invoke(INVOKE.reviewSaveRuleset, input),
+  reviewDeleteRuleset: (input) => ipcRenderer.invoke(INVOKE.reviewDeleteRuleset, input),
+  reviewStart: (input) => ipcRenderer.invoke(INVOKE.reviewStart, input),
+  reviewState: (input) => ipcRenderer.invoke(INVOKE.reviewState, input),
+  reviewCancel: (input) => ipcRenderer.invoke(INVOKE.reviewCancel, input),
+  reviewSetFindingIncluded: (input) => ipcRenderer.invoke(INVOKE.reviewSetFindingIncluded, input),
+  reviewExport: (input) => ipcRenderer.invoke(INVOKE.reviewExport, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),
@@ -1174,7 +1205,9 @@ const bridge = {
   /** 批量文档事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
   onBatchDocsEvent: (listener) => subscribe(PUSH.batchDocsEvent, listener),
   /** 资料抽取事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
-  onExtractEvent: (listener) => subscribe(PUSH.extractEvent, listener)
+  onExtractEvent: (listener) => subscribe(PUSH.extractEvent, listener),
+  /** 文档审阅事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
+  onReviewEvent: (listener) => subscribe(PUSH.reviewEvent, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。

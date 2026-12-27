@@ -119,6 +119,29 @@ describe("IPC 通道常量", () => {
 		expect(preloadSource).toContain("onExtractEvent:");
 	});
 
+	it("文档审阅规则台的 9 条通道与事件流已登记（#783）", () => {
+		const expected = {
+			reviewListFiles: "review:list-files",
+			reviewListRulesets: "review:list-rulesets",
+			reviewSaveRuleset: "review:save-ruleset",
+			reviewDeleteRuleset: "review:delete-ruleset",
+			reviewStart: "review:start",
+			reviewState: "review:state",
+			reviewCancel: "review:cancel",
+			reviewSetFindingIncluded: "review:set-finding-included",
+			reviewExport: "review:export",
+		};
+		for (const [key, channel] of Object.entries(expected)) {
+			expect(INVOKE[key], key).toBe(channel);
+		}
+		expect(PUSH.reviewEvent).toBe("review:event");
+		const preloadSource = readFileSync(new URL("../../src/preload/index.js", import.meta.url), "utf8");
+		for (const key of Object.keys(expected)) {
+			expect(preloadSource, `preload 缺少 ${key}`).toContain(`${key}:`);
+		}
+		expect(preloadSource).toContain("onReviewEvent:");
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");
