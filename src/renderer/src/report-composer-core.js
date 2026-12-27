@@ -233,6 +233,23 @@ function composeSuccessText(receipt) {
 	return sections > 0 ? `已生成「${name}」（${sections} 节）` : `已生成「${name}」`;
 }
 
+/** 大纲 sections → Markdown 文本（#768 第六十二轮…不对，#789 第六十四轮 F3）。
+ *  「复制为 Markdown」用——Word 导出之外给一个零依赖的轻量出口。 */
+export function sectionsToMarkdown(sections, goal) {
+	const parts = [];
+	if (typeof goal === "string" && goal.trim() !== "") parts.push(`> 目标：${goal.trim()}`);
+	(Array.isArray(sections) ? sections : []).forEach((section) => {
+		parts.push(`## ${typeof section?.heading === "string" && section.heading !== "" ? section.heading : "未命名小节"}`);
+		(Array.isArray(section?.points) ? section.points : []).forEach((point) => {
+			if (typeof point?.text === "string" && point.text.trim() !== "") parts.push(`- ${point.text}`);
+			(Array.isArray(point?.evidence) ? point.evidence : []).forEach((evidence) => {
+				if (typeof evidence?.text === "string" && evidence.text.trim() !== "") parts.push(`  > ${evidence.text}`);
+			});
+		});
+	});
+	return parts.join("\n");
+}
+
 export {
 	REPORT_COMPOSER_EXTENSIONS,
 	REPORT_COMPOSER_MAX_SOURCES,

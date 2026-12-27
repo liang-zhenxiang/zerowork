@@ -33019,6 +33019,7 @@ import {
 	removeSection,
 	revisionArrived,
 	sectionWarnings,
+	sectionsToMarkdown,
 	selectableFiles,
 	setPointText,
 	setSectionHeading,
@@ -78042,7 +78043,12 @@ function ReportComposerView({ cwd, onClose, onToast }) {
               children: composing ? "正在生成文档…" : "生成 Word 文档"
             }),
             warnings.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-action-reason", children: "先处理上面的提醒" }),
-            composedPath !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-composed-path", title: composedPath, children: [/* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-composed-label", children: "已生成：" }), /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-composed-name", children: fileNameOf(composedPath) }), /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => window.kami.revealWorkspace(cwd), children: "打开文件夹" })] })
+            composedPath !== "" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "report-composed-path", title: composedPath, children: [/* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-composed-label", children: "已生成：" }), /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "report-composed-name", children: fileNameOf(composedPath) }), /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => window.kami.revealWorkspace(cwd), children: "打开文件夹" })] }),
+            /* #789 第六十四轮 F3：复制为 Markdown（写剪贴板，零依赖轻量出口）。 */
+            draft !== void 0 && jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", title: "把大纲与要点复制为 Markdown", onClick: () => {
+              navigator.clipboard?.writeText(sectionsToMarkdown(draftSections(draft), draft.goal)).catch(() => {});
+              onToast?.("已复制为 Markdown", "ok");
+            }, children: "复制为 Markdown" }),
           ] })
         ] })
       ] })
