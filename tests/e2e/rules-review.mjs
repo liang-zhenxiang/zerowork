@@ -3,13 +3,17 @@
  *
  * 覆盖「只有真实启动 Electron 才暴露的那一层」：
  *   ① 命令面板「打开审阅规则台」与侧栏常驻入口；
- *   ② 第 1 步：文档搜索 / 类型筛选 / 多选；规则包编辑器校验与保存；套用示例；
+ *   ② 第 1 步：文档搜索 / 类型筛选 / 多选；规则包编辑器校验、保存与编辑；套用示例；
  *      删除二次确认；浅 / 深色截图与窄窗不横向溢出；
  *   ③ 第 2 步：文档与规则回顾、补充说明、开始审阅（mock 真的收到 2 次请求，
  *      且请求体含规则口径与文档原文）；
  *   ④ 第 3 步：发现卡片（严重级别 / 规则 / 引文核对状态 / 问题 / 建议）、
- *      采纳 / 忽略切换与筛选、导出 Markdown、重名追加编号不覆盖；
- *      浅 / 深色截图与窄窗；原文档不变。
+ *      采纳 / 忽略切换与筛选、导出 Markdown、重名追加编号不覆盖、导出失败不留半成品；
+ *      浅 / 深色截图与窄窗；
+ *   ⑤ 损坏文档单份失败原因、不发起模型请求；
+ *   ⑥ 无模型：可读错误、停留第 2 步、不发请求；
+ *   ⑦ 慢速取消：不再发起后续请求、新建审阅二次确认；
+ *   ⑧ 审计不含引文 / 评论 / 建议 / 正文；不创建会话 / 历史；原文档不变。
  *
  * 纯逻辑（筛选 / 草稿校验 / 状态文案 / 发现计数 / 事件归并 / 导出摘要）在
  * `tests/unit/rules-review-ui-core.test.mjs` 里钉死，这里不重复。
@@ -17,18 +21,23 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { auditLogDir } from "../../src/main/daemon/audit.js";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 import { startMockModelServer } from "./mock-model-server.mjs";
 
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 const PROVIDER = "e2e-rules-review";
 const MODEL = "rules-review-mock";
+const SLOW_PROVIDER = "e2e-rules-review-slow";
+const SLOW_MODEL = "rules-review-slow-mock";
 const CONTRACT_NAME = "采购合同";
 const OTHER_NAME = "补充协议";
+const CORRUPT_NAME = "损坏";
 const ORIGINAL_A =
 	"采购合同\n甲方：甲公司\n乙方：乙公司\n合同总金额：1,234.50 元\n付款周期为 90 日，明显超过行业惯例。\n";
 const ORIGINAL_B =
 	"补充协议\n甲方：甲公司\n乙方：乙公司\n本合同自双方签字盖章之日起生效，未尽事宜另行协商。\n";
+const ORIGINAL_CORRUPT = "这不是一个合法的 docx 压缩包";
 const VERIFIED_COMMENT = "付款周期明显偏长，建议明确逾期利息与付款节点";
 const VERIFIED_SUGGESTION = "建议将付款周期缩短至 30 日并约定逾期违约金";
 const IGNORED_COMMENT = "这一条问题说明不应出现在报告里";
@@ -54,6 +63,7 @@ const REPLY = JSON.stringify({
 const h = createHarness({ name: "rules-review" });
 process.env.ZEROWORK_CONFIG_DIR = h.CONFIG_DIR;
 const mock = await startMockModelServer({ reply: REPLY, models: [MODEL] });
+let slowMock;
 await h.launch();
 const win = h.window();
 await h.dismissWhatsNew();
@@ -62,6 +72,7 @@ const cwd = join(h.WORKSPACE_DIR, "审阅规则工作区");
 mkdirSync(cwd, { recursive: true });
 writeFileSync(join(cwd, `${CONTRACT_NAME}.md`), ORIGINAL_A, "utf8");
 writeFileSync(join(cwd, `${OTHER_NAME}.txt`), ORIGINAL_B, "utf8");
+writeFileSync(join(cwd, `${CORRUPT_NAME}.docx`), ORIGINAL_CORRUPT, "utf8");
 await win.evaluate((target) => window.kami.newTask(target), cwd);
 await waitUntil(
 	() => win.evaluate(async (target) => (await window.kami.snapshot()).state.cwd === target, cwd),
@@ -194,6 +205,27 @@ const waitNoToast = () =>
 		desc: "toast 消失后再截图",
 	});
 
+const listSessionKeys = () =>
+	win.evaluate(async () => {
+		const result = await globalThis.kami.listSessions();
+		const list = Array.isArray(result) ? result : result?.sessions ?? [];
+		return list.map((item) => item?.path ?? item?.id ?? item?.file ?? "").sort();
+	});
+
+const confirmNewJob = async () => {
+	assert.equal(await clickSelector(".rules-review-new-job-btn"), true, "「新建审阅」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".rules-review-confirm-new-job") !== null ? { confirm: true } : null,
+			),
+		{ timeout: 8_000, desc: "新建审阅二次确认出现" },
+	);
+	assert.equal(await clickSelector(".rules-review-confirm-new-job"), true, "「确认新建」不可点");
+};
+
+let sessionKeysBefore = [];
+
 async function resizeWindow(width, height) {
 	return win.evaluate(
 		({ w, h: h2 }) =>
@@ -254,6 +286,7 @@ await h.check("准备：注册 mock 模型并设为当前模型", async () => {
 		{ baseUrl: mock.baseUrl, provider: PROVIDER, model: MODEL },
 	);
 	assert.equal(saved?.state?.modelId, `${PROVIDER}/${MODEL}`, "当前模型应切到 mock 模型");
+	sessionKeysBefore = await listSessionKeys();
 });
 
 /* ── ① 入口 ───────────────────────────────────────────────────────── */
@@ -323,6 +356,17 @@ await h.check("② 第 1 步：文档筛选 / 多选；规则包编辑器校验�
 				return rows === 0 && empty !== null ? { rows } : null;
 			}),
 		{ timeout: 5_000, desc: "PDF 筛选为空态" },
+	);
+	assert.equal(await clickText(".rules-review-type-filter button", "Word"), true, "Word 筛选不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const names = [...document.querySelectorAll(".rules-review-file-row .rules-review-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return names.length === 1 && names[0] === "损坏.docx" ? names : null;
+			}),
+		{ timeout: 5_000, desc: "Word 筛选只剩损坏.docx" },
 	);
 	assert.equal(await clickText(".rules-review-type-filter button", "全部"), true, "全部筛选不可点");
 	await waitFileNames();
@@ -401,6 +445,37 @@ await h.check("② 第 1 步：文档筛选 / 多选；规则包编辑器校验�
 	assert.ok(
 		existsSync(join(cwd, ".zerowork", "review-rules", "合同风险审阅.json")),
 		"保存的规则包应写入 .zerowork/review-rules/",
+	);
+
+	// 编辑已保存规则包（改描述）走同一条保存路径。
+	assert.equal(
+		await clickSelector('.rules-review-ruleset-card[data-ruleset-id="合同风险审阅"] .rules-review-ruleset-edit'),
+		true,
+		"合同风险审阅「编辑」不可点",
+	);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const editor = document.querySelector("[data-rules-review-editor]");
+				return editor !== null && editor.querySelector("#rules-review-name")?.value === "合同风险审阅"
+					? { editing: true }
+					: null;
+			}),
+		{ timeout: 8_000, desc: "编辑已保存规则包的编辑器出现" },
+	);
+	await setInput("#rules-review-description", "编辑后的合同规则包说明");
+	assert.equal(await clickSelector(".rules-review-ruleset-save"), true, "编辑保存不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const editorGone = document.querySelector("[data-rules-review-editor]") === null;
+				const desc =
+					document.querySelector(
+						'.rules-review-ruleset-card[data-ruleset-id="合同风险审阅"] .rules-review-ruleset-desc',
+					)?.textContent ?? "";
+				return editorGone && desc.includes("编辑后的合同规则包说明") ? { desc } : null;
+			}),
+		{ timeout: 15_000, desc: "编辑规则包保存后卡片描述更新" },
 	);
 
 	// 新建一份临时规则包并删除（二次确认），再切回合同风险审阅。
@@ -820,10 +895,268 @@ await h.check("④ 第 3 步：发现卡片与引文核对、采纳 / 忽略、�
 	assert.equal(mdFilesSecond.length, 2, `重名导出不应覆盖已有文件：${JSON.stringify(mdFilesSecond)}`);
 	assert.equal(readFileSync(firstPath, "utf8"), report, "第一份报告内容不应被改写");
 
+	// 导出到工作区外：可读错误、不产生任何文件或半成品。
+	await setInput("#rules-review-output-dir", "../越界目录");
+	assert.equal(await clickSelector(".rules-review-export-btn"), true, "越界目录「导出审阅报告」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".rules-review-export-bar .rules-review-error-box")?.textContent ?? "";
+				return text.includes("工作区") ? { text } : null;
+			}),
+		{ timeout: 10_000, desc: "导出到工作区外给出可读错误" },
+	);
+	assert.equal(existsSync(join(cwd, "..", "越界目录")), false, "越界导出不应在工作区外创建目录");
+	assert.equal(
+		readdirSync(outDir).filter((name) => name.endsWith(".md")).length,
+		2,
+		"失败导出不应产生新文件或半成品",
+	);
+	await setInput("#rules-review-output-dir", "审阅报告");
+});
+
+/* ── ⑤ 损坏文档单份失败 ───────────────────────────────────────────── */
+await h.check("⑤ 损坏文档单份失败：显示原因、不发模型请求、作业仍完成", async () => {
+	await confirmNewJob();
+	await waitRulesPage(1);
+	await waitFileNames();
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const names = [...document.querySelectorAll(".rules-review-file-row .rules-review-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return names.includes("损坏.docx") ? names : null;
+			}),
+		{ timeout: 10_000, desc: "第 1 步列出损坏.docx" },
+	);
+	await toggleFile(`${CORRUPT_NAME}.docx`);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const count = (document.querySelector(".rules-review-selection-count")?.textContent ?? "").includes("已选 1 份");
+				const next = document.querySelector(".rules-review-next-btn");
+				return count && next !== null && next.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 8_000, desc: "选中损坏.docx 后下一步可用" },
+	);
+	assert.equal(await clickSelector(".rules-review-next-btn"), true, "「下一步」不可点");
+	await waitRulesPage(2);
+	const beforeCorrupt = mock.requests.length;
+	assert.equal(await clickSelector(".rules-review-start-btn"), true, "「开始审阅」不可点");
+	await waitRulesPage(3);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const status = document.querySelector(".rules-review-job-head")?.getAttribute("data-job-status") ?? "";
+				const failed = document.querySelector('.rules-review-job-file[data-status="failed"] .rules-review-job-file-error');
+				const error = document.querySelector(".rules-review-doc-error");
+				return status === "done" && failed !== null && error !== null
+					? { failed: failed.textContent ?? "", error: error.textContent ?? "" }
+					: null;
+			}),
+		{ timeout: 20_000, desc: "损坏文档单份失败并显示原因" },
+	);
+	assert.equal(mock.requests.length, beforeCorrupt, "损坏文档不应发起模型请求");
+	const corruptError = await win.evaluate(
+		() =>
+			document.querySelector('.rules-review-job-file[data-status="failed"] .rules-review-job-file-error')
+				?.textContent ?? "",
+	);
+	assert.ok(corruptError.includes("损坏.docx"), `失败原因应指明文件：${corruptError}`);
+	assert.ok(
+		await win.evaluate(() =>
+			(document.querySelector(".rules-review-doc-section .rules-review-empty-note")?.textContent ?? "").includes(
+				"未能完成审阅",
+			),
+		),
+		"失败文档分组应说明未能完成审阅",
+	);
+	assert.ok(
+		await win.evaluate(() => document.querySelector(".rules-review-job-files-collapsed") === null),
+		"存在失败文档时文档状态列表不应折叠",
+	);
+});
+
+/* ── ⑥ 无模型 ─────────────────────────────────────────────────────── */
+await h.check("⑥ 模型不可用：开始前显示可读错误与设置指引，停留第 2 步且不发请求", async () => {
+	await confirmNewJob();
+	await waitRulesPage(1);
+	await waitFileNames();
+	await toggleFile(`${CONTRACT_NAME}.md`);
+	await toggleFile(`${OTHER_NAME}.txt`);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const count = (document.querySelector(".rules-review-selection-count")?.textContent ?? "").includes("已选 2 份");
+				const next = document.querySelector(".rules-review-next-btn");
+				return count && next !== null && next.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 8_000, desc: "重新选中两份文档" },
+	);
+	assert.equal(await clickSelector(".rules-review-next-btn"), true, "「下一步」不可点");
+	await waitRulesPage(2);
+	await win.evaluate((provider) => window.kami.removeApiKey(provider), PROVIDER);
+	const beforeRequests = mock.requests.length;
+	assert.equal(await clickSelector(".rules-review-start-btn"), true, "「开始审阅」不可点");
+	const message = await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".rules-review-error-box")?.textContent ?? "";
+				return text.trim() === "" ? null : text.trim();
+			}),
+		{ timeout: 15_000, desc: "模型不可用错误文案出现" },
+	);
+	assert.ok(message.includes("模型"), `错误文案应说明模型问题：${message}`);
+	assert.ok(message.includes("设置"), `错误文案应给出到设置检查的指引：${message}`);
+	const page = await waitRulesPage();
+	assert.equal(page.step, "2", "模型不可用时不应进入第 3 步");
+	assert.equal(mock.requests.length, beforeRequests, "模型不可用时不应发出任何请求");
+	await win.evaluate(({ provider, key }) => window.kami.setApiKey(provider, key), {
+		provider: PROVIDER,
+		key: "sk-e2e-dummy",
+	});
+	await win.evaluate((key) => window.kami.setModel(key), `${PROVIDER}/${MODEL}`);
+});
+
+/* ── ⑦ 取消运行（慢速 mock）与新建确认 ───────────────────────────── */
+await h.check("⑦ 取消运行：中止当前请求、不再发起下一份，未完成份标为已取消", async () => {
+	slowMock = await startMockModelServer({
+		reply: REPLY,
+		models: [SLOW_MODEL],
+		delayMs: 1500,
+	});
+	await win.evaluate(
+		async ({ baseUrl, provider, model }) => {
+			const k = globalThis.kami;
+			await k.saveCustomProvider(
+				{
+					id: provider,
+					name: "E2E Rules Review Slow",
+					baseUrl,
+					api: "openai-completions",
+					models: [
+						{
+							id: model,
+							name: "Mock Slow",
+							reasoning: false,
+							vision: false,
+							contextWindow: 128000,
+							maxTokens: 4096,
+						},
+					],
+				},
+				"sk-e2e-slow",
+			);
+			await k.setModel(`${provider}/${model}`);
+		},
+		{ baseUrl: slowMock.baseUrl, provider: SLOW_PROVIDER, model: SLOW_MODEL },
+	);
+	const beforeSlow = slowMock.requests.length;
+	assert.equal(await clickSelector(".rules-review-start-btn"), true, "「开始审阅」不可点");
+	await waitRulesPage(3);
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".rules-review-job-head")?.getAttribute("data-job-status") === "running"
+					? { running: true }
+					: null,
+			),
+		{ timeout: 15_000, desc: "审阅作业进入运行中" },
+	);
+	assert.equal(
+		await win.evaluate(() => {
+			const bottom = document.querySelector(".rules-review-export-bar .rules-review-export-btn");
+			return bottom?.disabled === true && document.querySelector(".rules-review-export-top-btn") === null;
+		}),
+		true,
+		"运行中仅显示取消运行，底部导出按钮应禁用",
+	);
+	await waitUntil(() => (slowMock.requests.length >= beforeSlow + 1 ? { started: true } : null), {
+		timeout: 20_000,
+		desc: "慢速 mock 收到第一份文档请求",
+	});
+	assert.equal(await clickSelector(".rules-review-cancel-btn"), true, "「取消运行」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				(document.querySelector(".rules-review-confirm-text")?.textContent ?? "").includes("确认取消正在运行的审阅任务")
+					? { confirm: true }
+					: null,
+			),
+		{ timeout: 5_000, desc: "取消确认提示出现" },
+	);
+	assert.equal(await clickSelector(".rules-review-confirm-cancel"), true, "「确认取消」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const status = document.querySelector(".rules-review-job-head")?.getAttribute("data-job-status") ?? "";
+				const statuses = [...document.querySelectorAll(".rules-review-job-file")].map(
+					(el) => el.getAttribute("data-status") ?? "",
+				);
+				return status === "cancelled" && statuses.length === 2 && statuses.every((item) => item === "cancelled")
+					? { statuses }
+					: null;
+			}),
+		{ timeout: 20_000, desc: "作业与两份文档状态变为已取消" },
+	);
+	assert.equal(
+		slowMock.requests.length,
+		beforeSlow + 1,
+		`取消后不应发起剩余文档的请求，实际 ${slowMock.requests.length - beforeSlow}`,
+	);
+	assert.equal(
+		await win.evaluate(() => document.querySelector(".rules-review-job-title-row .rules-review-status-badge")?.textContent ?? ""),
+		"已取消",
+		"作业标题应显示已取消",
+	);
+	// 新建审阅需二次确认。
+	assert.equal(await clickSelector(".rules-review-new-job-btn"), true, "「新建审阅」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".rules-review-confirm-new-job") !== null ? { confirm: true } : null,
+			),
+		{ timeout: 8_000, desc: "新建审阅确认出现" },
+	);
+	assert.equal(await clickSelector(".rules-review-confirm-new-job"), true, "「确认新建」不可点");
+	await waitRulesPage(1);
+	await waitFileNames();
+});
+
+/* ── ⑧ 审计、会话与原文 ───────────────────────────────────────────── */
+await h.check("⑧ 审计不含引文 / 评论 / 建议 / 正文；不创建会话；不修改原文档", async () => {
+	const auditDir = auditLogDir();
+	const auditText = readdirSync(auditDir)
+		.filter((name) => name.endsWith(".jsonl"))
+		.map((name) => readFileSync(join(auditDir, name), "utf8"))
+		.join("\n");
+	assert.ok(auditText.includes("审阅规则包保存："), "审计应记录规则包保存");
+	assert.ok(auditText.includes("审阅规则包删除："), "审计应记录规则包删除");
+	assert.ok(auditText.includes("审阅报告导出："), "审计应记录报告导出");
+	for (const secret of [
+		VERIFIED_COMMENT,
+		VERIFIED_SUGGESTION,
+		IGNORED_COMMENT,
+		UNVERIFIED_COMMENT,
+		"付款周期为 90 日",
+		"合同总金额：1,234.50 元",
+		"检查付款节点、比例",
+	]) {
+		assert.equal(auditText.includes(secret), false, `审计不应包含引文 / 评论 / 建议 / 正文：${secret}`);
+	}
+	const sessionKeysAfter = await listSessionKeys();
+	assert.deepEqual(sessionKeysAfter, sessionKeysBefore, "审阅与导出不应创建会话或历史");
 	assert.equal(readFileSync(join(cwd, `${CONTRACT_NAME}.md`), "utf8"), ORIGINAL_A, "原 Markdown 文档应保持不变");
 	assert.equal(readFileSync(join(cwd, `${OTHER_NAME}.txt`), "utf8"), ORIGINAL_B, "原文本文件应保持不变");
+	assert.equal(
+		readFileSync(join(cwd, `${CORRUPT_NAME}.docx`), "utf8"),
+		ORIGINAL_CORRUPT,
+		"损坏文档应保持不变",
+	);
 });
 
 await h.app().close();
 await mock.close();
+if (slowMock !== undefined) await slowMock.close();
 await h.finish();
