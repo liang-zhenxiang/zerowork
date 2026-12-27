@@ -13145,6 +13145,12 @@ const IconExtractionDesk = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { 
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3.5 9h17M9 9v11M13.5 12.5h4M13.5 16h2.5" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M6.2 12.5h.01M6.2 16h.01" })
 ] });
+/* 审阅规则台：带勾选清单的文档 —— 「按规则逐条审阅」与资料抽取台的网格区分开。 */
+const IconRulesReview = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M7 3.5h9l3 3V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M16 3.5V7h3" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "m8 11.5 1.5 1.5 3-3M8 16h7" })
+] });
 /* 计划书行内动作：执行（实心三角）。「更多」复用上面的 IconMore。 */
 const IconPlay = (p) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { ...p, children: /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 5.5v13l11-6.5z", fill: "currentColor", stroke: "none" }) });
 const IconAlert = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
@@ -13410,6 +13416,7 @@ const NAV_ITEMS$1 = [
   { icon: IconBatchDocs, label: "批量文档", ready: true, view: "batch-docs" },
   { icon: IconTemplateStudio, label: "模板工坊", ready: true, view: "template-studio" },
   { icon: IconExtractionDesk, label: "资料抽取台", ready: true, view: "extraction-desk" },
+  { icon: IconRulesReview, label: "审阅规则台", ready: true, view: "rules-review" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13558,6 +13565,7 @@ function Sidebar({
   onOpenBatchDocs,
   onOpenTemplateStudio,
   onOpenExtractionDesk,
+  onOpenRulesReview,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -15023,6 +15031,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
         else if (label === "批量文档") onOpenBatchDocs();
         else if (label === "模板工坊") onOpenTemplateStudio();
         else if (label === "资料抽取台") onOpenExtractionDesk();
+        else if (label === "审阅规则台") onOpenRulesReview();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32756,6 +32765,43 @@ import {
 	schemaToDraft,
 	validateSchemaDraft
 } from "./extraction-core.js";
+// 文档审阅规则台的界面侧纯逻辑（#784）：文件筛选 / 规则包草稿校验 / 状态文案 /
+// 发现计数与筛选 / 事件归并 / 导出摘要都在 rules-review-core.js。
+import {
+	RULES_REVIEW_FINDING_FILTERS,
+	RULES_REVIEW_MAX_FILES,
+	RULES_REVIEW_MAX_RULES,
+	RULES_REVIEW_SEVERITIES,
+	RULES_REVIEW_STEPS,
+	RULES_REVIEW_TYPE_FILTERS,
+	applyRulesReviewEvent as applyRulesReviewEventUI,
+	canProceedStep1 as canProceedRulesReviewStep1,
+	fileStatusLabel as rulesFileStatusLabel,
+	fileStatusTone as rulesFileStatusTone,
+	filterFindings as filterRulesFindings,
+	filterRulesReviewFiles,
+	findingCounts as rulesFindingCounts,
+	findingStatusLabel as rulesFindingStatusLabel,
+	findingStatusTone as rulesFindingStatusTone,
+	formatRulesReviewBytes,
+	formatRulesReviewFileCounts,
+	formatRulesReviewFindingCounts,
+	jobProgressPercent as rulesJobProgressPercent,
+	jobSummaryText as rulesJobSummaryText,
+	newRuleDraft,
+	newRulesetDraft,
+	reviewRuleLabel,
+	ruleChips as rulesRuleChips,
+	rulesReviewExportSummary,
+	rulesReviewFileKind,
+	rulesReviewFileTypeLabel,
+	rulesReviewSelectionSummary,
+	rulesetToDraft as rulesetToDraftUI,
+	sampleToDraft as sampleToDraftUI,
+	severityLabel as rulesSeverityLabel,
+	severityTone as rulesSeverityTone,
+	validateRulesetDraft
+} from "./rules-review-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -82625,6 +82671,20 @@ function BatchDocsView({ cwd, seed, onSeedConsumed, onClose, onToast }) {
     return () => off?.();
   }, []);
 
+  // 作业刚建立 / 恢复时可能已有早到事件留在缓冲里：job 一就位就补上。
+  reactExports.useEffect(() => {
+    if (job === void 0) return;
+    const pending = pendingEventsRef.current.filter((event) => event?.jobId === job.id);
+    if (pending.length === 0) return;
+    pendingEventsRef.current = [];
+    setJob((prev) => {
+      if (prev === void 0 || prev.id !== job.id) return prev;
+      let next = prev;
+      for (const event of pending) next = applyRulesReviewEventUI(next, event);
+      return next;
+    });
+  }, [job === void 0 ? "" : job.id]);
+
   const loadedFiles = filesState?.ok === true ? filesState.files : [];
   const visibleFiles = filterBatchFiles(loadedFiles, { query, typeFilter });
   const selectedCount = selected.size;
@@ -85891,6 +85951,1166 @@ function ExtractionDeskView({ cwd, onClose, onToast }) {
   });
 }
 
+/* ── 文档审阅规则台（#784）：三步工作台（选文档与规则包 / 确认并运行 / 审阅与导出）──
+ * 纯逻辑（筛选 / 规则包草稿校验 / 状态文案 / 发现计数与筛选 / 事件归并 / 导出摘要）
+ * 在 rules-review-core.js；这里只负责摆位置与接线。所有失败都显示可读文案。
+ * 审阅走一次性无工具内存宿主：没有模型时给出可读原因且不创建作业。
+ */
+const rulesReviewJsx = jsxRuntimeExports.jsx;
+const rulesReviewJsxs = jsxRuntimeExports.jsxs;
+
+function RulesReviewView({ cwd, onClose, onToast }) {
+  const [filesState, setFilesState] = reactExports.useState(void 0);
+  const [rulesetState, setRulesetState] = reactExports.useState(void 0);
+  const [query, setQuery] = reactExports.useState("");
+  const [typeFilter, setTypeFilter] = reactExports.useState("all");
+  const [selected, setSelected] = reactExports.useState(() => /* @__PURE__ */ new Set());
+  const [selectionNotice, setSelectionNotice] = reactExports.useState("");
+  const [chosenRuleset, setChosenRuleset] = reactExports.useState(void 0);
+  const [rulesetNotice, setRulesetNotice] = reactExports.useState("");
+  const [editorDraft, setEditorDraft] = reactExports.useState(void 0);
+  const [editorError, setEditorError] = reactExports.useState(void 0);
+  const [editorSaving, setEditorSaving] = reactExports.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState("");
+  const [deleteBusy, setDeleteBusy] = reactExports.useState(false);
+  const [step, setStep] = reactExports.useState(1);
+  const [extraInstruction, setExtraInstruction] = reactExports.useState("");
+  const [startError, setStartError] = reactExports.useState("");
+  const [starting, setStarting] = reactExports.useState(false);
+  const [job, setJob] = reactExports.useState(void 0);
+  const [findingFilter, setFindingFilter] = reactExports.useState("all");
+  const [includedBusy, setIncludedBusy] = reactExports.useState(false);
+  const [actionBusy, setActionBusy] = reactExports.useState(false);
+  const [confirmCancel, setConfirmCancel] = reactExports.useState(false);
+  const [confirmNewJob, setConfirmNewJob] = reactExports.useState(false);
+  const [outputDir, setOutputDir] = reactExports.useState("审阅报告");
+  const [exporting, setExporting] = reactExports.useState(false);
+  const [exportError, setExportError] = reactExports.useState("");
+  const [exportResult, setExportResult] = reactExports.useState(void 0);
+  const [reviewNotice, setReviewNotice] = reactExports.useState("");
+  const pendingEventsRef = reactExports.useRef([]);
+
+  const loadFiles = reactExports.useCallback(async () => {
+    setFilesState(void 0);
+    try {
+      const res = await window.kami.reviewListFiles?.();
+      if (res?.ok === true) {
+        const list = Array.isArray(res.files) ? res.files : [];
+        setFilesState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          files: list,
+          truncated: res.truncated === true,
+          skipped: Number.isInteger(res.skipped) && res.skipped >= 0 ? res.skipped : 0
+        });
+        setSelected((prev) => {
+          if (prev.size === 0) return prev;
+          const existing = new Set(list.map((file) => file?.path));
+          const next = new Set([...prev].filter((path) => existing.has(path)));
+          return next.size === prev.size ? prev : next;
+        });
+      } else {
+        setFilesState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区文档失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setFilesState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const loadRulesets = reactExports.useCallback(async () => {
+    setRulesetState(void 0);
+    try {
+      const res = await window.kami.reviewListRulesets?.();
+      if (res?.ok === true) {
+        setRulesetState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          rulesets: Array.isArray(res.rulesets) ? res.rulesets : [],
+          samples: Array.isArray(res.samples) ? res.samples : [],
+          unloaded: Array.isArray(res.unloaded) ? res.unloaded : []
+        });
+      } else {
+        setRulesetState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取审阅规则包失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setRulesetState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const syncJob = reactExports.useCallback(async (jobId) => {
+    try {
+      const res = await window.kami.reviewState?.({ jobId });
+      if (res?.ok === true && res.job !== null && res.job !== void 0) {
+        setJob((prev) => prev !== void 0 && prev.id === res.job.id ? res.job : prev);
+      }
+    } catch {
+      // 同步失败不覆盖界面已有状态；下一次事件或手动操作会纠正。
+    }
+  }, []);
+
+  reactExports.useEffect(() => {
+    setFilesState(void 0);
+    setRulesetState(void 0);
+    setQuery("");
+    setTypeFilter("all");
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setChosenRuleset(void 0);
+    setRulesetNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setEditorSaving(false);
+    setConfirmDeleteId("");
+    setDeleteBusy(false);
+    setStep(1);
+    setExtraInstruction("");
+    setStartError("");
+    setStarting(false);
+    setJob(void 0);
+    setFindingFilter("all");
+    setIncludedBusy(false);
+    setActionBusy(false);
+    setConfirmCancel(false);
+    setConfirmNewJob(false);
+    setOutputDir("审阅报告");
+    setExporting(false);
+    setExportError("");
+    setExportResult(void 0);
+    setReviewNotice("");
+    pendingEventsRef.current = [];
+    void loadFiles();
+    void loadRulesets();
+    void (async () => {
+      try {
+        const res = await window.kami.reviewState?.();
+        if (res?.ok === true && res.job !== null && res.job !== void 0) {
+          setJob(res.job);
+          setStep(3);
+        }
+      } catch {
+        // 恢复失败不阻塞新任务：留在第 1 步让用户照常开始。
+      }
+    })();
+  }, [cwd, loadFiles, loadRulesets]);
+
+  reactExports.useEffect(() => {
+    const off = window.kami.onReviewEvent?.((event) => {
+      if (event === null || typeof event !== "object") return;
+      const buffer = pendingEventsRef.current;
+      buffer.push(event);
+      if (buffer.length > 400) buffer.shift();
+      setJob((prev) => {
+        if (prev === void 0) return prev;
+        return applyRulesReviewEventUI(prev, event);
+      });
+    });
+    return () => off?.();
+  }, []);
+
+  const loadedFiles = filesState?.ok === true ? filesState.files : [];
+  const visibleFiles = filterRulesReviewFiles(loadedFiles, { query, typeFilter });
+  const savedRulesets = rulesetState?.ok === true ? rulesetState.rulesets : [];
+  const sampleRulesets = rulesetState?.ok === true ? rulesetState.samples : [];
+  const unloadedRulesets = rulesetState?.ok === true ? rulesetState.unloaded : [];
+  const selectedCount = selected.size;
+  const step1Check = canProceedRulesReviewStep1({ selectedCount, ruleset: chosenRuleset });
+
+  const toggleSelected = (path) => {
+    if (selected.has(path)) {
+      const next = new Set(selected);
+      next.delete(path);
+      setSelected(next);
+      setSelectionNotice("");
+      return;
+    }
+    if (selected.size >= RULES_REVIEW_MAX_FILES) {
+      setSelectionNotice(`最多选择 ${RULES_REVIEW_MAX_FILES} 份文档，已选满。`);
+      return;
+    }
+    const next = new Set(selected);
+    next.add(path);
+    setSelected(next);
+    setSelectionNotice("");
+  };
+
+  const selectVisibleFiles = () => {
+    const next = new Set(selected);
+    let skipped = 0;
+    for (const file of visibleFiles) {
+      if (next.has(file.path)) continue;
+      if (next.size >= RULES_REVIEW_MAX_FILES) {
+        skipped += 1;
+        continue;
+      }
+      next.add(file.path);
+    }
+    setSelected(next);
+    setSelectionNotice(skipped > 0 ? `最多选择 ${RULES_REVIEW_MAX_FILES} 份文档，还有 ${skipped} 份未选中。` : "");
+  };
+
+  const clearSelection = () => {
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+  };
+
+  const cloneRulesetForChoice = (ruleset) => ({
+    ...(typeof ruleset.id === "string" && ruleset.id !== "" ? { id: ruleset.id } : {}),
+    name: ruleset.name,
+    description: typeof ruleset.description === "string" ? ruleset.description : "",
+    instruction: typeof ruleset.instruction === "string" ? ruleset.instruction : "",
+    rules: Array.isArray(ruleset.rules) ? ruleset.rules.map((rule) => ({ ...rule })) : []
+  });
+
+  const chooseSavedRuleset = (ruleset) => {
+    setChosenRuleset(cloneRulesetForChoice(ruleset));
+    setRulesetNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const applySample = (sample) => {
+    const draft = sampleToDraftUI(sample);
+    setChosenRuleset({
+      name: draft.name,
+      description: draft.description,
+      instruction: draft.instruction,
+      rules: draft.rules.map((rule) => ({ ...rule }))
+    });
+    setRulesetNotice(`已套用示例「${draft.name}」；可直接下一步，或点「修改当前规则包」后保存为工作区规则包。`);
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const openNewEditor = () => {
+    setEditorDraft(newRulesetDraft());
+    setEditorError(void 0);
+    setRulesetNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditEditor = (ruleset) => {
+    setEditorDraft(rulesetToDraftUI(ruleset));
+    setEditorError(void 0);
+    setRulesetNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditChosen = () => {
+    if (chosenRuleset === void 0) return;
+    setEditorDraft(rulesetToDraftUI(chosenRuleset));
+    setEditorError(void 0);
+    setRulesetNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const updateEditor = (patch) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : { ...prev, ...patch });
+    setEditorError(void 0);
+  };
+
+  const updateEditorRule = (index, patch) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : {
+      ...prev,
+      rules: prev.rules.map((rule, ruleIndex) => ruleIndex === index ? { ...rule, ...patch } : rule)
+    });
+    setEditorError(void 0);
+  };
+
+  const addEditorRule = () => {
+    if (editorDraft === void 0) return;
+    if (editorDraft.rules.length >= RULES_REVIEW_MAX_RULES) {
+      setEditorError({ message: `审阅规则最多 ${RULES_REVIEW_MAX_RULES} 条（当前 ${editorDraft.rules.length} 条）` });
+      return;
+    }
+    setEditorDraft({ ...editorDraft, rules: [...editorDraft.rules, newRuleDraft()] });
+    setEditorError(void 0);
+  };
+
+  const removeEditorRule = (index) => {
+    if (editorDraft === void 0 || editorDraft.rules.length <= 1) return;
+    setEditorDraft({
+      ...editorDraft,
+      rules: editorDraft.rules.filter((_, ruleIndex) => ruleIndex !== index)
+    });
+    setEditorError(void 0);
+  };
+
+  const saveEditor = async () => {
+    if (editorDraft === void 0 || editorSaving) return;
+    const checked = validateRulesetDraft(editorDraft);
+    if (!checked.ok) {
+      setEditorError({
+        message: checked.message,
+        ruleIndex: Number.isInteger(checked.ruleIndex) ? checked.ruleIndex : void 0
+      });
+      return;
+    }
+    setEditorSaving(true);
+    setEditorError(void 0);
+    try {
+      const res = await window.kami.reviewSaveRuleset(checked.payload);
+      if (res?.ok === true && res.ruleset !== void 0 && res.ruleset !== null) {
+        const saved = res.ruleset;
+        setEditorDraft(void 0);
+        setChosenRuleset(cloneRulesetForChoice(saved));
+        setRulesetNotice("");
+        onToast?.(`已保存审阅规则包：${saved.name}`, "success");
+        await loadRulesets();
+      } else {
+        setEditorError({
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "保存审阅规则包失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setEditorError({ message: errorText(error) });
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  const deleteRulesetItem = async (id) => {
+    if (deleteBusy) return;
+    setDeleteBusy(true);
+    setRulesetNotice("");
+    try {
+      const res = await window.kami.reviewDeleteRuleset({ id });
+      if (res?.ok === true) {
+        setConfirmDeleteId("");
+        onToast?.("已删除审阅规则包（已导出的报告不受影响）", "success");
+        if (chosenRuleset !== void 0 && chosenRuleset.id === id) setChosenRuleset(void 0);
+        await loadRulesets();
+      } else {
+        setConfirmDeleteId("");
+        setRulesetNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "删除审阅规则包失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmDeleteId("");
+      setRulesetNotice(errorText(error));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const goToStepTwo = () => {
+    if (!step1Check.ok) {
+      setRulesetNotice(step1Check.message);
+      return;
+    }
+    setExtraInstruction("");
+    setStartError("");
+    setStep(2);
+  };
+
+  const startJob = async () => {
+    if (starting || chosenRuleset === void 0) return;
+    const check = canProceedRulesReviewStep1({ selectedCount, ruleset: chosenRuleset });
+    if (!check.ok) {
+      setStartError(check.message);
+      return;
+    }
+    const orderedSelectedPaths = loadedFiles
+      .filter((file) => selected.has(file.path))
+      .map((file) => file.path);
+    setStarting(true);
+    setStartError("");
+    try {
+      const res = await window.kami.reviewStart({
+        paths: orderedSelectedPaths,
+        ruleset: {
+          name: chosenRuleset.name,
+          description: chosenRuleset.description ?? "",
+          instruction: chosenRuleset.instruction ?? "",
+          rules: chosenRuleset.rules
+        },
+        instruction: extraInstruction
+      });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        pendingEventsRef.current = pendingEventsRef.current.filter((event) => event?.jobId === res.jobId);
+        let nextJob = res.job;
+        for (const event of pendingEventsRef.current) nextJob = applyRulesReviewEventUI(nextJob, event);
+        pendingEventsRef.current = [];
+        setJob(nextJob);
+        setStep(3);
+        setFindingFilter("all");
+        setIncludedBusy(false);
+        setActionBusy(false);
+        setConfirmCancel(false);
+        setConfirmNewJob(false);
+        setOutputDir("审阅报告");
+        setExporting(false);
+        setExportError("");
+        setExportResult(void 0);
+        setReviewNotice("");
+        return;
+      }
+      setStartError(
+        typeof res?.message === "string" && res.message !== ""
+          ? res.message
+          : "开始审阅失败，请稍后重试。"
+      );
+    } catch (error) {
+      setStartError(errorText(error));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const cancelJob = async () => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setReviewNotice("");
+    try {
+      const res = await window.kami.reviewCancel({ jobId: job.id });
+      setConfirmCancel(false);
+      if (res?.ok === true) {
+        setReviewNotice("已请求取消，正在中断当前文档…");
+        await syncJob(job.id);
+      } else {
+        setReviewNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "取消失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmCancel(false);
+      setReviewNotice(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const toggleFinding = async (fileIndex, findingIndex, included) => {
+    if (job === void 0 || includedBusy || job.status === "running") return;
+    const currentIncluded =
+      job.files?.[fileIndex]?.findings?.[findingIndex]?.included !== false;
+    if (currentIncluded === included) return;
+    setIncludedBusy(true);
+    setReviewNotice("");
+    try {
+      const res = await window.kami.reviewSetFindingIncluded({ jobId: job.id, fileIndex, findingIndex, included });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        setJob(res.job);
+      } else {
+        setReviewNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "更新采纳状态失败，请重试。");
+      }
+    } catch (error) {
+      setReviewNotice(errorText(error));
+    } finally {
+      setIncludedBusy(false);
+    }
+  };
+
+  const exportReport = async () => {
+    if (job === void 0 || exporting || job.status === "running") return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const res = await window.kami.reviewExport({ jobId: job.id, outputDir });
+      if (res?.ok === true) {
+        setExportResult(res);
+        onToast?.(`已导出审阅报告：${res.fileName}`, "success");
+      } else {
+        const message = typeof res?.message === "string" && res.message !== "" ? res.message : "导出审阅报告失败，请重试。";
+        setExportResult(void 0);
+        setExportError(message);
+        onToast?.(`导出审阅报告失败：${message}`, "error");
+      }
+    } catch (error) {
+      const message = errorText(error);
+      setExportResult(void 0);
+      setExportError(message);
+      onToast?.(`导出审阅报告失败：${message}`, "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const startNewJob = () => {
+    setJob(void 0);
+    setStep(1);
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setFindingFilter("all");
+    setIncludedBusy(false);
+    setActionBusy(false);
+    setConfirmCancel(false);
+    setConfirmNewJob(false);
+    setOutputDir("审阅报告");
+    setExporting(false);
+    setExportError("");
+    setExportResult(void 0);
+    setReviewNotice("");
+    setStartError("");
+    setExtraInstruction("");
+    void loadFiles();
+  };
+
+  const stepsHead = rulesReviewJsxs("ol", {
+    className: "rules-review-steps",
+    "aria-label": "审阅规则台步骤",
+    children: RULES_REVIEW_STEPS.map((item) => {
+      const current = step === item.id;
+      const done = step > item.id;
+      return rulesReviewJsxs("li", {
+        className: `rules-review-step${current ? " rules-review-step-current" : ""}${done ? " rules-review-step-done" : ""}`,
+        "aria-current": current ? "step" : void 0,
+        children: [
+          rulesReviewJsx("span", { className: "rules-review-step-no", children: done ? rulesReviewJsx(IconCheck, { size: 12 }) : item.id }),
+          rulesReviewJsx("span", { className: "rules-review-step-label", children: item.label }),
+          done ? rulesReviewJsx("span", { className: "sr-only", children: "已完成" }) : null
+        ]
+      }, item.id);
+    })
+  });
+
+  const renderFileTypeBadge = (file) => {
+    const kind = rulesReviewFileKind(file);
+    return rulesReviewJsx("span", {
+      className: `rules-review-file-type rules-review-file-type-${kind}`,
+      children: rulesReviewFileTypeLabel(file)
+    });
+  };
+
+  const renderRulesetCard = (ruleset) => {
+    const chips = rulesRuleChips(ruleset.rules, 4);
+    const isChosen = chosenRuleset !== void 0 && typeof chosenRuleset.id === "string" && chosenRuleset.id === ruleset.id;
+    const confirming = confirmDeleteId === ruleset.id;
+    return rulesReviewJsxs("article", {
+      className: `rules-review-ruleset-card${isChosen ? " rules-review-ruleset-card-selected" : ""}`,
+      "data-ruleset-id": ruleset.id,
+      children: [
+        rulesReviewJsxs("div", { className: "rules-review-card-head", children: [
+          rulesReviewJsx("h3", { className: "rules-review-ruleset-name", children: ruleset.name || ruleset.id }),
+          rulesReviewJsx("span", { className: "rules-review-card-meta", children: `${Array.isArray(ruleset.rules) ? ruleset.rules.length : 0} 条规则` })
+        ] }),
+        typeof ruleset.description === "string" && ruleset.description !== ""
+          ? rulesReviewJsx("p", { className: "rules-review-ruleset-desc", children: ruleset.description })
+          : rulesReviewJsx("p", { className: "rules-review-ruleset-desc rules-review-ruleset-desc-empty", children: "未填写描述" }),
+        rulesReviewJsxs("div", { className: "rules-review-rule-chips", children: chips.labels.length === 0
+          ? [rulesReviewJsx("span", { className: "rules-review-rule-chip rules-review-rule-chip-muted", children: "没有规则" }, "none")]
+          : [
+              ...chips.labels.map((label, index) => rulesReviewJsx("span", { className: "rules-review-rule-chip", children: label }, `${index}-${label}`)),
+              chips.extra > 0 ? rulesReviewJsx("span", { className: "rules-review-rule-chip rules-review-rule-chip-more", children: `+${chips.extra}` }, "more") : null
+            ] }),
+        rulesReviewJsx("div", { className: "rules-review-ruleset-actions", children: confirming
+          ? [
+              rulesReviewJsx("span", { className: "rules-review-confirm-text", role: "status", children: "确认删除这个规则包？" }),
+              rulesReviewJsx("button", { type: "button", className: "mini-btn danger rules-review-confirm-delete", disabled: deleteBusy, onClick: () => void deleteRulesetItem(ruleset.id), children: deleteBusy ? "删除中…" : "确认删除" }),
+              rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: deleteBusy, onClick: () => setConfirmDeleteId(""), children: "取消" })
+            ]
+          : [
+              isChosen
+                ? rulesReviewJsxs("span", { className: "rules-review-ruleset-chosen-badge", role: "status", children: [rulesReviewJsx(IconCheck, { size: 13 }), "当前选用"] })
+                : rulesReviewJsx("button", { type: "button", className: "primary-btn rules-review-ruleset-use", onClick: () => chooseSavedRuleset(ruleset), children: "使用" }),
+              rulesReviewJsx("button", { type: "button", className: "mini-btn rules-review-ruleset-edit", onClick: () => openEditEditor(ruleset), children: "编辑" }),
+              rulesReviewJsx("button", { type: "button", className: "mini-btn danger rules-review-ruleset-delete", onClick: () => setConfirmDeleteId(ruleset.id), children: "删除" })
+            ] })
+      ]
+    });
+  };
+
+  const renderSampleCard = (sample) => {
+    const chips = rulesRuleChips(sample.rules, 4);
+    return rulesReviewJsxs("article", {
+      className: "rules-review-sample-card",
+      "data-sample-key": sample.key,
+      children: [
+        rulesReviewJsxs("div", { className: "rules-review-card-head", children: [
+          rulesReviewJsxs("div", { className: "rules-review-sample-title", children: [
+            rulesReviewJsx("span", { className: "rules-review-sample-tag", children: "示例" }),
+            rulesReviewJsx("h3", { className: "rules-review-sample-name", children: sample.name })
+          ] }),
+          rulesReviewJsx("span", { className: "rules-review-card-meta", children: `${Array.isArray(sample.rules) ? sample.rules.length : 0} 条规则` })
+        ] }),
+        rulesReviewJsx("p", { className: "rules-review-ruleset-desc", children: sample.description }),
+        rulesReviewJsxs("div", { className: "rules-review-rule-chips", children: [
+          ...chips.labels.map((label, index) => rulesReviewJsx("span", { className: "rules-review-rule-chip", children: label }, index)),
+          chips.extra > 0 ? rulesReviewJsx("span", { className: "rules-review-rule-chip rules-review-rule-chip-more", children: `+${chips.extra}` }, "more") : null
+        ] }),
+        rulesReviewJsx("div", { className: "rules-review-sample-actions", children: rulesReviewJsx("button", {
+          type: "button",
+          className: "mini-btn rules-review-sample-apply",
+          onClick: () => applySample(sample),
+          children: "套用示例"
+        }) })
+      ]
+    });
+  };
+
+  const renderRulesetEditor = () => {
+    if (editorDraft === void 0) return null;
+    return rulesReviewJsxs("section", {
+      className: "rules-review-card rules-review-ruleset-editor",
+      "data-rules-review-editor": true,
+      children: [
+        rulesReviewJsxs("div", { className: "rules-review-card-head", children: [
+          rulesReviewJsx("h2", { className: "rules-review-card-title", children: editorDraft.mode === "edit" && editorDraft.id !== "" ? "编辑审阅规则包" : "新建审阅规则包" }),
+          rulesReviewJsx("button", { type: "button", className: "mini-btn", onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" })
+        ] }),
+        rulesReviewJsxs("div", { className: "rules-review-form-grid", children: [
+          rulesReviewJsxs("div", { className: "field", children: [
+            rulesReviewJsxs("label", { className: "field-label", htmlFor: "rules-review-name", children: ["规则包名称", rulesReviewJsx("span", { className: "rules-review-required", children: " *" })] }),
+            rulesReviewJsx("input", {
+              id: "rules-review-name",
+              className: "rules-review-input",
+              type: "text",
+              value: editorDraft.name,
+              placeholder: "例如：合同风险审阅",
+              onChange: (event) => updateEditor({ name: event.currentTarget.value })
+            })
+          ] }),
+          rulesReviewJsxs("div", { className: "field", children: [
+            rulesReviewJsx("label", { className: "field-label", htmlFor: "rules-review-description", children: "描述（可选）" }),
+            rulesReviewJsx("input", {
+              id: "rules-review-description",
+              className: "rules-review-input",
+              type: "text",
+              value: editorDraft.description,
+              placeholder: "一句话说明这个规则包检查什么",
+              onChange: (event) => updateEditor({ description: event.currentTarget.value })
+            })
+          ] }),
+          rulesReviewJsxs("div", { className: "field rules-review-form-wide", children: [
+            rulesReviewJsx("label", { className: "field-label", htmlFor: "rules-review-instruction", children: "补充说明（可选）" }),
+            rulesReviewJsx("textarea", {
+              id: "rules-review-instruction",
+              className: "rules-review-input rules-review-textarea",
+              rows: 3,
+              value: editorDraft.instruction,
+              placeholder: "给模型的总体审阅口径，例如：只报告确实存在的问题",
+              onChange: (event) => updateEditor({ instruction: event.currentTarget.value })
+            })
+          ] })
+        ] }),
+        rulesReviewJsxs("div", { className: "rules-review-rule-editor", children: [
+          rulesReviewJsxs("p", { className: "rules-review-rule-editor-title", children: [`审阅规则（${editorDraft.rules.length} 条，上限 ${RULES_REVIEW_MAX_RULES}）`] }),
+          rulesReviewJsx("div", { className: "rules-review-rule-rows", children: editorDraft.rules.map((rule, index) => {
+            const invalid = editorError !== void 0 && editorError.ruleIndex === index;
+            return rulesReviewJsxs("div", {
+              className: `rules-review-rule-row${invalid ? " rules-review-rule-row-invalid" : ""}`,
+              "data-rule-index": index,
+              children: [
+                rulesReviewJsx("input", {
+                  className: "rules-review-input rules-review-rule-id",
+                  type: "text",
+                  value: rule.id,
+                  placeholder: "id（英文字母/数字/_）",
+                  "aria-label": `第 ${index + 1} 条规则的 id`,
+                  "aria-invalid": invalid ? "true" : void 0,
+                  onChange: (event) => updateEditorRule(index, { id: event.currentTarget.value })
+                }),
+                rulesReviewJsx("input", {
+                  className: "rules-review-input rules-review-rule-title-input",
+                  type: "text",
+                  value: rule.title,
+                  placeholder: "显示标题（可选）",
+                  "aria-label": `第 ${index + 1} 条规则的标题`,
+                  onChange: (event) => updateEditorRule(index, { title: event.currentTarget.value })
+                }),
+                rulesReviewJsx("select", {
+                  className: "rules-review-select rules-review-rule-severity",
+                  value: rule.severity,
+                  "aria-label": `第 ${index + 1} 条规则的严重级别`,
+                  onChange: (event) => updateEditorRule(index, { severity: event.currentTarget.value }),
+                  children: RULES_REVIEW_SEVERITIES.map((entry) => rulesReviewJsx("option", { value: entry.id, children: entry.label }, entry.id))
+                }),
+                rulesReviewJsx("input", {
+                  className: "rules-review-input rules-review-rule-instruction-input",
+                  type: "text",
+                  value: rule.instruction,
+                  placeholder: "这一条要检查什么（必填）",
+                  "aria-label": `第 ${index + 1} 条规则的审阅口径`,
+                  "aria-invalid": invalid ? "true" : void 0,
+                  onChange: (event) => updateEditorRule(index, { instruction: event.currentTarget.value })
+                }),
+                rulesReviewJsx("button", {
+                  type: "button",
+                  className: "mini-btn danger rules-review-remove-rule",
+                  disabled: editorDraft.rules.length <= 1,
+                  onClick: () => removeEditorRule(index),
+                  children: "删除"
+                }),
+                invalid ? rulesReviewJsx("p", { className: "rules-review-inline-error", role: "alert", children: editorError.message }) : null
+              ]
+            }, index);
+          }) }),
+          rulesReviewJsx("button", { type: "button", className: "mini-btn rules-review-add-rule", onClick: addEditorRule, children: "添加规则" })
+        ] }),
+        editorError !== void 0 && editorError.ruleIndex === void 0
+          ? rulesReviewJsx("div", { className: "rules-review-error-box", role: "alert", children: editorError.message })
+          : null,
+        rulesReviewJsxs("div", { className: "rules-review-step-actions", children: [
+          rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: editorSaving, onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" }),
+          rulesReviewJsx("button", { type: "button", className: "primary-btn rules-review-ruleset-save", disabled: editorSaving, onClick: () => void saveEditor(), children: editorSaving ? "保存中…" : "保存规则包" })
+        ] })
+      ]
+    });
+  };
+
+  const filesPanel = rulesReviewJsxs("section", { className: "rules-review-card rules-review-files-card", children: [
+    rulesReviewJsxs("div", { className: "rules-review-card-head", children: [
+      rulesReviewJsxs("h2", { className: "rules-review-card-title", children: ["工作区文档", rulesReviewJsx("span", { className: "rules-review-count", children: loadedFiles.length })] }),
+      rulesReviewJsx("span", { className: "rules-review-card-meta", children: "支持 PDF / Word / Markdown / 文本" })
+    ] }),
+    rulesReviewJsxs("div", { className: "rules-review-toolbar", children: [
+      rulesReviewJsxs("div", { className: "rules-review-search", children: [
+        rulesReviewJsx(IconSearch, { size: 15 }),
+        rulesReviewJsx("input", {
+          className: "rules-review-search-input",
+          type: "text",
+          value: query,
+          placeholder: "搜索文档名称或路径…",
+          "aria-label": "搜索文档",
+          onChange: (event) => setQuery(event.currentTarget.value)
+        })
+      ] }),
+      rulesReviewJsx("div", { className: "seg-toggle rules-review-type-filter", role: "group", "aria-label": "文档类型筛选", children: RULES_REVIEW_TYPE_FILTERS.map((item) => rulesReviewJsx("button", {
+        type: "button",
+        className: `seg-toggle-btn${typeFilter === item.id ? " seg-toggle-active" : ""}`,
+        "aria-pressed": typeFilter === item.id,
+        title: item.id === "text" ? "包含 Markdown（.md / .markdown）与纯文本（.txt）" : void 0,
+        onClick: () => setTypeFilter(item.id),
+        children: item.label
+      }, item.id)) })
+    ] }),
+    selectionNotice !== ""
+      ? rulesReviewJsx("p", { className: "rules-review-notice rules-review-notice-warn", role: "status", children: selectionNotice })
+      : null,
+    filesState === void 0
+      ? rulesReviewJsx(LoadingState, { text: "正在读取工作区文档…" })
+      : filesState.ok !== true
+        ? rulesReviewJsxs("div", { className: "rules-review-empty-wrap", children: [
+            rulesReviewJsx(ErrorState, { message: filesState.message, onRetry: () => void loadFiles() }),
+            filesState.reason === "no-workspace"
+              ? rulesReviewJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开审阅规则台。" })
+              : null
+          ] })
+        : visibleFiles.length === 0
+          ? rulesReviewJsx(EmptyState, {
+              title: loadedFiles.length === 0 ? "还没有可审阅的文档" : "没有匹配的文档",
+              description: loadedFiles.length === 0
+                ? "把 .pdf / .docx / .md / .markdown / .txt 文档放进工作区后重试；也可以刷新列表。"
+                : "换个关键词或类型筛选，或清空搜索。"
+            })
+          : rulesReviewJsx("div", { className: "rules-review-file-list", role: "group", "aria-label": "可审阅文档", children: visibleFiles.map((file) => {
+              const checked = selected.has(file.path);
+              return rulesReviewJsxs("label", {
+                className: `rules-review-file-row${checked ? " rules-review-file-row-selected" : ""}`,
+                "data-path": file.path,
+                children: [
+                  rulesReviewJsx("input", {
+                    type: "checkbox",
+                    checked,
+                    "aria-label": `选择 ${file.name ?? file.path}`,
+                    onChange: () => toggleSelected(file.path)
+                  }),
+                  renderFileTypeBadge(file),
+                  rulesReviewJsxs("span", { className: "rules-review-file-main", children: [
+                    rulesReviewJsx("span", { className: "rules-review-file-name", children: file.name ?? file.path }),
+                    typeof file.path === "string" && file.path !== file.name
+                      ? rulesReviewJsx("span", { className: "rules-review-file-path", children: file.path })
+                      : null
+                  ] }),
+                  rulesReviewJsx("span", { className: "rules-review-file-meta", children: formatRulesReviewBytes(file.size) })
+                ]
+              }, file.path);
+            }) }),
+    filesState?.ok === true && filesState.truncated
+      ? rulesReviewJsx("p", { className: "field-hint", children: "文档数量较多，仅列出前 200 份；可在搜索框里缩小范围。" })
+      : null,
+    rulesReviewJsxs("div", { className: "rules-review-files-foot", children: [
+      rulesReviewJsx("span", { className: "rules-review-selection-count", children: `已选 ${selectedCount} 份（上限 ${RULES_REVIEW_MAX_FILES}）` }),
+      rulesReviewJsxs("div", { className: "rules-review-files-foot-ops", children: [
+        rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: visibleFiles.length === 0, onClick: selectVisibleFiles, children: "全选可见" }),
+        rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: selectedCount === 0, onClick: clearSelection, children: "清空" })
+      ] })
+    ] })
+  ] });
+
+  const rulesetsPanel = rulesReviewJsxs("section", { className: "rules-review-card rules-review-rulesets-card", children: [
+    rulesReviewJsxs("div", { className: "rules-review-card-head", children: [
+      rulesReviewJsxs("h2", { className: "rules-review-card-title", children: ["审阅规则包", rulesReviewJsx("span", { className: "rules-review-count", children: savedRulesets.length })] }),
+      rulesReviewJsx("button", { type: "button", className: "mini-btn rules-review-new-ruleset-btn", onClick: openNewEditor, children: "新建规则包" })
+    ] }),
+    rulesetNotice !== ""
+      ? rulesReviewJsx("p", { className: "rules-review-notice", role: "status", children: rulesetNotice })
+      : null,
+    unloadedRulesets.length > 0
+      ? rulesReviewJsxs("div", { className: "rules-review-notice rules-review-notice-warn", children: [
+          rulesReviewJsx("p", { children: `有 ${unloadedRulesets.length} 个规则包文件未能加载（其余规则包照常可用）：` }),
+          ...unloadedRulesets.map((item, index) => rulesReviewJsx("p", { className: "rules-review-unloaded-row", children: `${item.fileName}：${item.message}` }, index))
+        ] })
+      : null,
+    rulesetState === void 0
+      ? rulesReviewJsx(LoadingState, { text: "正在读取审阅规则包…" })
+      : rulesetState.ok !== true
+        ? rulesReviewJsxs("div", { className: "rules-review-empty-wrap", children: [
+            rulesReviewJsx(ErrorState, { message: rulesetState.message, onRetry: () => void loadRulesets() }),
+            rulesetState.reason === "no-workspace"
+              ? rulesReviewJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开审阅规则台。" })
+              : null
+          ] })
+        : rulesReviewJsxs(jsxRuntimeExports.Fragment, { children: [
+            renderRulesetEditor(),
+            chosenRuleset !== void 0 && !(typeof chosenRuleset.id === "string" && chosenRuleset.id !== "" && savedRulesets.some((item) => item?.id === chosenRuleset.id))
+              ? rulesReviewJsxs("div", { className: "rules-review-chosen-bar", children: [
+                  rulesReviewJsxs("div", { className: "rules-review-chosen-main", children: [
+                    rulesReviewJsx("span", { className: "rules-review-chosen-label", children: "当前规则包" }),
+                    rulesReviewJsx("span", { className: "rules-review-chosen-name", children: chosenRuleset.name }),
+                    rulesReviewJsx("span", { className: "rules-review-card-meta", children: `${Array.isArray(chosenRuleset.rules) ? chosenRuleset.rules.length : 0} 条规则` })
+                  ] }),
+                  rulesReviewJsx("button", { type: "button", className: "mini-btn rules-review-edit-chosen", onClick: openEditChosen, children: "修改当前规则包" })
+                ] })
+              : null,
+            savedRulesets.length === 0
+              ? rulesReviewJsx("p", { className: "rules-review-empty-note", children: "工作区里还没有保存的规则包；可以套用下面的内置示例，或新建一个规则包。" })
+              : rulesReviewJsx("div", { className: "rules-review-ruleset-list", children: savedRulesets.map(renderRulesetCard) }),
+            rulesReviewJsxs("section", { className: "rules-review-samples", "aria-label": "内置示例规则包", children: [
+              rulesReviewJsx("h3", { className: "rules-review-samples-title", children: "内置示例" }),
+              rulesReviewJsx("p", { className: "field-hint", children: "示例只读展示：点击「套用示例」直接使用；如需保存为工作区规则包，套用后点「修改当前规则包」再保存。" }),
+              rulesReviewJsx("div", { className: "rules-review-sample-list", children: sampleRulesets.map(renderSampleCard) })
+            ] })
+          ] })
+  ] });
+
+  const stepOneContent = rulesReviewJsxs(jsxRuntimeExports.Fragment, { children: [
+    rulesReviewJsx("p", { className: "rules-review-intro", children: "选工作区里的文档与一个审阅规则包：模型逐份按规则找问题并给出原文引文，核对后可逐条采纳或忽略并导出审阅报告。一次最多 20 份文档。" }),
+    rulesReviewJsxs("div", { className: "rules-review-step1-grid", children: [filesPanel, rulesetsPanel] }),
+    rulesReviewJsxs("div", { className: "rules-review-footer-bar", children: [
+      rulesReviewJsxs("div", { className: "rules-review-footer-main", children: [
+        rulesReviewJsx("span", { className: "rules-review-footer-summary", children: rulesReviewSelectionSummary({ selectedCount, ruleset: chosenRuleset }) }),
+        rulesReviewJsx("span", { className: "rules-review-footer-hint", children: step1Check.ok ? "下一步可确认文档与规则并开始审阅" : step1Check.message })
+      ] }),
+      rulesReviewJsx("button", {
+        type: "button",
+        className: "primary-btn rules-review-next-btn",
+        disabled: !step1Check.ok,
+        onClick: goToStepTwo,
+        children: "下一步：确认并运行"
+      })
+    ] })
+  ] });
+
+  const stepTwoContent = chosenRuleset === void 0
+    ? null
+    : (() => {
+        const rules = Array.isArray(chosenRuleset.rules) ? chosenRuleset.rules : [];
+        const selectedFiles = loadedFiles.filter((file) => selected.has(file.path));
+        return rulesReviewJsxs(jsxRuntimeExports.Fragment, { children: [
+          rulesReviewJsxs("div", { className: "rules-review-selected-bar", children: [
+            rulesReviewJsxs("div", { className: "rules-review-selected-main", children: [
+              rulesReviewJsx("span", { className: "rules-review-selected-name", children: chosenRuleset.name }),
+              rulesReviewJsx("span", { className: "rules-review-card-meta", children: `${selectedCount} 份文档 · ${rules.length} 条规则` })
+            ] })
+          ] }),
+          rulesReviewJsx("p", { className: "rules-review-intro", children: "确认本次要审阅的文档与规则。开始后按顺序逐份调用模型，过程中可随时取消；已完成的文档仍会保留并可导出。" }),
+          rulesReviewJsxs("div", { className: "rules-review-review-grid", children: [
+            rulesReviewJsxs("section", { className: "rules-review-card", children: [
+              rulesReviewJsxs("h2", { className: "rules-review-card-title", children: ["文档（", selectedCount, " 份）"] }),
+              rulesReviewJsx("ul", { className: "rules-review-review-file-list", children: selectedFiles.map((file) => rulesReviewJsxs("li", { className: "rules-review-review-file-row", children: [
+                renderFileTypeBadge(file),
+                rulesReviewJsxs("span", { className: "rules-review-review-file-main", children: [
+                  rulesReviewJsx("span", { className: "rules-review-file-name", children: file.name ?? file.path }),
+                  typeof file.path === "string" && file.path !== file.name
+                    ? rulesReviewJsx("span", { className: "rules-review-file-path", children: file.path })
+                    : null
+                ] }),
+                rulesReviewJsx("span", { className: "rules-review-file-meta", children: formatRulesReviewBytes(file.size) })
+              ] }, file.path)) })
+            ] }),
+            rulesReviewJsxs("section", { className: "rules-review-card", children: [
+              rulesReviewJsx("h2", { className: "rules-review-card-title", children: "审阅规则" }),
+              typeof chosenRuleset.description === "string" && chosenRuleset.description !== ""
+                ? rulesReviewJsx("p", { className: "rules-review-ruleset-desc", children: chosenRuleset.description })
+                : null,
+              rulesReviewJsx("div", { className: "rules-review-rules-table-wrap", children: rulesReviewJsxs("table", { className: "rules-review-rules-table", children: [
+                rulesReviewJsx("thead", { children: rulesReviewJsx("tr", { children: [
+                  rulesReviewJsx("th", { scope: "col", children: "规则" }),
+                  rulesReviewJsx("th", { scope: "col", children: "严重级别" }),
+                  rulesReviewJsx("th", { scope: "col", children: "审阅口径" })
+                ] }) }),
+                rulesReviewJsx("tbody", { children: rules.map((rule) => rulesReviewJsxs("tr", { children: [
+                  rulesReviewJsxs("td", { children: [
+                    rulesReviewJsx("span", { className: "rules-review-rule-name", children: reviewRuleLabel(rule) }),
+                    rulesReviewJsx("code", { className: "rules-review-rule-id-chip", title: rule.id, children: rule.id })
+                  ] }),
+                  rulesReviewJsx("td", { children: rulesReviewJsx("span", { className: `rules-review-severity-badge rules-review-tone-${rulesSeverityTone(rule.severity)}`, children: rulesSeverityLabel(rule.severity) }) }),
+                  rulesReviewJsx("td", { children: rule.instruction })
+                ] }, rule.id)) })
+              ] }) }),
+              typeof chosenRuleset.instruction === "string" && chosenRuleset.instruction !== ""
+                ? rulesReviewJsx("p", { className: "field-hint", children: `规则包说明：${chosenRuleset.instruction}` })
+                : null
+            ] })
+          ] }),
+          rulesReviewJsxs("section", { className: "rules-review-card", children: [
+            rulesReviewJsx("h2", { className: "rules-review-card-title", children: "补充说明（可选）" }),
+            rulesReviewJsx("label", { className: "field-label", htmlFor: "rules-review-extra-instruction", children: "本次审阅的额外口径" }),
+            rulesReviewJsx("textarea", {
+              id: "rules-review-extra-instruction",
+              className: "rules-review-input rules-review-textarea",
+              rows: 3,
+              value: extraInstruction,
+              placeholder: "例如：重点关注付款与违约条款；引文务必逐字摘自原文。",
+              onChange: (event) => { setExtraInstruction(event.currentTarget.value); setStartError(""); }
+            }),
+            rulesReviewJsx("p", { className: "field-hint", children: "会追加到规则包说明之后，只影响本次审阅。" })
+          ] }),
+          startError !== ""
+            ? rulesReviewJsx("div", { className: "rules-review-error-box", role: "alert", children: startError })
+            : null,
+          rulesReviewJsxs("div", { className: "rules-review-footer-bar", children: [
+            rulesReviewJsxs("div", { className: "rules-review-footer-main", children: [
+              rulesReviewJsx("span", { className: "rules-review-footer-summary", children: `${chosenRuleset.name} · ${selectedCount} 份文档 · ${rules.length} 条规则` }),
+              rulesReviewJsx("span", { className: "rules-review-footer-hint", children: "按顺序逐份审阅；开始后可随时取消" })
+            ] }),
+            rulesReviewJsxs("div", { className: "rules-review-footer-actions", children: [
+              rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: starting, onClick: () => { setStep(1); setStartError(""); }, children: "上一步" }),
+              rulesReviewJsx("button", { type: "button", className: "primary-btn rules-review-start-btn", disabled: starting, onClick: () => void startJob(), children: starting ? "提交中…" : `开始审阅（${selectedCount} 份）` })
+            ] })
+          ] })
+        ] });
+      })();
+
+  const renderJobFileRow = (file) => {
+    const counts = rulesFindingCounts(file.findings);
+    return rulesReviewJsxs("div", {
+      className: "rules-review-job-file",
+      "data-status": file.status,
+      children: [
+        rulesReviewJsx("span", { className: `rules-review-status-badge rules-review-tone-${rulesFileStatusTone(file.status)}`, children: rulesFileStatusLabel(file.status) }),
+        rulesReviewJsx("span", { className: "rules-review-file-index", children: file.index + 1 }),
+        rulesReviewJsxs("span", { className: "rules-review-job-file-main", children: [
+          rulesReviewJsx("span", { className: "rules-review-job-file-name", children: file.name ?? file.relPath }),
+          typeof file.relPath === "string" && file.relPath !== file.name
+            ? rulesReviewJsx("span", { className: "rules-review-job-file-path", children: file.relPath })
+            : null,
+          typeof file.error === "string" && file.error !== ""
+            ? rulesReviewJsx("span", { className: "rules-review-job-file-error", children: file.error })
+            : null
+        ] }),
+        file.status === "done"
+          ? rulesReviewJsx("span", { className: "rules-review-card-meta", children: `已采纳 ${counts.accepted} · 已忽略 ${counts.ignored}` })
+          : null
+      ]
+    }, file.index);
+  };
+
+  const stepThreeContent = job === void 0
+    ? rulesReviewJsx(EmptyState, {
+        title: "还没有审阅任务",
+        description: "先回到第 1 步选择文档与规则包并开始审阅。",
+        action: rulesReviewJsx("button", { type: "button", className: "mini-btn", onClick: () => setStep(1), children: "回到选文档" })
+      })
+    : (() => {
+        const tableFiles = Array.isArray(job.files) ? job.files : [];
+        const counts = job.counts ?? {};
+        const findingCountsValue = counts.findings ?? { total: 0, verified: 0, unverified: 0, accepted: 0, ignored: 0 };
+        const percent = rulesJobProgressPercent(job);
+        const running = job.status === "running";
+        const allDoneClean = tableFiles.length > 0 && tableFiles.every((file) => file.status === "done" && (typeof file.error !== "string" || file.error === ""));
+        const visibleSections = tableFiles.map((file) => {
+          const all = Array.isArray(file.findings) ? file.findings : [];
+          const entries = all
+            .map((finding, findingIndex) => ({ finding, findingIndex }))
+            .filter(({ finding }) => findingFilter === "all" ? true : findingFilter === "accepted" ? finding.included !== false : finding.included === false);
+          return { file, all, entries };
+        }).filter(({ file, entries }) => findingFilter === "all" || entries.length > 0 || file.status === "failed");
+        return rulesReviewJsxs(jsxRuntimeExports.Fragment, { children: [
+          rulesReviewJsxs("div", { className: "rules-review-job-head", "data-job-status": job.status, children: [
+            rulesReviewJsxs("div", { className: "rules-review-job-main", children: [
+              rulesReviewJsxs("div", { className: "rules-review-job-title-row", children: [
+                rulesReviewJsx("span", { className: `rules-review-status-badge rules-review-tone-${job.status === "running" ? "running" : job.status === "cancelled" ? "muted" : "ok"}`, children: job.status === "running" ? "审阅中" : job.status === "cancelled" ? "已取消" : "已完成" }),
+                rulesReviewJsx("span", { className: "rules-review-job-ruleset", children: job.ruleset?.name ?? "审阅规则包" })
+              ] }),
+              rulesReviewJsx("p", { className: "rules-review-job-summary", children: rulesJobSummaryText(job) }),
+              rulesReviewJsx("div", {
+                className: "rules-review-progress",
+                role: "progressbar",
+                "aria-label": "审阅进度",
+                "aria-valuemin": 0,
+                "aria-valuemax": 100,
+                "aria-valuenow": percent,
+                children: rulesReviewJsx("span", { className: "rules-review-progress-fill", style: { width: `${percent}%` } })
+              }),
+              rulesReviewJsxs("div", { className: "rules-review-job-counts", children: [
+                rulesReviewJsx("span", { className: "rules-review-job-counts-line", children: formatRulesReviewFileCounts(counts) }),
+                rulesReviewJsx("span", { className: "rules-review-job-finding-counts", children: formatRulesReviewFindingCounts(findingCountsValue) })
+              ] })
+            ] }),
+            rulesReviewJsxs("div", { className: "rules-review-job-head-actions", children: confirmCancel
+              ? [
+                  rulesReviewJsx("span", { className: "rules-review-confirm-text", role: "status", children: "确认取消正在运行的审阅任务？已完成的文档仍可采纳 / 忽略与导出。" }),
+                  rulesReviewJsx("button", { type: "button", className: "mini-btn danger rules-review-confirm-cancel", disabled: actionBusy, onClick: () => void cancelJob(), children: actionBusy ? "处理中…" : "确认取消" }),
+                  rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmCancel(false), children: "继续运行" })
+                ]
+              : running
+                ? rulesReviewJsx("button", { type: "button", className: "mini-btn danger rules-review-cancel-btn", disabled: actionBusy, onClick: () => setConfirmCancel(true), children: "取消运行" })
+                : confirmNewJob
+                  ? [
+                      rulesReviewJsx("span", { className: "rules-review-confirm-text", role: "status", children: "确认新建审阅？当前采纳 / 忽略状态不会保留。" }),
+                      rulesReviewJsx("button", { type: "button", className: "mini-btn danger rules-review-confirm-new-job", disabled: actionBusy, onClick: startNewJob, children: "确认新建" }),
+                      rulesReviewJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(false), children: "取消" })
+                    ]
+                  : [
+                      rulesReviewJsx("button", { type: "button", className: "primary-btn rules-review-export-top-btn rules-review-export-btn", disabled: exporting, onClick: () => void exportReport(), children: exporting ? "导出中…" : "导出审阅报告" }),
+                      rulesReviewJsx("button", { type: "button", className: "mini-btn rules-review-new-job-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(true), children: "新建审阅" })
+                    ] })
+          ] }),
+          rulesReviewJsx("p", { className: "rules-review-intro", children: running
+            ? "审阅按顺序逐份进行；可以随时取消，已完成的文档仍可保留并导出。"
+            : "审阅已结束：逐条查看发现与引文核对状态，采纳或忽略，再导出审阅报告。导出只包含已采纳的发现。" }),
+          reviewNotice !== "" ? rulesReviewJsx("p", { className: "rules-review-notice", role: "status", children: reviewNotice }) : null,
+          allDoneClean
+            ? rulesReviewJsxs("details", { className: "rules-review-job-files-collapsed", children: [
+                rulesReviewJsx("summary", { children: `全部 ${tableFiles.length} 份文档已完成（展开查看每份状态）` }),
+                rulesReviewJsx("div", { className: "rules-review-job-files", role: "group", "aria-label": "文档审阅状态", children: tableFiles.map(renderJobFileRow) })
+              ] })
+            : rulesReviewJsx("div", { className: "rules-review-job-files", role: "group", "aria-label": "文档审阅状态", children: tableFiles.map(renderJobFileRow) }),
+          rulesReviewJsxs("div", { className: "rules-review-filter-bar", children: [
+            rulesReviewJsx("div", { className: "seg-toggle rules-review-filter", role: "group", "aria-label": "发现筛选", children: RULES_REVIEW_FINDING_FILTERS.map((item) => {
+              const count = item.id === "all" ? findingCountsValue.total : item.id === "accepted" ? findingCountsValue.accepted : findingCountsValue.ignored;
+              return rulesReviewJsx("button", {
+                type: "button",
+                className: `seg-toggle-btn${findingFilter === item.id ? " seg-toggle-active" : ""}`,
+                "aria-pressed": findingFilter === item.id,
+                onClick: () => setFindingFilter(item.id),
+                children: `${item.label} ${count}`
+              }, item.id);
+            }) }),
+            rulesReviewJsx("span", { className: "rules-review-card-meta", children: "引文已按原文自动核对，未找到的标为「待核对」；只有已采纳的发现写入审阅报告" })
+          ] }),
+          visibleSections.length === 0
+            ? rulesReviewJsx("div", { className: "rules-review-empty-findings", role: "status", children: "没有符合当前筛选的发现。" })
+            : rulesReviewJsx("div", { className: "rules-review-findings", children: visibleSections.map(({ file, all, entries }) => rulesReviewJsxs("section", {
+                className: "rules-review-doc-section",
+                "data-file-index": file.index,
+                children: [
+                  rulesReviewJsxs("div", { className: "rules-review-doc-head", children: [
+                    rulesReviewJsx("h3", { className: "rules-review-doc-name", children: file.name ?? file.relPath }),
+                    rulesReviewJsx("span", { className: `rules-review-status-badge rules-review-tone-${rulesFileStatusTone(file.status)}`, children: rulesFileStatusLabel(file.status) }),
+                    rulesReviewJsx("span", { className: "rules-review-card-meta", children: all.length === 0 ? "未发现问题" : `共 ${all.length} 条发现 · 已采纳 ${all.filter((item) => item.included !== false).length}` })
+                  ] }),
+                  typeof file.error === "string" && file.error !== ""
+                    ? rulesReviewJsx("p", { className: "rules-review-doc-error", role: "alert", children: file.error })
+                    : null,
+                  file.status === "failed" || file.status === "cancelled"
+                    ? rulesReviewJsx("p", { className: "rules-review-empty-note", children: file.status === "failed" ? "该文档未能完成审阅。" : "该文档已取消，未完成审阅。" })
+                    : entries.length === 0
+                      ? rulesReviewJsx("p", { className: "rules-review-empty-note", children: all.length === 0 ? "未发现需要报告的问题。" : "没有符合当前筛选的发现。" })
+                      : rulesReviewJsx("div", { className: "rules-review-finding-list", children: entries.map(({ finding, findingIndex }) => {
+                          const included = finding.included !== false;
+                          const disabled = running || includedBusy;
+                          const status = typeof finding.status === "string" ? finding.status : "unverified";
+                          const verified = status === "verified";
+                          return rulesReviewJsxs("article", {
+                            className: `rules-review-finding${included ? "" : " rules-review-finding-ignored"}`,
+                            "data-rule-id": finding.ruleId,
+                            "data-finding-index": findingIndex,
+                            "data-included": included ? "true" : "false",
+                            children: [
+                              rulesReviewJsxs("div", { className: "rules-review-finding-head", children: [
+                                rulesReviewJsx("span", { className: `rules-review-severity-badge rules-review-tone-${rulesSeverityTone(finding.severity)}`, title: `严重级别：${rulesSeverityLabel(finding.severity)}`, children: rulesSeverityLabel(finding.severity) }),
+                                rulesReviewJsxs("span", { className: "rules-review-finding-rule", children: [
+                                  rulesReviewJsx("strong", { children: finding.ruleTitle || finding.ruleId }),
+                                  rulesReviewJsx("code", { className: "rules-review-rule-id-chip", title: finding.ruleId, children: finding.ruleId })
+                                ] }),
+                                rulesReviewJsx("span", { className: `rules-review-finding-status rules-review-tone-${rulesFindingStatusTone(status)}`, children: rulesFindingStatusLabel(status) })
+                              ] }),
+                              typeof finding.message === "string" && finding.message !== ""
+                                ? rulesReviewJsx("p", { className: "rules-review-finding-message", children: finding.message })
+                                : null,
+                              rulesReviewJsxs("div", { className: `rules-review-quote-wrap${verified ? "" : " rules-review-quote-wrap-unverified"}`, children: [
+                                rulesReviewJsx("span", { className: "rules-review-quote-label", children: verified ? "原文引文" : "模型引文 · 未在原文中找到" }),
+                                rulesReviewJsx("blockquote", { className: "rules-review-quote", "aria-label": verified ? "原文引文" : "模型引文（未在原文中找到）", children: typeof finding.quote === "string" && finding.quote !== "" ? finding.quote : "（无原文引文）" })
+                              ] }),
+                              rulesReviewJsxs("p", { className: "rules-review-comment", children: [
+                                rulesReviewJsx("strong", { children: "问题：" }),
+                                typeof finding.comment === "string" && finding.comment !== "" ? finding.comment : "（未填写问题说明）"
+                              ] }),
+                              rulesReviewJsxs("p", { className: "rules-review-suggestion", children: [
+                                rulesReviewJsx("strong", { children: "建议：" }),
+                                typeof finding.suggestion === "string" && finding.suggestion !== "" ? finding.suggestion : "（未填写建议改法）"
+                              ] }),
+                              rulesReviewJsxs("div", { className: "rules-review-finding-actions", children: [
+                                rulesReviewJsx("button", {
+                                  type: "button",
+                                  className: `mini-btn rules-review-accept-btn${included ? " rules-review-action-active" : ""}`,
+                                  "aria-pressed": included,
+                                  disabled,
+                                  onClick: () => void toggleFinding(file.index, findingIndex, true),
+                                  children: included ? "✓ 已采纳" : "采纳"
+                                }),
+                                rulesReviewJsx("button", {
+                                  type: "button",
+                                  className: `mini-btn rules-review-ignore-btn${included ? "" : " rules-review-action-active"}`,
+                                  "aria-pressed": !included,
+                                  disabled,
+                                  onClick: () => void toggleFinding(file.index, findingIndex, false),
+                                  children: included ? "忽略" : "✓ 已忽略"
+                                })
+                              ] })
+                            ]
+                          }, findingIndex);
+                        }) })
+                ]
+              }, file.index)) }),
+          rulesReviewJsxs("section", { className: "rules-review-card rules-review-export-bar", children: [
+            rulesReviewJsx("h2", { className: "rules-review-card-title", children: "导出审阅报告" }),
+            rulesReviewJsxs("div", { className: "rules-review-export-grid", children: [
+              rulesReviewJsxs("div", { className: "field", children: [
+                rulesReviewJsx("label", { className: "field-label", htmlFor: "rules-review-output-dir", children: "输出目录" }),
+                rulesReviewJsx("input", {
+                  id: "rules-review-output-dir",
+                  className: "rules-review-input",
+                  type: "text",
+                  value: outputDir,
+                  placeholder: "审阅报告",
+                  onChange: (event) => { setOutputDir(event.currentTarget.value); setExportError(""); }
+                })
+              ] }),
+              rulesReviewJsxs("div", { className: "rules-review-export-actions", children: [
+                rulesReviewJsx("button", { type: "button", className: "primary-btn rules-review-export-btn", disabled: running || exporting, onClick: () => void exportReport(), children: exporting ? "导出中…" : "导出审阅报告" })
+              ] })
+            ] }),
+            rulesReviewJsx("p", { className: "field-hint", children: "工作区内的相对目录，默认「审阅报告」；只输出已采纳的发现，重名自动追加编号，不覆盖已有文件。" }),
+            running ? rulesReviewJsx("p", { className: "field-hint", children: "审阅进行中，结束后可导出。" }) : null,
+            !running && findingCountsValue.total > 0 && findingCountsValue.accepted === 0
+              ? rulesReviewJsx("p", { className: "field-hint", children: "当前没有已采纳的发现：报告会按文档说明未纳入问题。" })
+              : null,
+            exportError !== "" ? rulesReviewJsx("div", { className: "rules-review-error-box", role: "alert", children: exportError }) : null,
+            exportResult !== void 0 ? rulesReviewJsx("div", { className: "rules-review-export-result", role: "status", children: rulesReviewExportSummary(exportResult) }) : null
+          ] })
+        ] });
+      })();
+
+  return rulesReviewJsxs("main", {
+    className: "settings rules-review-page",
+    "data-rules-review-page": true,
+    "data-rules-review-step": step,
+    children: [
+      rulesReviewJsxs("header", { className: "settings-head", children: [
+        rulesReviewJsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: rulesReviewJsx(IconBack, { size: 17 }) }),
+        rulesReviewJsx("h1", { children: "审阅规则台" }),
+        rulesReviewJsx("span", { className: "bar-spacer" })
+      ] }),
+      rulesReviewJsxs("div", { className: "settings-body rules-review-body", children: [
+        stepsHead,
+        step === 1 ? stepOneContent : null,
+        step === 2 ? stepTwoContent : null,
+        step === 3 ? stepThreeContent : null
+      ] })
+    ]
+  });
+}
+
 function Toast({ messages, onDismiss }) {
   if (messages.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "toast-stack", role: "status", children: messages.map((message) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `toast toast-${message.type}`, children: [
@@ -86015,6 +87235,7 @@ function paletteActionEntries(ctx) {
     { id: "action:batch-docs", title: "打开批量文档", subtitle: "选多份文档，按指令改写或生成审阅报告", keywords: ["批量", "文档", "工作台", "改写", "审阅", "batch", "docs"], run: ctx.openBatchDocs },
     { id: "action:template-studio", title: "打开模板工坊", subtitle: "选模板、填数据或导入 CSV，批量生成文档", keywords: ["模板", "模板工坊", "生成", "批量生成", "template", "docx", "csv"], run: ctx.openTemplateStudio },
     { id: "action:extraction-desk", title: "打开资料抽取台", subtitle: "从文档抽取字段并核对引文，导出 CSV / XLSX", keywords: ["抽取", "资料抽取台", "提取", "字段", "表格", "extract", "extraction", "csv", "xlsx"], run: ctx.openExtractionDesk },
+    { id: "action:rules-review", title: "打开审阅规则台", subtitle: "按可复用规则包审文档，核对引文并导出报告", keywords: ["审阅", "审阅规则台", "审阅规则", "规则", "检查", "风险", "review", "rules", "report"], run: ctx.openRulesReview },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -88737,6 +89958,10 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("extraction-desk");
   }, [view]);
+  const openRulesReview = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("rules-review");
+  }, [view]);
   const openBatchDocsWithPlaybook = reactExports.useCallback((book) => {
     if (book === void 0 || book === null || typeof book.id !== "string" || book.id === "") return;
     setBatchDocsSeed({ playbookId: book.id });
@@ -88896,6 +90121,7 @@ function App() {
       openBatchDocs,
       openTemplateStudio,
       openExtractionDesk,
+      openRulesReview,
       openCompare,
       openPlanBook
     });
@@ -89013,7 +90239,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, openRulesReview, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -89202,6 +90428,7 @@ function App() {
         onOpenBatchDocs: openBatchDocs,
         onOpenTemplateStudio: openTemplateStudio,
         onOpenExtractionDesk: openExtractionDesk,
+        onOpenRulesReview: openRulesReview,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -89469,6 +90696,14 @@ function App() {
     ),
     view === "extraction-desk" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       ExtractionDeskView,
+      {
+        cwd: conversation.state.cwd,
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
+    view === "rules-review" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      RulesReviewView,
       {
         cwd: conversation.state.cwd,
         onClose: () => setView(returnView),
