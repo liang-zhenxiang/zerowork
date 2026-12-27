@@ -1035,6 +1035,44 @@ const INVOKE = {
    * 只导出勾选行；文件名重名追加编号、排他写不覆盖；失败不留半成品。
    */
   extractExport: "extract:export",
+  /* ── 文档审阅规则台（#783）─────────────────────────────────────── */
+  /**
+   * 列出当前工作区可审阅的文档（`.pdf/.docx/.md/.markdown/.txt`）。
+   * 空工作区 / 临时任务目录回 `{ ok:false, reason:"no-workspace", message }`。
+   */
+  reviewListFiles: "review:list-files",
+  /**
+   * 列出审阅规则包与内置示例：`{ ok:true, rulesets, unloaded, samples, root }`。
+   * 内置示例只读返回、不自动写盘；坏文件进 `unloaded` 不拖垮列表。
+   */
+  reviewListRulesets: "review:list-rulesets",
+  /**
+   * 新建或编辑审阅规则包：入参 `{ id?, name, description?, instruction?, rules }`。
+   * 新建重名自动编号；原子写盘；成功 `{ ok:true, updated, ruleset }`。
+   */
+  reviewSaveRuleset: "review:save-ruleset",
+  /** 删除审阅规则包：入参 `{ id }`；只删 `.zerowork/review-rules/<id>.json`，不动已导出报告。 */
+  reviewDeleteRuleset: "review:delete-ruleset",
+  /**
+   * 开始一次文档审阅：入参 `{ paths, ruleset?, rulesetId?, instruction? }`。
+   * 可预期失败（无工作区 / 无模型 / busy / 校验不通过）一律 `{ ok:false, reason, message }`；
+   * 受理即返回 `{ ok:true, jobId, job }`，逐份进度经 PUSH.reviewEvent 推送。
+   */
+  reviewStart: "review:start",
+  /** 读取审阅任务状态：入参 `{ jobId? }`，返回 `{ ok:true, job, jobs, activeJobId? }`（按工作区隔离）。 */
+  reviewState: "review:state",
+  /** 取消进行中的审阅任务：入参 `{ jobId }`；已完成的文档仍可采纳 / 忽略与导出。 */
+  reviewCancel: "review:cancel",
+  /**
+   * 逐条采纳 / 忽略发现：入参 `{ jobId, fileIndex, findingIndex, included }`。
+   * 仅作业非 running 时允许；返回更新后的公开状态。
+   */
+  reviewSetFindingIncluded: "review:set-finding-included",
+  /**
+   * 导出 Markdown 审阅报告到工作区（默认 `审阅报告/`）：入参 `{ jobId, outputDir? }`。
+   * 只输出已采纳发现正文；文件名重名追加编号、排他写不覆盖；失败不留半成品。
+   */
+  reviewExport: "review:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1279,7 +1317,14 @@ const PUSH = {
    * **不走 sessionEvent**（一次性调用不碰会话状态、用量与台账）。
    * 公开载荷不含 absPath / 原文；审计与事件日志不记字段值。
    */
-  extractEvent: "extract:event"
+  extractEvent: "extract:event",
+  /**
+   * 文档审阅事件流（daemon → 渲染层）：`{ type:"file", jobId, index, file }` 与
+   * `{ type:"job", jobId, status, counts }`。与 extractEvent 同一条边界：
+   * **不走 sessionEvent**（一次性调用不碰会话状态、用量与台账）。
+   * 公开载荷不含 absPath / 原文；审计与事件日志不记引文 / 评论 / 建议。
+   */
+  reviewEvent: "review:event"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
 /** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */

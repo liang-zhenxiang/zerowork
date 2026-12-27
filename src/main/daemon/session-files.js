@@ -83,6 +83,14 @@ import {
 } from "./extract-schemas.js";
 import { createExtractRunner, listExtractionFiles } from "./extract-runner.js";
 import {
+  deleteReviewRuleset,
+  listReviewRulesets,
+  readReviewRuleset,
+  sampleReviewRulesets,
+  saveReviewRuleset,
+} from "./review-rulesets.js";
+import { createReviewRunner, listReviewFiles } from "./review-runner.js";
+import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
 	previewMatchingFiles,
@@ -3280,6 +3288,39 @@ function pushExtractEvent(event) {
   }
 }
 
+/**
+ * 文档审阅执行器单例（#783）。
+ *
+ * 与 extractRunner 同款：进程级单例、无桶上下文、不接权限门 / 台账（一次性
+ * 无工具内存宿主）。审计只记相对路径 / 文档数 / 采纳发现数 / 字节数，不记引文、
+ * 评论、建议或正文。
+ */
+const reviewRunner = createReviewRunner({
+  getModelKey: () => activeModelKey,
+  getCatalog,
+  getThinkingLevel: () => readPreferences().thinkingLevel,
+  resources: RESOURCES,
+  isTempCwd,
+  pushEvent: pushReviewEvent,
+  reportError: (message) => eventLog.append({ kind: "review_error", message })
+});
+
+/**
+ * 把一条文档审阅事件推给渲染层（通道形状见 PUSH.reviewEvent 的契约注释）。
+ * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记引文或正文）。
+ */
+function pushReviewEvent(event) {
+  post({ kind: "push", channel: PUSH.reviewEvent, payload: event });
+  if (event !== null && typeof event === "object" && event.type === "job" && (event.status === "done" || event.status === "cancelled")) {
+    eventLog.append({
+      kind: "review_finished",
+      jobId: event.jobId,
+      status: event.status,
+      counts: event.counts
+    });
+  }
+}
+
 async function wakeMember(leaderSessionId, memberName, memberSessionId, text) {
   const handle = memberHandlesBySession.get(memberSessionId);
   if (handle === void 0) throw new Error(`成员会话丢失：${memberSessionId}`);
@@ -5390,6 +5431,33 @@ async function safeExtractCall(action, fn) {
   }
 }
 
+/* 文档审阅规则台的工作区根：与资料抽取台 / 批量文档同口径。 */
+function reviewWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return cwd;
+}
+
+function reviewNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 文档审阅规则台 IPC 的兜底：意外异常也不许抛到渲染层。 */
+async function safeReviewCall(action, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "review_error", action, message });
+    return { ok: false, reason: "internal-error", message: `${action}失败：${message}` };
+  }
+}
+
 /*
  * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
  * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
@@ -6134,6 +6202,116 @@ const handlers = {
           jobId: payload.jobId,
           fileName: exported.fileName,
           rows: exported.rows,
+          bytes: exported.bytes
+        });
+      }
+      return exported;
+    }),
+  /* ── 文档审阅规则台（#783）────────────────────────────────────── */
+  [INVOKE.reviewListFiles]: async () =>
+    safeReviewCall("列出可审阅的文档", () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return reviewNoWorkspace();
+      return { ok: true, root, ...listReviewFiles(root) };
+    }),
+  [INVOKE.reviewListRulesets]: async () =>
+    safeReviewCall("列出审阅规则包", () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return reviewNoWorkspace();
+      const listed = listReviewRulesets({ cwd: root });
+      if (!listed.ok) return listed;
+      return { ...listed, samples: sampleReviewRulesets(), root };
+    }),
+  [INVOKE.reviewSaveRuleset]: async ([input]) =>
+    safeReviewCall("保存审阅规则包", () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return reviewNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const saved = saveReviewRuleset({ ...payload, cwd: root });
+      if (saved.ok) {
+        eventLog.append({
+          kind: "review_ruleset_saved",
+          id: saved.ruleset.id,
+          updated: saved.updated === true
+        });
+      }
+      return saved;
+    }),
+  [INVOKE.reviewDeleteRuleset]: async ([input]) =>
+    safeReviewCall("删除审阅规则包", () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return reviewNoWorkspace();
+      const id = typeof input === "string" ? input : typeof input === "object" && input !== null ? input.id : void 0;
+      const deleted = deleteReviewRuleset({ cwd: root, id });
+      if (deleted.ok) eventLog.append({ kind: "review_ruleset_deleted", id: deleted.id });
+      return deleted;
+    }),
+  /**
+   * 开始一次文档审阅：入参 `{ paths, ruleset?, rulesetId?, instruction? }`。
+   * 受理即返回 `{ ok:true, jobId, job }`；逐份进度经 PUSH.reviewEvent 推送。
+   */
+  [INVOKE.reviewStart]: async ([input]) =>
+    safeReviewCall("开始文档审阅", async () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return reviewNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      let ruleset = payload.ruleset;
+      if ((ruleset === void 0 || ruleset === null) && typeof payload.rulesetId === "string" && payload.rulesetId !== "") {
+        const read = readReviewRuleset({ cwd: root, id: payload.rulesetId });
+        if (!read.ok) return read;
+        ruleset = read.ruleset;
+      }
+      const started = await reviewRunner.start({
+        workspaceDir: root,
+        paths: payload.paths,
+        ruleset,
+        instruction: payload.instruction
+      });
+      if (!started.ok) {
+        // 启动失败只记原因，不记规则正文 / 补充说明 / 文档正文。
+        eventLog.append({ kind: "review_start_failed", reason: started.reason });
+        return started;
+      }
+      eventLog.append({
+        kind: "review_started",
+        jobId: started.jobId,
+        rulesetName: started.job.ruleset.name,
+        total: started.job.files.length
+      });
+      return started;
+    }),
+  [INVOKE.reviewState]: async ([input]) =>
+    safeReviewCall("读取文档审阅状态", () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return { ok: true, job: null, jobs: [] };
+      return reviewRunner.getState(
+        typeof input === "object" && input !== null ? input.jobId : void 0,
+        { workspaceDir: root }
+      );
+    }),
+  [INVOKE.reviewCancel]: async ([input]) =>
+    safeReviewCall("取消文档审阅", () =>
+      reviewRunner.cancel(
+        typeof input === "string" ? input : typeof input === "object" && input !== null ? input.jobId : void 0
+      )
+    ),
+  [INVOKE.reviewSetFindingIncluded]: async ([input]) =>
+    safeReviewCall("设置审阅发现采纳状态", () =>
+      reviewRunner.setFindingIncluded(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.reviewExport]: async ([input]) =>
+    safeReviewCall("导出审阅报告", () => {
+      const root = reviewWorkspaceRoot();
+      if (root === void 0) return reviewNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const exported = reviewRunner.exportReport(payload);
+      if (exported.ok) {
+        eventLog.append({
+          kind: "review_exported",
+          jobId: payload.jobId,
+          fileName: exported.fileName,
+          documents: exported.documents,
+          findings: exported.findings,
           bytes: exported.bytes
         });
       }
