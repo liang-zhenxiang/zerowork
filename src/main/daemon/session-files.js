@@ -348,7 +348,7 @@ import { collectReportSources } from "./report-sources.js";
 import { listReportDrafts, readReportDraft, updateReportDraft } from "./report-drafts.js";
 import { composeReportDraft } from "./report-compose.js";
 import { buildKnowledgeIndex, knowledgeStatus } from "./knowledge-index.js";
-import { listKnowledgeAnswers, readKnowledgeAnswer } from "./knowledge-answers.js";
+import { deleteKnowledgeAnswer, listKnowledgeAnswers, readKnowledgeAnswer } from "./knowledge-answers.js";
 import { applyOfficeBatch } from "./office-batch.js";
 import {
 	applyDocxProposal,
@@ -5672,6 +5672,11 @@ const handlers = {
    * 一个会话最多列 hitsPerSession 条命中，并带回 entryId 与 path 供「跳回原消息」。
    * 空查询直接返回空结果，不扫盘。
    */
+  /* #801 第六十五轮 F1：删除一条资料问答回答（幂等）。 */
+  [INVOKE.deleteKnowledgeAnswer]: async ([id]) => {
+    deleteKnowledgeAnswer(id, getSessionsDir());
+    return { ok: true };
+  },
   [INVOKE.sessionSearch]: async ([query, options]) => {
     return searchSessionMessages(query, {
       sessionsDir: getSessionsDir(),

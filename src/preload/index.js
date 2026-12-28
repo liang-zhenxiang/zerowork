@@ -112,6 +112,7 @@ const INVOKE = {
   knowledgeStatus: "knowledge:status",
   buildKnowledgeIndex: "knowledge:build",
   listKnowledgeAnswers: "knowledge:answers",
+  deleteKnowledgeAnswer: "knowledge:answers-delete",
   readKnowledgeAnswer: "knowledge:read-answer",
   /**
    * 历史会话列表（全部工作目录，含临时任务）。
@@ -914,6 +915,7 @@ const bridge = {
   knowledgeStatus: () => ipcRenderer.invoke(INVOKE.knowledgeStatus),
   buildKnowledgeIndex: () => ipcRenderer.invoke(INVOKE.buildKnowledgeIndex),
   listKnowledgeAnswers: () => ipcRenderer.invoke(INVOKE.listKnowledgeAnswers),
+  deleteKnowledgeAnswer: (id) => ipcRenderer.invoke(INVOKE.deleteKnowledgeAnswer, id),
   readKnowledgeAnswer: (id) => ipcRenderer.invoke(INVOKE.readKnowledgeAnswer, id),
   listSessions: () => ipcRenderer.invoke(INVOKE.sessionList),
   // 首页「继续推进」的交接摘要：paths 是 SessionSummary.path 数组（首页可见的几张卡）。

@@ -161,6 +161,7 @@ const INVOKE = {
   knowledgeStatus: "knowledge:status",
   buildKnowledgeIndex: "knowledge:build",
   listKnowledgeAnswers: "knowledge:answers",
+  deleteKnowledgeAnswer: "knowledge:answers-delete",
   readKnowledgeAnswer: "knowledge:read-answer",
   /**
    * 历史会话列表（全部工作目录，含临时任务）。

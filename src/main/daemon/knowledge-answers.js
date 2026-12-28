@@ -7,7 +7,7 @@
  * 与 report-drafts 同一套存储纪律：原子写、坏记录忽略、id 校验、最多 50 条。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { unlinkSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getConfigDir } from "./config-paths.js";
 
@@ -222,6 +222,17 @@ function readKnowledgeAnswer(id, options = {}) {
 	return readAnswerFile(path);
 }
 
+/** 删除一条回答（幂等：文件不存在也算成功）。#801 第六十五轮 F1。 */
+function deleteKnowledgeAnswer(id, dir) {
+	if (!isAnswerId(id)) throw new KnowledgeAnswerError("bad-request", "回答 id 非法");
+	const path = answerPath(id, dir);
+	try {
+		unlinkSync(path);
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+	}
+}
+
 export {
 	ANSWER_MAX_CITATIONS,
 	ANSWER_MAX_ENTRIES,
@@ -232,5 +243,6 @@ export {
 	isAnswerId,
 	listKnowledgeAnswers,
 	readKnowledgeAnswer,
+	deleteKnowledgeAnswer,
 	saveKnowledgeAnswer,
 };

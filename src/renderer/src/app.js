@@ -77506,7 +77506,13 @@ function KnowledgeView({ onClose, onToast }) {
                 /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "knowledge-answer-question", children: entry.question }),
                 /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "knowledge-answer-meta", children: [entry.citationCount, " 条引用"] })
               ]
-            }, entry.id)) })
+            }, entry.id)) }),
+        /* #801 第六十五轮 F1：删除当前选中的回答（两段式确认）。 */
+        selectedAnswer !== void 0 && (confirmDeleteId === selectedAnswer.id ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-delete-row", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "knowledge-muted", children: "确认删除这条回答？" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn danger", disabled: deleteBusy, onClick: () => void deleteAnswer(selectedAnswer.id), children: deleteBusy ? "删除中…" : "确认删除" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn", onClick: () => setConfirmDeleteId(void 0), children: "取消" })
+        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "mini-btn knowledge-delete-btn", onClick: () => setConfirmDeleteId(selectedAnswer.id), children: "删除此回答" })),
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("main", { className: "knowledge-main", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "knowledge-ask", children: [

@@ -29017,3 +29017,21 @@ body.quick-mode #splash-brand {
 	color: var(--text-secondary);
 	font-style: italic;
 }
+
+/* ── §85 第六十五轮十连（#801 资料问答体验打磨） ─────────────────── */
+/* F1 删除确认行（历史列表底部）。 */
+.knowledge-delete-row {
+	display: flex;
+	gap: var(--space-2);
+	align-items: center;
+	padding: var(--space-2) 0;
+}
+
+/* ── §86 第六十五轮十连（#801 资料问答体验打磨） ─────────────────── */
+/* F1 删除确认行（历史列表底部）。 */
+.knowledge-delete-row {
+	display: flex;
+	gap: var(--space-2);
+	align-items: center;
+	padding: var(--space-2) 0;
+}
