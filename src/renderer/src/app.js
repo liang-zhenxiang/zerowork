@@ -13151,6 +13151,12 @@ const IconRulesReview = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M16 3.5V7h3" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "m8 11.5 1.5 1.5 3-3M8 16h7" })
 ] });
+/* 脱敏工作台：带遮挡条的眼睛 —— 「隐去敏感信息」与审阅清单区分开。 */
+const IconRedaction = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M9 9.5 15 14.5" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M4 4l16 16" })
+] });
 /* 计划书行内动作：执行（实心三角）。「更多」复用上面的 IconMore。 */
 const IconPlay = (p) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { ...p, children: /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 5.5v13l11-6.5z", fill: "currentColor", stroke: "none" }) });
 const IconAlert = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
@@ -13417,6 +13423,7 @@ const NAV_ITEMS$1 = [
   { icon: IconTemplateStudio, label: "模板工坊", ready: true, view: "template-studio" },
   { icon: IconExtractionDesk, label: "资料抽取台", ready: true, view: "extraction-desk" },
   { icon: IconRulesReview, label: "审阅规则台", ready: true, view: "rules-review" },
+  { icon: IconRedaction, label: "脱敏工作台", ready: true, view: "redaction" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13566,6 +13573,7 @@ function Sidebar({
   onOpenTemplateStudio,
   onOpenExtractionDesk,
   onOpenRulesReview,
+  onOpenRedaction,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -15032,6 +15040,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
         else if (label === "模板工坊") onOpenTemplateStudio();
         else if (label === "资料抽取台") onOpenExtractionDesk();
         else if (label === "审阅规则台") onOpenRulesReview();
+        else if (label === "脱敏工作台") onOpenRedaction();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32802,6 +32811,40 @@ import {
 	severityTone as rulesSeverityTone,
 	validateRulesetDraft
 } from "./rules-review-core.js";
+// 脱敏工作台的界面侧纯逻辑（#799）：文件筛选 / 方案草稿校验 / 命中计数与筛选 /
+// 事件归并 / 导出摘要都在 redaction-core.js。
+import {
+	REDACTION_ACTION_FILTERS,
+	REDACTION_CATEGORY_META,
+	REDACTION_MAX_CUSTOM_TERMS,
+	REDACTION_MAX_FILES,
+	REDACTION_STEPS,
+	REDACTION_TYPE_FILTERS,
+	actionButtonLabel as redactionActionButtonLabel,
+	actionLabel as redactionActionLabel,
+	activeActionLabel as redactionActiveActionLabel,
+	applyRedactionEvent as applyRedactionEventUI,
+	canProceedStep1 as canProceedRedactionStep1,
+	categoryLabel as redactionCategoryLabel,
+	categoryToken as redactionCategoryToken,
+	exportSummary as redactionExportSummary,
+	fileStatusLabel as redactionFileStatusLabel,
+	fileStatusTone as redactionFileStatusTone,
+	filterRedactionFiles,
+	filterRedactionHits,
+	formatHitCounts as formatRedactionHitCounts,
+	formatRedactionBytes,
+	hitCounts as redactionHitCounts,
+	jobProgressPercent as redactionJobProgressPercent,
+	jobSummaryText as redactionJobSummaryText,
+	newProfileDraft,
+	profileToDraft as profileToDraftUI,
+	redactionFileKind,
+	redactionFileTypeLabel,
+	sampleToDraft as sampleToDraftRedaction,
+	selectionSummary as redactionSelectionSummary,
+	validateProfileDraft
+} from "./redaction-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -87144,6 +87187,1241 @@ function RulesReviewView({ cwd, onClose, onToast }) {
   });
 }
 
+/* ── 脱敏工作台（#799）：三步工作台（选文档与方案 / 确认并扫描 / 核对与导出）──
+ * 纯逻辑（筛选 / 方案草稿校验 / 命中计数与筛选 / 事件归并 / 导出摘要）在
+ * redaction-core.js；这里只负责摆位置与接线。扫描完全在本机按确定性规则进行：
+ * 不调用模型、不联网、不创建会话；原文档只读，导出的是新的脱敏副本。
+ */
+const redactionJsx = jsxRuntimeExports.jsx;
+const redactionJsxs = jsxRuntimeExports.jsxs;
+
+function RedactionDeskView({ cwd, onClose, onToast }) {
+  const [filesState, setFilesState] = reactExports.useState(void 0);
+  const [profileState, setProfileState] = reactExports.useState(void 0);
+  const [query, setQuery] = reactExports.useState("");
+  const [typeFilter, setTypeFilter] = reactExports.useState("all");
+  const [selected, setSelected] = reactExports.useState(() => /* @__PURE__ */ new Set());
+  const [selectionNotice, setSelectionNotice] = reactExports.useState("");
+  const [chosenProfile, setChosenProfile] = reactExports.useState(void 0);
+  const [profileNotice, setProfileNotice] = reactExports.useState("");
+  const [editorDraft, setEditorDraft] = reactExports.useState(void 0);
+  const [editorError, setEditorError] = reactExports.useState(void 0);
+  const [editorSaving, setEditorSaving] = reactExports.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState("");
+  const [deleteBusy, setDeleteBusy] = reactExports.useState(false);
+  const [step, setStep] = reactExports.useState(1);
+  const [startError, setStartError] = reactExports.useState("");
+  const [starting, setStarting] = reactExports.useState(false);
+  const [job, setJob] = reactExports.useState(void 0);
+  const [actionFilter, setActionFilter] = reactExports.useState("all");
+  const [categoryFilter, setCategoryFilter] = reactExports.useState("all");
+  const [hitBusy, setHitBusy] = reactExports.useState(false);
+  const [actionBusy, setActionBusy] = reactExports.useState(false);
+  const [confirmCancel, setConfirmCancel] = reactExports.useState(false);
+  const [confirmNewJob, setConfirmNewJob] = reactExports.useState(false);
+  const [confirmBulk, setConfirmBulk] = reactExports.useState(void 0);
+  const [outputDir, setOutputDir] = reactExports.useState("脱敏结果");
+  const [exporting, setExporting] = reactExports.useState(false);
+  const [exportError, setExportError] = reactExports.useState("");
+  const [exportResult, setExportResult] = reactExports.useState(void 0);
+  const [notice, setNotice] = reactExports.useState("");
+  const pendingEventsRef = reactExports.useRef([]);
+
+  const loadFiles = reactExports.useCallback(async () => {
+    setFilesState(void 0);
+    try {
+      const res = await window.kami.redactionListFiles?.();
+      if (res?.ok === true) {
+        const list = Array.isArray(res.files) ? res.files : [];
+        setFilesState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          files: list,
+          truncated: res.truncated === true,
+          skipped: Number.isInteger(res.skipped) && res.skipped >= 0 ? res.skipped : 0
+        });
+        setSelected((prev) => {
+          if (prev.size === 0) return prev;
+          const existing = new Set(list.map((file) => file?.path));
+          const next = new Set([...prev].filter((path) => existing.has(path)));
+          return next.size === prev.size ? prev : next;
+        });
+      } else {
+        setFilesState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区文档失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setFilesState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const loadProfiles = reactExports.useCallback(async () => {
+    setProfileState(void 0);
+    try {
+      const res = await window.kami.redactionListProfiles?.();
+      if (res?.ok === true) {
+        setProfileState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          profiles: Array.isArray(res.profiles) ? res.profiles : [],
+          samples: Array.isArray(res.samples) ? res.samples : [],
+          unloaded: Array.isArray(res.unloaded) ? res.unloaded : []
+        });
+      } else {
+        setProfileState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取脱敏方案失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setProfileState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const syncJob = reactExports.useCallback(async (jobId) => {
+    try {
+      const res = await window.kami.redactionState?.({ jobId });
+      if (res?.ok === true && res.job !== null && res.job !== void 0) {
+        setJob((prev) => prev !== void 0 && prev.id === res.job.id ? res.job : prev);
+      }
+    } catch {
+      // 同步失败不覆盖界面已有状态；下一次事件或手动操作会纠正。
+    }
+  }, []);
+
+  reactExports.useEffect(() => {
+    setFilesState(void 0);
+    setProfileState(void 0);
+    setQuery("");
+    setTypeFilter("all");
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setChosenProfile(void 0);
+    setProfileNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setEditorSaving(false);
+    setConfirmDeleteId("");
+    setDeleteBusy(false);
+    setStep(1);
+    setStartError("");
+    setStarting(false);
+    setJob(void 0);
+    setActionFilter("all");
+    setCategoryFilter("all");
+    setHitBusy(false);
+    setActionBusy(false);
+    setConfirmCancel(false);
+    setConfirmNewJob(false);
+    setConfirmBulk(void 0);
+    setOutputDir("脱敏结果");
+    setExporting(false);
+    setExportError("");
+    setExportResult(void 0);
+    setNotice("");
+    pendingEventsRef.current = [];
+    void loadFiles();
+    void loadProfiles();
+    void (async () => {
+      try {
+        const res = await window.kami.redactionState?.();
+        if (res?.ok === true && res.job !== null && res.job !== void 0) {
+          setJob(res.job);
+          setStep(3);
+        }
+      } catch {
+        // 恢复失败不阻塞新任务：留在第 1 步让用户照常开始。
+      }
+    })();
+  }, [cwd, loadFiles, loadProfiles]);
+
+  reactExports.useEffect(() => {
+    const off = window.kami.onRedactionEvent?.((event) => {
+      if (event === null || typeof event !== "object") return;
+      const buffer = pendingEventsRef.current;
+      buffer.push(event);
+      if (buffer.length > 400) buffer.shift();
+      setJob((prev) => {
+        if (prev === void 0) return prev;
+        return applyRedactionEventUI(prev, event);
+      });
+    });
+    return () => off?.();
+  }, []);
+
+  reactExports.useEffect(() => {
+    if (job === void 0) return;
+    const pending = pendingEventsRef.current.filter((event) => event?.jobId === job.id);
+    if (pending.length === 0) return;
+    pendingEventsRef.current = [];
+    setJob((prev) => {
+      if (prev === void 0 || prev.id !== job.id) return prev;
+      let next = prev;
+      for (const event of pending) next = applyRedactionEventUI(next, event);
+      return next;
+    });
+  }, [job === void 0 ? "" : job.id]);
+
+  const loadedFiles = filesState?.ok === true ? filesState.files : [];
+  const visibleFiles = filterRedactionFiles(loadedFiles, { query, typeFilter });
+  const savedProfiles = profileState?.ok === true ? profileState.profiles : [];
+  const sampleProfiles = profileState?.ok === true ? profileState.samples : [];
+  const unloadedProfiles = profileState?.ok === true ? profileState.unloaded : [];
+  const selectedCount = selected.size;
+  const step1Check = canProceedRedactionStep1({ selectedCount, profile: chosenProfile });
+
+  const toggleSelected = (path) => {
+    if (selected.has(path)) {
+      const next = new Set(selected);
+      next.delete(path);
+      setSelected(next);
+      setSelectionNotice("");
+      return;
+    }
+    if (selected.size >= REDACTION_MAX_FILES) {
+      setSelectionNotice(`最多选择 ${REDACTION_MAX_FILES} 份文档，已选满。`);
+      return;
+    }
+    const next = new Set(selected);
+    next.add(path);
+    setSelected(next);
+    setSelectionNotice("");
+  };
+
+  const selectVisibleFiles = () => {
+    const next = new Set(selected);
+    let skipped = 0;
+    for (const file of visibleFiles) {
+      if (next.has(file.path)) continue;
+      if (next.size >= REDACTION_MAX_FILES) {
+        skipped += 1;
+        continue;
+      }
+      next.add(file.path);
+    }
+    setSelected(next);
+    setSelectionNotice(skipped > 0 ? `最多选择 ${REDACTION_MAX_FILES} 份文档，还有 ${skipped} 份未选中。` : "");
+  };
+
+  const clearSelection = () => {
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+  };
+
+  const cloneProfileForChoice = (profile) => ({
+    ...(typeof profile.id === "string" && profile.id !== "" ? { id: profile.id } : {}),
+    name: profile.name,
+    description: typeof profile.description === "string" ? profile.description : "",
+    categories: Array.isArray(profile.categories) ? [...profile.categories] : [],
+    customTerms: Array.isArray(profile.customTerms) ? profile.customTerms.filter((term) => typeof term === "string") : []
+  });
+
+  const chooseSavedProfile = (profile) => {
+    setChosenProfile(cloneProfileForChoice(profile));
+    setProfileNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const applySample = (sample) => {
+    const draft = sampleToDraftRedaction(sample);
+    setChosenProfile({
+      name: draft.name,
+      description: draft.description,
+      categories: [...draft.categories],
+      customTerms: [...draft.customTerms]
+    });
+    setProfileNotice(`已套用示例「${draft.name}」；可直接下一步，或点「修改当前方案」后保存为工作区方案。`);
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const openNewEditor = () => {
+    setEditorDraft(newProfileDraft());
+    setEditorError(void 0);
+    setProfileNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditEditor = (profile) => {
+    setEditorDraft(profileToDraftUI(profile));
+    setEditorError(void 0);
+    setProfileNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditChosen = () => {
+    if (chosenProfile === void 0) return;
+    setEditorDraft(profileToDraftUI(chosenProfile));
+    setEditorError(void 0);
+    setProfileNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const updateEditor = (patch) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : { ...prev, ...patch });
+    setEditorError(void 0);
+  };
+
+  const toggleEditorCategory = (id) => {
+    setEditorDraft((prev) => {
+      if (prev === void 0) return prev;
+      const categories = Array.isArray(prev.categories) ? prev.categories : [];
+      return {
+        ...prev,
+        categories: categories.includes(id) ? categories.filter((item) => item !== id) : [...categories, id]
+      };
+    });
+    setEditorError(void 0);
+  };
+
+  const updateEditorTerm = (index, value) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : {
+      ...prev,
+      customTerms: prev.customTerms.map((term, termIndex) => termIndex === index ? value : term)
+    });
+    setEditorError(void 0);
+  };
+
+  const addEditorTerm = () => {
+    if (editorDraft === void 0) return;
+    const nonEmpty = editorDraft.customTerms.filter((term) => typeof term === "string" && term.trim() !== "").length;
+    if (nonEmpty >= REDACTION_MAX_CUSTOM_TERMS) {
+      setEditorError({ message: `自定义词最多 ${REDACTION_MAX_CUSTOM_TERMS} 条` });
+      return;
+    }
+    setEditorDraft({ ...editorDraft, customTerms: [...editorDraft.customTerms, ""] });
+    setEditorError(void 0);
+  };
+
+  const removeEditorTerm = (index) => {
+    if (editorDraft === void 0) return;
+    setEditorDraft({ ...editorDraft, customTerms: editorDraft.customTerms.filter((_, termIndex) => termIndex !== index) });
+    setEditorError(void 0);
+  };
+
+  const saveEditor = async () => {
+    if (editorDraft === void 0 || editorSaving) return;
+    const checked = validateProfileDraft(editorDraft);
+    if (!checked.ok) {
+      setEditorError({
+        message: checked.message,
+        termIndex: Number.isInteger(checked.termIndex) ? checked.termIndex : void 0
+      });
+      return;
+    }
+    setEditorSaving(true);
+    setEditorError(void 0);
+    try {
+      const res = await window.kami.redactionSaveProfile(checked.payload);
+      if (res?.ok === true && res.profile !== void 0 && res.profile !== null) {
+        const saved = res.profile;
+        setEditorDraft(void 0);
+        setChosenProfile(cloneProfileForChoice(saved));
+        setProfileNotice("");
+        onToast?.(`已保存脱敏方案：${saved.name}`, "success");
+        await loadProfiles();
+      } else {
+        setEditorError({
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "保存脱敏方案失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setEditorError({ message: errorText(error) });
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  const deleteProfileItem = async (id) => {
+    if (deleteBusy) return;
+    setDeleteBusy(true);
+    setProfileNotice("");
+    try {
+      const res = await window.kami.redactionDeleteProfile({ id });
+      if (res?.ok === true) {
+        setConfirmDeleteId("");
+        onToast?.("已删除脱敏方案（已导出的脱敏副本不受影响）", "success");
+        if (chosenProfile !== void 0 && chosenProfile.id === id) setChosenProfile(void 0);
+        await loadProfiles();
+      } else {
+        setConfirmDeleteId("");
+        setProfileNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "删除脱敏方案失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmDeleteId("");
+      setProfileNotice(errorText(error));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const goToStepTwo = () => {
+    if (!step1Check.ok) {
+      setProfileNotice(step1Check.message);
+      return;
+    }
+    setStartError("");
+    setStep(2);
+  };
+
+  const startScan = async () => {
+    if (starting || chosenProfile === void 0) return;
+    const check = canProceedRedactionStep1({ selectedCount, profile: chosenProfile });
+    if (!check.ok) {
+      setStartError(check.message);
+      return;
+    }
+    const orderedPaths = loadedFiles
+      .filter((file) => selected.has(file.path))
+      .map((file) => file.path);
+    setStarting(true);
+    setStartError("");
+    try {
+      const res = await window.kami.redactionStart({
+        paths: orderedPaths,
+        profile: {
+          name: chosenProfile.name,
+          description: chosenProfile.description ?? "",
+          categories: chosenProfile.categories,
+          customTerms: chosenProfile.customTerms
+        }
+      });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        pendingEventsRef.current = pendingEventsRef.current.filter((event) => event?.jobId === res.jobId);
+        let nextJob = res.job;
+        for (const event of pendingEventsRef.current) nextJob = applyRedactionEventUI(nextJob, event);
+        pendingEventsRef.current = [];
+        setJob(nextJob);
+        setStep(3);
+        setActionFilter("all");
+        setCategoryFilter("all");
+        setHitBusy(false);
+        setActionBusy(false);
+        setConfirmCancel(false);
+        setConfirmNewJob(false);
+        setConfirmBulk(void 0);
+        setOutputDir("脱敏结果");
+        setExporting(false);
+        setExportError("");
+        setExportResult(void 0);
+        setNotice("");
+        return;
+      }
+      setStartError(typeof res?.message === "string" && res.message !== "" ? res.message : "开始扫描失败，请稍后重试。");
+    } catch (error) {
+      setStartError(errorText(error));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const cancelScan = async () => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setNotice("");
+    try {
+      const res = await window.kami.redactionCancel({ jobId: job.id });
+      setConfirmCancel(false);
+      if (res?.ok === true) {
+        setNotice("已请求取消，正在停止扫描…");
+        await syncJob(job.id);
+      } else {
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "取消失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmCancel(false);
+      setNotice(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const toggleHitAction = async (fileIndex, hitIndex, action) => {
+    if (job === void 0 || hitBusy || job.status === "running") return;
+    const current = job.files?.[fileIndex]?.hits?.[hitIndex];
+    const currentAction = current?.action === "keep" ? "keep" : "redact";
+    if (currentAction === action) return;
+    setHitBusy(true);
+    setNotice("");
+    try {
+      const res = await window.kami.redactionSetHitAction({ jobId: job.id, fileIndex, hitIndex, action });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) setJob(res.job);
+      else setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "更新命中决策失败，请重试。");
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setHitBusy(false);
+    }
+  };
+
+  const setAllHits = async (action, fileIndex) => {
+    if (job === void 0 || hitBusy || actionBusy || job.status === "running") return;
+    setHitBusy(true);
+    setNotice("");
+    try {
+      const payload = fileIndex === void 0 ? { jobId: job.id, action } : { jobId: job.id, fileIndex, action };
+      const res = await window.kami.redactionSetAllHits(payload);
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        setJob(res.job);
+        setConfirmBulk(void 0);
+      } else {
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "批量更新命中决策失败，请重试。");
+      }
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setHitBusy(false);
+    }
+  };
+
+  const exportCopies = async () => {
+    if (job === void 0 || exporting || job.status === "running") return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const res = await window.kami.redactionExport({ jobId: job.id, outputDir });
+      if (res?.ok === true) {
+        setExportResult(res);
+        onToast?.(`已导出脱敏副本：${res.documents} 份文档`, "success");
+      } else {
+        const message = typeof res?.message === "string" && res.message !== "" ? res.message : "导出脱敏副本失败，请重试。";
+        setExportResult(void 0);
+        setExportError(message);
+        onToast?.(`导出脱敏副本失败：${message}`, "error");
+      }
+    } catch (error) {
+      const message = errorText(error);
+      setExportResult(void 0);
+      setExportError(message);
+      onToast?.(`导出脱敏副本失败：${message}`, "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const startNewJob = () => {
+    setJob(void 0);
+    setStep(1);
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setActionFilter("all");
+    setCategoryFilter("all");
+    setHitBusy(false);
+    setActionBusy(false);
+    setConfirmCancel(false);
+    setConfirmNewJob(false);
+    setConfirmBulk(void 0);
+    setOutputDir("脱敏结果");
+    setExporting(false);
+    setExportError("");
+    setExportResult(void 0);
+    setNotice("");
+    setStartError("");
+    void loadFiles();
+  };
+
+  const stepsHead = redactionJsxs("ol", {
+    className: "redaction-steps",
+    "aria-label": "脱敏工作台步骤",
+    children: REDACTION_STEPS.map((item) => {
+      const current = step === item.id;
+      const done = step > item.id;
+      return redactionJsxs("li", {
+        className: `redaction-step${current ? " redaction-step-current" : ""}${done ? " redaction-step-done" : ""}`,
+        "aria-current": current ? "step" : void 0,
+        children: [
+          redactionJsx("span", { className: "redaction-step-no", children: done ? redactionJsx(IconCheck, { size: 12 }) : item.id }),
+          redactionJsx("span", { className: "redaction-step-label", children: item.label }),
+          done ? redactionJsx("span", { className: "sr-only", children: "已完成" }) : null
+        ]
+      }, item.id);
+    })
+  });
+
+  const renderFileTypeBadge = (file) => {
+    const kind = redactionFileKind(file);
+    return redactionJsx("span", {
+      className: `redaction-file-type redaction-file-type-${kind}`,
+      children: redactionFileTypeLabel(file)
+    });
+  };
+
+  const renderProfileCard = (profile) => {
+    const categories = Array.isArray(profile.categories) ? profile.categories : [];
+    const terms = Array.isArray(profile.customTerms) ? profile.customTerms : [];
+    const isChosen = chosenProfile !== void 0 && typeof chosenProfile.id === "string" && chosenProfile.id === profile.id;
+    const confirming = confirmDeleteId === profile.id;
+    return redactionJsxs("article", {
+      className: `redaction-profile-card${isChosen ? " redaction-profile-card-selected" : ""}`,
+      "data-profile-id": profile.id,
+      children: [
+        redactionJsxs("div", { className: "redaction-card-head", children: [
+          redactionJsx("h3", { className: "redaction-profile-name", children: profile.name || profile.id }),
+          redactionJsx("span", { className: "redaction-card-meta", children: `${categories.length} 个类别 / ${terms.length} 个自定义词` })
+        ] }),
+        typeof profile.description === "string" && profile.description !== ""
+          ? redactionJsx("p", { className: "redaction-profile-desc", children: profile.description })
+          : redactionJsx("p", { className: "redaction-profile-desc redaction-profile-desc-empty", children: "未填写描述" }),
+        redactionJsxs("div", { className: "redaction-category-chips", children: categories.length === 0
+          ? [redactionJsx("span", { className: "redaction-category-chip redaction-category-chip-muted", children: "仅自定义词" }, "none")]
+          : [
+              ...categories.map((id) => redactionJsx("span", {
+                className: "redaction-category-chip",
+                title: `替换为 ${redactionCategoryToken(id)}`,
+                children: redactionCategoryLabel(id)
+              }, id)),
+              terms.length > 0 ? redactionJsx("span", { className: "redaction-category-chip redaction-category-chip-more", children: `+${terms.length} 个自定义词` }, "custom") : null
+            ] }),
+        redactionJsx("div", { className: "redaction-profile-actions", children: confirming
+          ? [
+              redactionJsx("span", { className: "redaction-confirm-text", role: "status", children: "确认删除这个脱敏方案？" }),
+              redactionJsx("button", { type: "button", className: "mini-btn danger redaction-confirm-delete", disabled: deleteBusy, onClick: () => void deleteProfileItem(profile.id), children: deleteBusy ? "删除中…" : "确认删除" }),
+              redactionJsx("button", { type: "button", className: "mini-btn", disabled: deleteBusy, onClick: () => setConfirmDeleteId(""), children: "取消" })
+            ]
+          : [
+              isChosen
+                ? redactionJsxs("span", { className: "redaction-profile-chosen-badge", role: "status", children: [redactionJsx(IconCheck, { size: 13 }), "当前选用"] })
+                : redactionJsx("button", { type: "button", className: "primary-btn redaction-profile-use", onClick: () => chooseSavedProfile(profile), children: "使用" }),
+              redactionJsx("button", { type: "button", className: "mini-btn redaction-profile-edit", onClick: () => openEditEditor(profile), children: "编辑" }),
+              redactionJsx("button", { type: "button", className: "mini-btn danger redaction-profile-delete", onClick: () => setConfirmDeleteId(profile.id), children: "删除" })
+            ] })
+      ]
+    });
+  };
+
+  const renderSampleCard = (sample) => {
+    const categories = Array.isArray(sample.categories) ? sample.categories : [];
+    const terms = Array.isArray(sample.customTerms) ? sample.customTerms : [];
+    return redactionJsxs("article", {
+      className: "redaction-sample-card",
+      "data-sample-key": sample.key,
+      children: [
+        redactionJsxs("div", { className: "redaction-card-head", children: [
+          redactionJsxs("div", { className: "redaction-sample-title", children: [
+            redactionJsx("span", { className: "redaction-sample-tag", children: "示例" }),
+            redactionJsx("h3", { className: "redaction-sample-name", children: sample.name })
+          ] }),
+          redactionJsx("span", { className: "redaction-card-meta", children: `${categories.length} 个类别 / ${terms.length} 个自定义词` })
+        ] }),
+        redactionJsx("p", { className: "redaction-profile-desc", children: sample.description }),
+        redactionJsx("div", { className: "redaction-category-chips", children: categories.map((id) => redactionJsx("span", {
+          className: "redaction-category-chip",
+          title: `替换为 ${redactionCategoryToken(id)}`,
+          children: redactionCategoryLabel(id)
+        }, id)) }),
+        redactionJsx("div", { className: "redaction-sample-actions", children: redactionJsx("button", {
+          type: "button",
+          className: "mini-btn redaction-sample-apply",
+          onClick: () => applySample(sample),
+          children: "套用示例"
+        }) })
+      ]
+    });
+  };
+
+  const renderProfileEditor = () => {
+    if (editorDraft === void 0) return null;
+    const terms = Array.isArray(editorDraft.customTerms) ? editorDraft.customTerms : [];
+    return redactionJsxs("section", {
+      className: "redaction-card redaction-profile-editor",
+      "data-redaction-editor": true,
+      children: [
+        redactionJsxs("div", { className: "redaction-card-head", children: [
+          redactionJsx("h2", { className: "redaction-card-title", children: editorDraft.mode === "edit" && editorDraft.id !== "" ? "编辑脱敏方案" : "新建脱敏方案" }),
+          redactionJsx("button", { type: "button", className: "mini-btn", onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" })
+        ] }),
+        redactionJsxs("div", { className: "redaction-form-grid", children: [
+          redactionJsxs("div", { className: "field", children: [
+            redactionJsxs("label", { className: "field-label", htmlFor: "redaction-profile-name", children: ["方案名称", redactionJsx("span", { className: "redaction-required", children: " *" })] }),
+            redactionJsx("input", {
+              id: "redaction-profile-name",
+              className: "redaction-input",
+              type: "text",
+              value: editorDraft.name,
+              placeholder: "例如：合同外发脱敏",
+              onChange: (event) => updateEditor({ name: event.currentTarget.value })
+            })
+          ] }),
+          redactionJsxs("div", { className: "field", children: [
+            redactionJsx("label", { className: "field-label", htmlFor: "redaction-profile-description", children: "描述（可选）" }),
+            redactionJsx("input", {
+              id: "redaction-profile-description",
+              className: "redaction-input",
+              type: "text",
+              value: editorDraft.description,
+              placeholder: "一句话说明这个方案隐藏什么",
+              onChange: (event) => updateEditor({ description: event.currentTarget.value })
+            })
+          ] })
+        ] }),
+        redactionJsxs("div", { className: "redaction-category-editor", children: [
+          redactionJsxs("p", { className: "redaction-editor-title", children: [`内置类别（已选 ${editorDraft.categories.length} 个；命中后替换为对应标记）`] }),
+          redactionJsx("div", { className: "redaction-category-grid", children: REDACTION_CATEGORY_META.map((item) => {
+            const checked = editorDraft.categories.includes(item.id);
+            return redactionJsxs("label", {
+              className: `redaction-category-option${checked ? " redaction-category-option-checked" : ""}`,
+              children: [
+                redactionJsx("input", {
+                  type: "checkbox",
+                  checked,
+                  "aria-label": `启用${item.label}`,
+                  onChange: () => toggleEditorCategory(item.id)
+                }),
+                redactionJsxs("span", { className: "redaction-category-option-main", children: [
+                  redactionJsx("span", { className: "redaction-category-option-label", children: item.label }),
+                  redactionJsx("code", { className: "redaction-token-chip", children: item.token })
+                ] }),
+                redactionJsx("span", { className: "redaction-category-option-desc", children: item.description })
+              ]
+            }, item.id);
+          }) })
+        ] }),
+        redactionJsxs("div", { className: "redaction-term-editor", children: [
+          redactionJsxs("p", { className: "redaction-editor-title", children: [`自定义词（${terms.filter((term) => typeof term === "string" && term.trim() !== "").length} 条，上限 ${REDACTION_MAX_CUSTOM_TERMS}）`] }),
+          redactionJsx("p", { className: "field-hint", children: "字面匹配、不区分大小写，每条 2–50 字；空行会被忽略。适合补充姓名、项目代号、公司简称等。" }),
+          terms.length === 0
+            ? redactionJsx("p", { className: "redaction-empty-note", children: "还没有自定义词；点击「添加自定义词」补充。" })
+            : redactionJsx("div", { className: "redaction-term-rows", children: terms.map((term, index) => {
+              const invalid = editorError !== void 0 && editorError.termIndex === index;
+              return redactionJsxs("div", {
+                className: `redaction-term-row${invalid ? " redaction-term-row-invalid" : ""}`,
+                "data-term-index": index,
+                children: [
+                  redactionJsx("input", {
+                    className: "redaction-input",
+                    type: "text",
+                    value: term,
+                    placeholder: "例如：内部代号 / 张三",
+                    "aria-label": `第 ${index + 1} 个自定义词`,
+                    "aria-invalid": invalid ? "true" : void 0,
+                    onChange: (event) => updateEditorTerm(index, event.currentTarget.value)
+                  }),
+                  redactionJsx("button", { type: "button", className: "mini-btn danger redaction-remove-term", onClick: () => removeEditorTerm(index), children: "删除" }),
+                  invalid ? redactionJsx("p", { className: "redaction-inline-error", role: "alert", children: editorError.message }) : null
+                ]
+              }, index);
+            }) }),
+          redactionJsx("button", { type: "button", className: "mini-btn redaction-add-term", onClick: addEditorTerm, children: "添加自定义词" })
+        ] }),
+        editorError !== void 0 && editorError.termIndex === void 0
+          ? redactionJsx("div", { className: "redaction-error-box", role: "alert", children: editorError.message })
+          : null,
+        redactionJsxs("div", { className: "redaction-step-actions", children: [
+          redactionJsx("button", { type: "button", className: "mini-btn", disabled: editorSaving, onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" }),
+          redactionJsx("button", { type: "button", className: "primary-btn redaction-profile-save", disabled: editorSaving, onClick: () => void saveEditor(), children: editorSaving ? "保存中…" : "保存方案" })
+        ] })
+      ]
+    });
+  };
+
+  const filesPanel = redactionJsxs("section", { className: "redaction-card redaction-files-card", children: [
+    redactionJsxs("div", { className: "redaction-card-head", children: [
+      redactionJsxs("h2", { className: "redaction-card-title", children: ["工作区文档", redactionJsx("span", { className: "redaction-count", children: loadedFiles.length })] }),
+      redactionJsx("span", { className: "redaction-card-meta", children: "支持 Word（.docx）/ Markdown / 文本" })
+    ] }),
+    redactionJsxs("div", { className: "redaction-toolbar", children: [
+      redactionJsxs("div", { className: "redaction-search", children: [
+        redactionJsx(IconSearch, { size: 15 }),
+        redactionJsx("input", {
+          className: "redaction-search-input",
+          type: "text",
+          value: query,
+          placeholder: "搜索文档名称或路径…",
+          "aria-label": "搜索文档",
+          onChange: (event) => setQuery(event.currentTarget.value)
+        })
+      ] }),
+      redactionJsx("div", { className: "seg-toggle redaction-type-filter", role: "group", "aria-label": "文档类型筛选", children: REDACTION_TYPE_FILTERS.map((item) => redactionJsx("button", {
+        type: "button",
+        className: `seg-toggle-btn${typeFilter === item.id ? " seg-toggle-active" : ""}`,
+        "aria-pressed": typeFilter === item.id,
+        title: item.id === "markdown" ? "包含 .md 与 .markdown" : void 0,
+        onClick: () => setTypeFilter(item.id),
+        children: item.label
+      }, item.id)) })
+    ] }),
+    selectionNotice !== ""
+      ? redactionJsx("p", { className: "redaction-notice redaction-notice-warn", role: "status", children: selectionNotice })
+      : null,
+    filesState === void 0
+      ? redactionJsx(LoadingState, { text: "正在读取工作区文档…" })
+      : filesState.ok !== true
+        ? redactionJsxs("div", { className: "redaction-empty-wrap", children: [
+            redactionJsx(ErrorState, { message: filesState.message, onRetry: () => void loadFiles() }),
+            filesState.reason === "no-workspace"
+              ? redactionJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开脱敏工作台。" })
+              : null
+          ] })
+        : visibleFiles.length === 0
+          ? redactionJsx(EmptyState, {
+              title: loadedFiles.length === 0 ? "还没有可脱敏的文档" : "没有匹配的文档",
+              description: loadedFiles.length === 0
+                ? "把 .docx / .md / .markdown / .txt 文档放进工作区后重试；也可以刷新列表。"
+                : "换个关键词或类型筛选，或清空搜索。"
+            })
+          : redactionJsx("div", { className: "redaction-file-list", role: "group", "aria-label": "可脱敏文档", children: visibleFiles.map((file) => {
+              const checked = selected.has(file.path);
+              return redactionJsxs("label", {
+                className: `redaction-file-row${checked ? " redaction-file-row-selected" : ""}`,
+                "data-path": file.path,
+                children: [
+                  redactionJsx("input", {
+                    type: "checkbox",
+                    checked,
+                    "aria-label": `选择 ${file.name ?? file.path}`,
+                    onChange: () => toggleSelected(file.path)
+                  }),
+                  renderFileTypeBadge(file),
+                  redactionJsxs("span", { className: "redaction-file-main", children: [
+                    redactionJsx("span", { className: "redaction-file-name", children: file.name ?? file.path }),
+                    typeof file.path === "string" && file.path !== file.name
+                      ? redactionJsx("span", { className: "redaction-file-path", children: file.path })
+                      : null
+                  ] }),
+                  redactionJsx("span", { className: "redaction-file-meta", children: formatRedactionBytes(file.size) })
+                ]
+              }, file.path);
+            }) }),
+    filesState?.ok === true && filesState.truncated
+      ? redactionJsx("p", { className: "field-hint", children: "文档数量较多，仅列出前 200 份；可在搜索框里缩小范围。" })
+      : null,
+    redactionJsxs("div", { className: "redaction-files-foot", children: [
+      redactionJsx("span", { className: "redaction-selection-count", children: `已选 ${selectedCount} 份（上限 ${REDACTION_MAX_FILES}）` }),
+      redactionJsxs("div", { className: "redaction-files-foot-ops", children: [
+        redactionJsx("button", { type: "button", className: "mini-btn", disabled: visibleFiles.length === 0, onClick: selectVisibleFiles, children: "全选可见" }),
+        redactionJsx("button", { type: "button", className: "mini-btn", disabled: selectedCount === 0, onClick: clearSelection, children: "清空" })
+      ] })
+    ] })
+  ] });
+
+  const profilesPanel = redactionJsxs("section", { className: "redaction-card redaction-profiles-card", children: [
+    redactionJsxs("div", { className: "redaction-card-head", children: [
+      redactionJsxs("h2", { className: "redaction-card-title", children: ["脱敏方案", redactionJsx("span", { className: "redaction-count", children: savedProfiles.length })] }),
+      redactionJsx("button", { type: "button", className: "mini-btn redaction-new-profile-btn", onClick: openNewEditor, children: "新建方案" })
+    ] }),
+    profileNotice !== ""
+      ? redactionJsx("p", { className: "redaction-notice", role: "status", children: profileNotice })
+      : null,
+    unloadedProfiles.length > 0
+      ? redactionJsxs("div", { className: "redaction-notice redaction-notice-warn", children: [
+          redactionJsx("p", { children: `有 ${unloadedProfiles.length} 个方案文件未能加载（其余方案照常可用）：` }),
+          ...unloadedProfiles.map((item, index) => redactionJsx("p", { className: "redaction-unloaded-row", children: `${item.fileName}：${item.message}` }, index))
+        ] })
+      : null,
+    profileState === void 0
+      ? redactionJsx(LoadingState, { text: "正在读取脱敏方案…" })
+      : profileState.ok !== true
+        ? redactionJsxs("div", { className: "redaction-empty-wrap", children: [
+            redactionJsx(ErrorState, { message: profileState.message, onRetry: () => void loadProfiles() }),
+            profileState.reason === "no-workspace"
+              ? redactionJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开脱敏工作台。" })
+              : null
+          ] })
+        : redactionJsxs(jsxRuntimeExports.Fragment, { children: [
+            renderProfileEditor(),
+            chosenProfile !== void 0 && !(typeof chosenProfile.id === "string" && chosenProfile.id !== "" && savedProfiles.some((item) => item?.id === chosenProfile.id))
+              ? redactionJsxs("div", { className: "redaction-chosen-bar", children: [
+                  redactionJsxs("div", { className: "redaction-chosen-main", children: [
+                    redactionJsx("span", { className: "redaction-chosen-label", children: "当前方案" }),
+                    redactionJsx("span", { className: "redaction-chosen-name", children: chosenProfile.name }),
+                    redactionJsx("span", { className: "redaction-card-meta", children: `${chosenProfile.categories.length} 个类别 / ${chosenProfile.customTerms.length} 个自定义词` })
+                  ] }),
+                  redactionJsx("button", { type: "button", className: "mini-btn redaction-edit-chosen", onClick: openEditChosen, children: "修改当前方案" })
+                ] })
+              : null,
+            savedProfiles.length === 0
+              ? redactionJsx("p", { className: "redaction-empty-note", children: "工作区里还没有保存的脱敏方案；可以套用下面的内置示例，或新建一个方案。" })
+              : redactionJsx("div", { className: "redaction-profile-list", children: savedProfiles.map(renderProfileCard) }),
+            redactionJsxs("section", { className: "redaction-samples", "aria-label": "内置示例脱敏方案", children: [
+              redactionJsx("h3", { className: "redaction-samples-title", children: "内置示例" }),
+              redactionJsx("p", { className: "field-hint", children: "示例只读展示：点击「套用示例」直接使用；如需保存为工作区方案，套用后点「修改当前方案」再保存。" }),
+              redactionJsx("div", { className: "redaction-sample-list", children: sampleProfiles.map(renderSampleCard) })
+            ] })
+          ] })
+  ] });
+
+  const stepOneContent = redactionJsxs(jsxRuntimeExports.Fragment, { children: [
+    redactionJsx("p", { className: "redaction-intro", children: "选工作区里的文档与一个脱敏方案：在本机按确定性规则找出邮箱、手机号、身份证号、银行卡号、IP、网址与自定义词，逐条确认保留或脱敏后导出新的脱敏副本。一次最多 20 份文档，不调用模型、不联网。" }),
+    redactionJsxs("div", { className: "redaction-step1-grid", children: [filesPanel, profilesPanel] }),
+    redactionJsxs("div", { className: "redaction-footer-bar", children: [
+      redactionJsxs("div", { className: "redaction-footer-main", children: [
+        redactionJsx("span", { className: "redaction-footer-summary", children: redactionSelectionSummary({ selectedCount, profile: chosenProfile }) }),
+        redactionJsx("span", { className: "redaction-footer-hint", children: step1Check.ok ? "下一步可确认文档与方案并扫描" : step1Check.message })
+      ] }),
+      redactionJsx("button", {
+        type: "button",
+        className: "primary-btn redaction-next-btn",
+        disabled: !step1Check.ok,
+        onClick: goToStepTwo,
+        children: "下一步：确认并扫描"
+      })
+    ] })
+  ] });
+
+  const stepTwoContent = chosenProfile === void 0
+    ? null
+    : (() => {
+        const categories = Array.isArray(chosenProfile.categories) ? chosenProfile.categories : [];
+        const terms = Array.isArray(chosenProfile.customTerms) ? chosenProfile.customTerms.filter((term) => typeof term === "string" && term.trim() !== "") : [];
+        const selectedFiles = loadedFiles.filter((file) => selected.has(file.path));
+        return redactionJsxs(jsxRuntimeExports.Fragment, { children: [
+          redactionJsxs("div", { className: "redaction-selected-bar", children: [
+            redactionJsxs("div", { className: "redaction-selected-main", children: [
+              redactionJsx("span", { className: "redaction-selected-name", children: chosenProfile.name }),
+              redactionJsx("span", { className: "redaction-card-meta", children: `${selectedCount} 份文档 · ${categories.length} 个类别 / ${terms.length} 个自定义词` })
+            ] })
+          ] }),
+          redactionJsx("p", { className: "redaction-intro", children: "确认本次要扫描的文档与脱敏方案。扫描完全在本机按确定性规则进行：不调用模型、不联网；原文档不会被修改，导出的是新的脱敏副本。" }),
+          redactionJsxs("div", { className: "redaction-review-grid", children: [
+            redactionJsxs("section", { className: "redaction-card", children: [
+              redactionJsxs("h2", { className: "redaction-card-title", children: ["文档（", selectedCount, " 份）"] }),
+              redactionJsx("ul", { className: "redaction-review-file-list", children: selectedFiles.map((file) => redactionJsxs("li", { className: "redaction-review-file-row", children: [
+                renderFileTypeBadge(file),
+                redactionJsxs("span", { className: "redaction-review-file-main", children: [
+                  redactionJsx("span", { className: "redaction-file-name", children: file.name ?? file.path }),
+                  typeof file.path === "string" && file.path !== file.name
+                    ? redactionJsx("span", { className: "redaction-file-path", children: file.path })
+                    : null
+                ] }),
+                redactionJsx("span", { className: "redaction-file-meta", children: formatRedactionBytes(file.size) })
+              ] }, file.path)) })
+            ] }),
+            redactionJsxs("section", { className: "redaction-card", children: [
+              redactionJsx("h2", { className: "redaction-card-title", children: "脱敏方案" }),
+              typeof chosenProfile.description === "string" && chosenProfile.description !== ""
+                ? redactionJsx("p", { className: "redaction-profile-desc", children: chosenProfile.description })
+                : null,
+              redactionJsx("div", { className: "redaction-review-label", children: "内置类别与替换标记" }),
+              redactionJsx("div", { className: "redaction-category-chips", children: categories.length === 0
+                ? redactionJsx("span", { className: "redaction-category-chip redaction-category-chip-muted", children: "未启用内置类别" })
+                : categories.map((id) => redactionJsx("span", {
+                    className: "redaction-category-chip",
+                    title: `替换为 ${redactionCategoryToken(id)}`,
+                    children: `${redactionCategoryLabel(id)} → ${redactionCategoryToken(id)}`
+                  }, id)) }),
+              redactionJsx("div", { className: "redaction-review-label", children: "自定义词" }),
+              terms.length === 0
+                ? redactionJsx("p", { className: "redaction-empty-note", children: "未填写自定义词。" })
+                : redactionJsx("div", { className: "redaction-term-chips", children: terms.map((term, index) => redactionJsx("span", { className: "redaction-term-chip", children: term }, `${index}-${term}`)) }),
+              redactionJsx("p", { className: "field-hint", children: "扫描按段落与文本命中，重叠命中会合并；身份证号会校验校验码、银行卡号会做 Luhn 号码校验，减少误报。" })
+            ] })
+          ] }),
+          startError !== ""
+            ? redactionJsx("div", { className: "redaction-error-box", role: "alert", children: startError })
+            : null,
+          redactionJsxs("div", { className: "redaction-footer-bar", children: [
+            redactionJsxs("div", { className: "redaction-footer-main", children: [
+              redactionJsx("span", { className: "redaction-footer-summary", children: `${chosenProfile.name} · ${selectedCount} 份文档 · ${categories.length} 个类别 / ${terms.length} 个自定义词` }),
+              redactionJsx("span", { className: "redaction-footer-hint", children: "确定性本地扫描；原文档不会被修改" })
+            ] }),
+            redactionJsxs("div", { className: "redaction-footer-actions", children: [
+              redactionJsx("button", { type: "button", className: "mini-btn", disabled: starting, onClick: () => { setStep(1); setStartError(""); }, children: "上一步" }),
+              redactionJsx("button", { type: "button", className: "primary-btn redaction-start-btn", disabled: starting, onClick: () => void startScan(), children: starting ? "提交中…" : `开始扫描（${selectedCount} 份）` })
+            ] })
+          ] })
+        ] });
+      })();
+
+  const renderJobFileRow = (file) => {
+    const counts = redactionHitCounts(file.hits);
+    return redactionJsxs("div", {
+      className: "redaction-job-file",
+      "data-status": file.status,
+      children: [
+        redactionJsx("span", { className: `redaction-status-badge redaction-tone-${redactionFileStatusTone(file.status)}`, children: redactionFileStatusLabel(file.status) }),
+        redactionJsx("span", { className: "redaction-file-index", children: file.index + 1 }),
+        redactionJsxs("span", { className: "redaction-job-file-main", children: [
+          redactionJsx("span", { className: "redaction-job-file-name", children: file.name ?? file.relPath }),
+          typeof file.relPath === "string" && file.relPath !== file.name
+            ? redactionJsx("span", { className: "redaction-job-file-path", children: file.relPath })
+            : null,
+          typeof file.error === "string" && file.error !== ""
+            ? redactionJsx("span", { className: "redaction-job-file-error", children: file.error })
+            : null
+        ] }),
+        file.status === "done"
+          ? redactionJsx("span", { className: "redaction-card-meta", children: `命中 ${counts.total} · 将脱敏 ${counts.redacted} · 已保留 ${counts.kept}` })
+          : null
+      ]
+    }, file.index);
+  };
+
+  const stepThreeContent = job === void 0
+    ? redactionJsx(EmptyState, {
+        title: "还没有脱敏任务",
+        description: "先回到第 1 步选择文档与脱敏方案并开始扫描。",
+        action: redactionJsx("button", { type: "button", className: "mini-btn", onClick: () => setStep(1), children: "回到选文档" })
+      })
+    : (() => {
+        const tableFiles = Array.isArray(job.files) ? job.files : [];
+        const counts = job.counts ?? {};
+        const hitCountsValue = counts.hits ?? { total: 0, redacted: 0, kept: 0, byCategory: {} };
+        const percent = redactionJobProgressPercent(job);
+        const running = job.status === "running";
+        const allDoneClean = tableFiles.length > 0 && tableFiles.every((file) => file.status === "done" && (typeof file.error !== "string" || file.error === ""));
+        const presentCategories = REDACTION_CATEGORY_META.map((item) => item.id).filter((id) => (hitCountsValue.byCategory?.[id] ?? 0) > 0);
+        if ((hitCountsValue.byCategory?.custom ?? 0) > 0) presentCategories.push("custom");
+        const visibleSections = tableFiles.map((file) => {
+          const all = Array.isArray(file.hits) ? file.hits : [];
+          const entries = all
+            .map((hit, hitIndex) => ({ hit, hitIndex }))
+            .filter(({ hit }) => filterRedactionHits([hit], { actionFilter, categoryFilter }).length > 0);
+          return { file, all, entries };
+        }).filter(({ file, entries }) => (
+          (actionFilter === "all" && categoryFilter === "all") ||
+          entries.length > 0 ||
+          file.status === "failed" ||
+          file.status === "cancelled"
+        ));
+        return redactionJsxs(jsxRuntimeExports.Fragment, { children: [
+          redactionJsxs("div", { className: "redaction-job-head", "data-job-status": job.status, children: [
+            redactionJsxs("div", { className: "redaction-job-main", children: [
+              redactionJsxs("div", { className: "redaction-job-title-row", children: [
+                redactionJsx("span", { className: `redaction-status-badge redaction-tone-${running ? "running" : job.status === "cancelled" ? "muted" : "ok"}`, children: running ? "扫描中" : job.status === "cancelled" ? "已取消" : "已完成" }),
+                redactionJsx("span", { className: "redaction-job-profile", children: job.profile?.name ?? "脱敏方案" })
+              ] }),
+              redactionJsx("p", { className: "redaction-job-summary", children: redactionJobSummaryText(job) }),
+              redactionJsx("div", {
+                className: "redaction-progress",
+                role: "progressbar",
+                "aria-label": "扫描进度",
+                "aria-valuemin": 0,
+                "aria-valuemax": 100,
+                "aria-valuenow": percent,
+                children: redactionJsx("span", { className: "redaction-progress-fill", style: { width: `${percent}%` } })
+              }),
+              redactionJsxs("div", { className: "redaction-job-counts", children: [
+                redactionJsx("span", { className: "redaction-job-counts-line", children: `文档：完成 ${Number.isInteger(counts.done) ? counts.done : 0} · 失败 ${Number.isInteger(counts.failed) ? counts.failed : 0} · 已取消 ${Number.isInteger(counts.cancelled) ? counts.cancelled : 0}` }),
+                redactionJsx("span", { className: "redaction-job-hit-counts", children: formatRedactionHitCounts(hitCountsValue) })
+              ] })
+            ] }),
+            redactionJsxs("div", { className: "redaction-job-head-actions", children: confirmCancel
+              ? [
+                  redactionJsx("span", { className: "redaction-confirm-text", role: "status", children: "确认取消正在运行的扫描任务？已完成的命中仍可核对与导出。" }),
+                  redactionJsx("button", { type: "button", className: "mini-btn danger redaction-confirm-cancel", disabled: actionBusy, onClick: () => void cancelScan(), children: actionBusy ? "处理中…" : "确认取消" }),
+                  redactionJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmCancel(false), children: "继续运行" })
+                ]
+              : running
+                ? redactionJsx("button", { type: "button", className: "mini-btn danger redaction-cancel-btn", disabled: actionBusy, onClick: () => setConfirmCancel(true), children: "取消运行" })
+                : confirmNewJob
+                  ? [
+                      redactionJsx("span", { className: "redaction-confirm-text", role: "status", children: "确认新建脱敏？当前脱敏 / 保留决策不会保留。" }),
+                      redactionJsx("button", { type: "button", className: "mini-btn danger redaction-confirm-new-job", disabled: actionBusy, onClick: startNewJob, children: "确认新建" }),
+                      redactionJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(false), children: "取消" })
+                    ]
+                  : [
+                      redactionJsx("button", { type: "button", className: "primary-btn redaction-export-top-btn redaction-export-btn", title: "默认输出到工作区 脱敏结果/", disabled: exporting, onClick: () => void exportCopies(), children: exporting ? "导出中…" : "导出脱敏副本" }),
+                      redactionJsx("button", { type: "button", className: "mini-btn redaction-new-job-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(true), children: "新建脱敏" })
+                    ] })
+          ] }),
+          redactionJsx("p", { className: "redaction-intro", children: running
+            ? "扫描按顺序逐份进行；可以随时取消，已完成的文档仍可核对与导出。"
+            : "扫描已完成：逐条核对命中并决定「脱敏 / 保留」，确认后导出脱敏副本。保留的命中会原样留在副本里；原文档始终不改。" }),
+          notice !== "" ? redactionJsx("p", { className: "redaction-notice", role: "status", children: notice }) : null,
+          allDoneClean
+            ? redactionJsxs("details", { className: "redaction-job-files-collapsed", children: [
+                redactionJsx("summary", { children: `全部 ${tableFiles.length} 份文档已完成（展开查看每份状态）` }),
+                redactionJsx("div", { className: "redaction-job-files", role: "group", "aria-label": "文档扫描状态", children: tableFiles.map(renderJobFileRow) })
+              ] })
+            : redactionJsx("div", { className: "redaction-job-files", role: "group", "aria-label": "文档扫描状态", children: tableFiles.map(renderJobFileRow) }),
+          redactionJsxs("div", { className: "redaction-filter-bar", children: [
+            redactionJsxs("div", { className: "redaction-filter-row", children: [
+              redactionJsx("div", { className: "seg-toggle redaction-action-filter", role: "group", "aria-label": "命中处理状态筛选", children: REDACTION_ACTION_FILTERS.map((item) => {
+                const value = item.id === "all" ? hitCountsValue.total : item.id === "redact" ? hitCountsValue.redacted : hitCountsValue.kept;
+                return redactionJsx("button", {
+                  type: "button",
+                  className: `seg-toggle-btn${actionFilter === item.id ? " seg-toggle-active" : ""}`,
+                  "aria-pressed": actionFilter === item.id,
+                  onClick: () => setActionFilter(item.id),
+                  children: `${item.label} ${value}`
+                }, item.id);
+              }) }),
+              redactionJsx("div", { className: "redaction-category-filter", role: "group", "aria-label": "命中类别筛选", children: [
+                redactionJsx("button", {
+                  type: "button",
+                  className: `redaction-filter-chip${categoryFilter === "all" ? " redaction-filter-chip-active" : ""}`,
+                  "aria-pressed": categoryFilter === "all",
+                  onClick: () => setCategoryFilter("all"),
+                  children: `全部类别 ${hitCountsValue.total}`
+                }, "all"),
+                ...presentCategories.map((id) => redactionJsx("button", {
+                  type: "button",
+                  className: `redaction-filter-chip${categoryFilter === id ? " redaction-filter-chip-active" : ""}`,
+                  "aria-pressed": categoryFilter === id,
+                  onClick: () => setCategoryFilter(id),
+                  children: `${redactionCategoryLabel(id)} ${hitCountsValue.byCategory?.[id] ?? 0}`
+                }, id))
+              ] })
+            ] }),
+            redactionJsx("span", { className: "redaction-card-meta", children: "脱敏后的命中替换为类别标记；保留项原样写入副本" })
+          ] }),
+          visibleSections.length === 0
+            ? redactionJsx("div", { className: "redaction-empty-findings", role: "status", children: "没有符合当前筛选的命中。" })
+            : redactionJsx("div", { className: "redaction-findings", children: visibleSections.map(({ file, all, entries }) => {
+                const fileCounts = redactionHitCounts(all);
+                const busyDisabled = running || hitBusy || actionBusy;
+                return redactionJsxs("section", {
+                  className: "redaction-doc-section",
+                  "data-file-index": file.index,
+                  children: [
+                    redactionJsxs("div", { className: "redaction-doc-head", children: [
+                      redactionJsx("h3", { className: "redaction-doc-name", children: file.name ?? file.relPath }),
+                      redactionJsx("span", { className: `redaction-status-badge redaction-tone-${redactionFileStatusTone(file.status)}`, children: redactionFileStatusLabel(file.status) }),
+                      redactionJsx("span", { className: "redaction-card-meta", children: all.length === 0 ? "未发现敏感信息" : `共 ${all.length} 处命中 · 将脱敏 ${fileCounts.redacted} · 已保留 ${fileCounts.kept}` }),
+                      file.status === "done" && all.length > 0 && !running
+                        ? redactionJsxs("div", { className: "redaction-doc-actions", children: confirmBulk !== void 0 && confirmBulk.fileIndex === file.index
+                          ? [
+                              redactionJsx("span", { className: "redaction-confirm-text", role: "status", children: `确认把这 ${all.length} 处命中全部设为「${confirmBulk.action === "keep" ? "保留" : "脱敏"}」？` }),
+                              redactionJsx("button", { type: "button", className: "mini-btn danger redaction-confirm-bulk", disabled: busyDisabled, onClick: () => void setAllHits(confirmBulk.action, file.index), children: "确认" }),
+                              redactionJsx("button", { type: "button", className: "mini-btn", disabled: busyDisabled, onClick: () => setConfirmBulk(void 0), children: "取消" })
+                            ]
+                          : [
+                              redactionJsx("button", {
+                                type: "button",
+                                className: "mini-btn redaction-doc-redact-all",
+                                disabled: busyDisabled || all.every((hit) => (hit.action === "keep" ? "keep" : "redact") === "redact"),
+                                onClick: () => setConfirmBulk({ fileIndex: file.index, action: "redact" }),
+                                children: "全部脱敏"
+                              }),
+                              redactionJsx("button", {
+                                type: "button",
+                                className: "mini-btn redaction-doc-keep-all",
+                                disabled: busyDisabled || all.every((hit) => hit.action === "keep"),
+                                onClick: () => setConfirmBulk({ fileIndex: file.index, action: "keep" }),
+                                children: "全部保留"
+                              })
+                            ] })
+                        : null
+                    ] }),
+                    typeof file.error === "string" && file.error !== ""
+                      ? redactionJsx("p", { className: "redaction-doc-error", role: "alert", children: file.error })
+                      : null,
+                    file.status === "failed" || file.status === "cancelled"
+                      ? redactionJsx("p", { className: "redaction-empty-note", children: file.status === "failed" ? "该文档扫描失败，未生成脱敏副本。" : "该文档已取消，未完成扫描。" })
+                      : file.status === "done" && all.length === 0
+                        ? redactionJsx("p", { className: "redaction-empty-note", children: "未发现需要脱敏的敏感信息。" })
+                        : entries.length === 0
+                          ? redactionJsx("p", { className: "redaction-empty-note", children: "没有符合当前筛选的命中。" })
+                          : redactionJsx("div", { className: "redaction-hit-list", children: entries.map(({ hit, hitIndex }) => {
+                              const action = hit.action === "keep" ? "keep" : "redact";
+                              const disabled = running || hitBusy;
+                              return redactionJsxs("article", {
+                                className: `redaction-hit-card redaction-hit-card-${action}`,
+                                "data-category": hit.category,
+                                "data-hit-index": hitIndex,
+                                "data-action": action,
+                                children: [
+                                  redactionJsxs("div", { className: "redaction-hit-head", children: [
+                                    redactionJsx("span", { className: `redaction-category-badge redaction-category-badge-${hit.category}`, children: hit.label || redactionCategoryLabel(hit.category) }),
+                                    redactionJsx("code", { className: "redaction-token-chip", title: `脱敏后替换为 ${hit.token}`, children: hit.token }),
+                                    redactionJsx("span", { className: `redaction-hit-status redaction-hit-status-${action}`, children: redactionActionLabel(action) })
+                                  ] }),
+                                  redactionJsxs("div", { className: "redaction-context", children: [
+                                    hit.before !== "" ? redactionJsx("span", { className: "redaction-context-side", children: `${hit.before} ` }) : null,
+                                    redactionJsx("mark", { className: "redaction-hit-mark", children: hit.text }),
+                                    hit.after !== "" ? redactionJsx("span", { className: "redaction-context-side", children: ` ${hit.after}` }) : null
+                                  ] }),
+                                  redactionJsxs("div", { className: "redaction-hit-actions", children: [
+                                    redactionJsx("button", {
+                                      type: "button",
+                                      className: `mini-btn redaction-redact-btn${action === "redact" ? " redaction-action-active" : ""}`,
+                                      "aria-pressed": action === "redact",
+                                      disabled,
+                                      onClick: () => void toggleHitAction(file.index, hitIndex, "redact"),
+                                      children: action === "redact" ? redactionActiveActionLabel("redact") : redactionActionButtonLabel("redact")
+                                    }),
+                                    redactionJsx("button", {
+                                      type: "button",
+                                      className: `mini-btn redaction-keep-btn${action === "keep" ? " redaction-action-active" : ""}`,
+                                      "aria-pressed": action === "keep",
+                                      disabled,
+                                      onClick: () => void toggleHitAction(file.index, hitIndex, "keep"),
+                                      children: action === "keep" ? redactionActiveActionLabel("keep") : redactionActionButtonLabel("keep")
+                                    })
+                                  ] })
+                                ]
+                              }, hitIndex);
+                            }) }),
+                    file.truncated === true
+                      ? redactionJsx("p", { className: "field-hint", children: "命中超过 500 条：仅保留前 500 条，建议拆分文档后再脱敏。" })
+                      : null,
+                    file.status === "done" && all.length > 0
+                      ? redactionJsxs("details", { className: "redaction-preview", children: [
+                          redactionJsx("summary", { children: "替换预览（逐条：原文 → 导出结果）" }),
+                          all.length === 0
+                            ? redactionJsx("p", { className: "redaction-empty-note", children: "无命中。" })
+                            : redactionJsx("div", { className: "redaction-preview-lines", children: all.map((hit) => {
+                                const action = hit.action === "keep" ? "keep" : "redact";
+                                return redactionJsxs("p", { className: "redaction-preview-line", children: [
+                                  `原文「${hit.text}」→ `,
+                                  redactionJsx("span", { className: action === "keep" ? "redaction-preview-kept" : "redaction-preview-redacted", children: action === "keep" ? "原样保留" : `将替换为 ${hit.token}` })
+                                ] }, hit.index);
+                              }) })
+                        ] })
+                      : null
+                  ]
+                }, file.index);
+              }) }),
+          redactionJsxs("section", { className: "redaction-card redaction-export-bar", children: [
+            redactionJsx("h2", { className: "redaction-card-title", children: "导出脱敏副本" }),
+            redactionJsxs("div", { className: "redaction-export-grid", children: [
+              redactionJsxs("div", { className: "field", children: [
+                redactionJsx("label", { className: "field-label", htmlFor: "redaction-output-dir", children: "输出目录" }),
+                redactionJsx("input", {
+                  id: "redaction-output-dir",
+                  className: "redaction-input",
+                  type: "text",
+                  value: outputDir,
+                  placeholder: "脱敏结果",
+                  onChange: (event) => { setOutputDir(event.currentTarget.value); setExportError(""); }
+                })
+              ] }),
+              redactionJsxs("div", { className: "redaction-export-actions", children: [
+                redactionJsx("button", { type: "button", className: "primary-btn redaction-export-btn", disabled: running || exporting, onClick: () => void exportCopies(), children: exporting ? "导出中…" : "导出脱敏副本" })
+              ] })
+            ] }),
+            redactionJsx("p", { className: "field-hint", children: "工作区内的相对目录，默认「脱敏结果」；只替换标记为「脱敏」的命中，保留项原样写入；重名自动追加编号，不覆盖已有文件，原文档不变。" }),
+            running ? redactionJsx("p", { className: "field-hint", children: "扫描进行中，结束后可导出。" }) : null,
+            exportError !== "" ? redactionJsx("div", { className: "redaction-error-box", role: "alert", children: exportError }) : null,
+            exportResult !== void 0
+              ? redactionJsxs("div", { className: "redaction-export-result", role: "status", children: [
+                  redactionJsx("p", { className: "redaction-export-summary", children: redactionExportSummary(exportResult) }),
+                  Array.isArray(exportResult.files) && exportResult.files.length > 0
+                    ? redactionJsx("ul", { className: "redaction-export-files", children: exportResult.files.map((file) => redactionJsx("li", { children: `${file.relPath}（${formatRedactionBytes(file.bytes)}）` }, file.relPath)) })
+                    : null
+                ] })
+              : null
+          ] })
+        ] });
+      })();
+
+  return redactionJsxs("main", {
+    className: "settings redaction-page",
+    "data-redaction-page": true,
+    "data-redaction-step": step,
+    children: [
+      redactionJsxs("header", { className: "settings-head", children: [
+        redactionJsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: redactionJsx(IconBack, { size: 17 }) }),
+        redactionJsx("h1", { children: "脱敏工作台" }),
+        redactionJsx("span", { className: "bar-spacer" })
+      ] }),
+      redactionJsxs("div", { className: "settings-body redaction-body", children: [
+        stepsHead,
+        step === 1 ? stepOneContent : null,
+        step === 2 ? stepTwoContent : null,
+        step === 3 ? stepThreeContent : null
+      ] })
+    ]
+  });
+}
+
 function Toast({ messages, onDismiss }) {
   if (messages.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "toast-stack", role: "status", children: messages.map((message) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `toast toast-${message.type}`, children: [
@@ -87269,6 +88547,7 @@ function paletteActionEntries(ctx) {
     { id: "action:template-studio", title: "打开模板工坊", subtitle: "选模板、填数据或导入 CSV，批量生成文档", keywords: ["模板", "模板工坊", "生成", "批量生成", "template", "docx", "csv"], run: ctx.openTemplateStudio },
     { id: "action:extraction-desk", title: "打开资料抽取台", subtitle: "从文档抽取字段并核对引文，导出 CSV / XLSX", keywords: ["抽取", "资料抽取台", "提取", "字段", "表格", "extract", "extraction", "csv", "xlsx"], run: ctx.openExtractionDesk },
     { id: "action:rules-review", title: "打开审阅规则台", subtitle: "按可复用规则包审文档，核对引文并导出报告", keywords: ["审阅", "审阅规则台", "审阅规则", "规则", "检查", "风险", "review", "rules", "report"], run: ctx.openRulesReview },
+    { id: "action:redaction", title: "打开脱敏工作台", subtitle: "本地检测敏感信息，逐条确认并导出脱敏副本", keywords: ["脱敏", "脱敏工作台", "隐私", "敏感", "邮箱", "手机号", "身份证", "银行卡", "redaction", "redact", "privacy"], run: ctx.openRedaction },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -89995,6 +91274,10 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("rules-review");
   }, [view]);
+  const openRedaction = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("redaction");
+  }, [view]);
   const openBatchDocsWithPlaybook = reactExports.useCallback((book) => {
     if (book === void 0 || book === null || typeof book.id !== "string" || book.id === "") return;
     setBatchDocsSeed({ playbookId: book.id });
@@ -90155,6 +91438,7 @@ function App() {
       openTemplateStudio,
       openExtractionDesk,
       openRulesReview,
+      openRedaction,
       openCompare,
       openPlanBook
     });
@@ -90272,7 +91556,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, openRulesReview, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, openRulesReview, openRedaction, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -90462,6 +91746,7 @@ function App() {
         onOpenTemplateStudio: openTemplateStudio,
         onOpenExtractionDesk: openExtractionDesk,
         onOpenRulesReview: openRulesReview,
+        onOpenRedaction: openRedaction,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -90737,6 +92022,14 @@ function App() {
     ),
     view === "rules-review" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       RulesReviewView,
+      {
+        cwd: conversation.state.cwd,
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
+    view === "redaction" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      RedactionDeskView,
       {
         cwd: conversation.state.cwd,
         onClose: () => setView(returnView),
