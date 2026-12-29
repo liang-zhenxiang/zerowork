@@ -91,6 +91,13 @@ import {
 } from "./review-rulesets.js";
 import { createReviewRunner, listReviewFiles } from "./review-runner.js";
 import {
+  deleteRedactionProfile,
+  listRedactionProfiles,
+  sampleRedactionProfiles,
+  saveRedactionProfile,
+} from "./redaction-profiles.js";
+import { createRedactionRunner, listRedactionFiles } from "./redaction-runner.js";
+import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
 	previewMatchingFiles,
@@ -3306,6 +3313,31 @@ const reviewRunner = createReviewRunner({
 });
 
 /**
+ * 脱敏执行器单例（#798）：进程级单例、不调模型、不接权限门 / 台账。
+ * 审计只记相对路径 / 文档数 / 脱敏命中数与字节数，不记真实敏感值或正文。
+ */
+const redactionRunner = createRedactionRunner({
+  pushEvent: pushRedactionEvent,
+  reportError: (message) => eventLog.append({ kind: "redaction_error", message })
+});
+
+/**
+ * 把一条脱敏事件推给渲染层（通道形状见 PUSH.redactionEvent 的契约注释）。
+ * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记命中值或正文）。
+ */
+function pushRedactionEvent(event) {
+  post({ kind: "push", channel: PUSH.redactionEvent, payload: event });
+  if (event !== null && typeof event === "object" && event.type === "job" && (event.status === "done" || event.status === "cancelled")) {
+    eventLog.append({
+      kind: "redaction_finished",
+      jobId: event.jobId,
+      status: event.status,
+      counts: event.counts
+    });
+  }
+}
+
+/**
  * 把一条文档审阅事件推给渲染层（通道形状见 PUSH.reviewEvent 的契约注释）。
  * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记引文或正文）。
  */
@@ -5458,6 +5490,33 @@ async function safeReviewCall(action, fn) {
   }
 }
 
+/* 脱敏工作台的工作区根：与审阅规则台 / 资料抽取台同口径。 */
+function redactionWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return cwd;
+}
+
+function redactionNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 脱敏工作台 IPC 的兜底：意外异常也不许抛到渲染层。 */
+async function safeRedactionCall(action, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "redaction_error", action, message });
+    return { ok: false, reason: "internal-error", message: `${action}失败：${message}` };
+  }
+}
+
 /*
  * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
  * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
@@ -6312,6 +6371,109 @@ const handlers = {
           fileName: exported.fileName,
           documents: exported.documents,
           findings: exported.findings,
+          bytes: exported.bytes
+        });
+      }
+      return exported;
+    }),
+  /* ── 脱敏工作台（#798）────────────────────────────────────────── */
+  [INVOKE.redactionListFiles]: async () =>
+    safeRedactionCall("列出可脱敏的文档", () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return redactionNoWorkspace();
+      return { ok: true, root, ...listRedactionFiles(root) };
+    }),
+  [INVOKE.redactionListProfiles]: async () =>
+    safeRedactionCall("列出脱敏方案", () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return redactionNoWorkspace();
+      const listed = listRedactionProfiles({ cwd: root });
+      if (!listed.ok) return listed;
+      return { ...listed, samples: sampleRedactionProfiles(), root };
+    }),
+  [INVOKE.redactionSaveProfile]: async ([input]) =>
+    safeRedactionCall("保存脱敏方案", () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return redactionNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const saved = saveRedactionProfile({ ...payload, cwd: root });
+      if (saved.ok) {
+        eventLog.append({
+          kind: "redaction_profile_saved",
+          id: saved.profile.id,
+          updated: saved.updated === true
+        });
+      }
+      return saved;
+    }),
+  [INVOKE.redactionDeleteProfile]: async ([input]) =>
+    safeRedactionCall("删除脱敏方案", () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return redactionNoWorkspace();
+      const id = typeof input === "string" ? input : typeof input === "object" && input !== null ? input.id : void 0;
+      const deleted = deleteRedactionProfile({ cwd: root, id });
+      if (deleted.ok) eventLog.append({ kind: "redaction_profile_deleted", id: deleted.id });
+      return deleted;
+    }),
+  [INVOKE.redactionStart]: async ([input]) =>
+    safeRedactionCall("开始脱敏任务", () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return redactionNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const started = redactionRunner.start({
+        workspaceDir: root,
+        paths: payload.paths,
+        profile: payload.profile
+      });
+      if (!started.ok) {
+        eventLog.append({ kind: "redaction_start_failed", reason: started.reason });
+        return started;
+      }
+      eventLog.append({
+        kind: "redaction_started",
+        jobId: started.jobId,
+        profileName: started.job.profile.name,
+        total: started.job.files.length
+      });
+      return started;
+    }),
+  [INVOKE.redactionState]: async ([input]) =>
+    safeRedactionCall("读取脱敏任务状态", () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return { ok: true, job: null, jobs: [] };
+      return redactionRunner.getState(
+        typeof input === "object" && input !== null ? input.jobId : void 0,
+        { workspaceDir: root }
+      );
+    }),
+  [INVOKE.redactionCancel]: async ([input]) =>
+    safeRedactionCall("取消脱敏任务", () =>
+      redactionRunner.cancel(
+        typeof input === "string" ? input : typeof input === "object" && input !== null ? input.jobId : void 0
+      )
+    ),
+  [INVOKE.redactionSetHitAction]: async ([input]) =>
+    safeRedactionCall("设置脱敏命中决策", () =>
+      redactionRunner.setHitAction(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.redactionSetAllHits]: async ([input]) =>
+    safeRedactionCall("批量设置脱敏命中决策", () =>
+      redactionRunner.setAllHits(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.redactionExport]: async ([input]) =>
+    safeRedactionCall("导出脱敏副本", async () => {
+      const root = redactionWorkspaceRoot();
+      if (root === void 0) return redactionNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const exported = await redactionRunner.exportReport(payload);
+      if (exported.ok) {
+        eventLog.append({
+          kind: "redaction_exported",
+          jobId: payload.jobId,
+          files: exported.files.map((file) => file.fileName),
+          documents: exported.documents,
+          redacted: exported.redacted,
+          kept: exported.kept,
           bytes: exported.bytes
         });
       }

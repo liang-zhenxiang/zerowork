@@ -142,6 +142,30 @@ describe("IPC 通道常量", () => {
 		expect(preloadSource).toContain("onReviewEvent:");
 	});
 
+	it("脱敏工作台的 10 条通道与事件流已登记（#798）", () => {
+		const expected = {
+			redactionListFiles: "redaction:list-files",
+			redactionListProfiles: "redaction:list-profiles",
+			redactionSaveProfile: "redaction:save-profile",
+			redactionDeleteProfile: "redaction:delete-profile",
+			redactionStart: "redaction:start",
+			redactionState: "redaction:state",
+			redactionCancel: "redaction:cancel",
+			redactionSetHitAction: "redaction:set-hit-action",
+			redactionSetAllHits: "redaction:set-all-hits",
+			redactionExport: "redaction:export",
+		};
+		for (const [key, channel] of Object.entries(expected)) {
+			expect(INVOKE[key], key).toBe(channel);
+		}
+		expect(PUSH.redactionEvent).toBe("redaction:event");
+		const preloadSource = readFileSync(new URL("../../src/preload/index.js", import.meta.url), "utf8");
+		for (const key of Object.keys(expected)) {
+			expect(preloadSource, `preload 缺少 ${key}`).toContain(`${key}:`);
+		}
+		expect(preloadSource).toContain("onRedactionEvent:");
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");

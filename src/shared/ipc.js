@@ -1073,6 +1073,27 @@ const INVOKE = {
    * 只输出已采纳发现正文；文件名重名追加编号、排他写不覆盖；失败不留半成品。
    */
   reviewExport: "review:export",
+  /* ── 脱敏工作台（#798）────────────────────────────────────────── */
+  /** 列出当前工作区可脱敏的文档（`.docx/.md/.markdown/.txt`）。 */
+  redactionListFiles: "redaction:list-files",
+  /** 列出脱敏方案与内置示例：`{ ok:true, profiles, unloaded, samples, root }`。 */
+  redactionListProfiles: "redaction:list-profiles",
+  /** 新建或编辑脱敏方案：入参 `{ id?, name, description?, categories, customTerms }`。 */
+  redactionSaveProfile: "redaction:save-profile",
+  /** 删除脱敏方案：入参 `{ id }`；只删 `.zerowork/redaction-profiles/<id>.json`。 */
+  redactionDeleteProfile: "redaction:delete-profile",
+  /** 开始一次本地扫描：入参 `{ paths, profile }`；受理即返回 `{ ok:true, jobId, job }`。 */
+  redactionStart: "redaction:start",
+  /** 读取脱敏任务状态：入参 `{ jobId? }`，按工作区隔离。 */
+  redactionState: "redaction:state",
+  /** 取消进行中的脱敏任务：入参 `{ jobId }`。 */
+  redactionCancel: "redaction:cancel",
+  /** 逐条切换命中决策：入参 `{ jobId, fileIndex, hitIndex, action }`（action 为 redact / keep）。 */
+  redactionSetHitAction: "redaction:set-hit-action",
+  /** 批量设置命中决策：入参 `{ jobId, fileIndex?, action }`。 */
+  redactionSetAllHits: "redaction:set-all-hits",
+  /** 导出脱敏副本到工作区（默认 `脱敏结果/`）：入参 `{ jobId, outputDir? }`。 */
+  redactionExport: "redaction:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1324,7 +1345,13 @@ const PUSH = {
    * **不走 sessionEvent**（一次性调用不碰会话状态、用量与台账）。
    * 公开载荷不含 absPath / 原文；审计与事件日志不记引文 / 评论 / 建议。
    */
-  reviewEvent: "review:event"
+  reviewEvent: "review:event",
+  /**
+   * 脱敏事件流（daemon → 渲染层）：`{ type:"file", jobId, index, file }` 与
+   * `{ type:"job", jobId, status, counts }`。不走 sessionEvent；公开载荷不含
+   * 绝对路径与原文。
+   */
+  redactionEvent: "redaction:event"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
 /** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */

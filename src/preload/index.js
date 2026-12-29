@@ -757,6 +757,17 @@ const INVOKE = {
   reviewSetFindingIncluded: "review:set-finding-included",
   /** 导出 Markdown 审阅报告（入参 `{ jobId, outputDir? }`）。 */
   reviewExport: "review:export",
+  /* ── 脱敏工作台（与 shared/ipc.js 手工副本同步）────────────────── */
+  redactionListFiles: "redaction:list-files",
+  redactionListProfiles: "redaction:list-profiles",
+  redactionSaveProfile: "redaction:save-profile",
+  redactionDeleteProfile: "redaction:delete-profile",
+  redactionStart: "redaction:start",
+  redactionState: "redaction:state",
+  redactionCancel: "redaction:cancel",
+  redactionSetHitAction: "redaction:set-hit-action",
+  redactionSetAllHits: "redaction:set-all-hits",
+  redactionExport: "redaction:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -873,7 +884,9 @@ const PUSH = {
   /** 资料抽取事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
   extractEvent: "extract:event",
   /** 文档审阅事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
-  reviewEvent: "review:event"
+  reviewEvent: "review:event",
+  /** 脱敏事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
+  redactionEvent: "redaction:event"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -1157,6 +1170,17 @@ const bridge = {
   reviewCancel: (input) => ipcRenderer.invoke(INVOKE.reviewCancel, input),
   reviewSetFindingIncluded: (input) => ipcRenderer.invoke(INVOKE.reviewSetFindingIncluded, input),
   reviewExport: (input) => ipcRenderer.invoke(INVOKE.reviewExport, input),
+  /** 脱敏工作台：文件 / 方案 / 开始 / 状态 / 取消 / 命中决策 / 导出。 */
+  redactionListFiles: () => ipcRenderer.invoke(INVOKE.redactionListFiles),
+  redactionListProfiles: () => ipcRenderer.invoke(INVOKE.redactionListProfiles),
+  redactionSaveProfile: (input) => ipcRenderer.invoke(INVOKE.redactionSaveProfile, input),
+  redactionDeleteProfile: (input) => ipcRenderer.invoke(INVOKE.redactionDeleteProfile, input),
+  redactionStart: (input) => ipcRenderer.invoke(INVOKE.redactionStart, input),
+  redactionState: (input) => ipcRenderer.invoke(INVOKE.redactionState, input),
+  redactionCancel: (input) => ipcRenderer.invoke(INVOKE.redactionCancel, input),
+  redactionSetHitAction: (input) => ipcRenderer.invoke(INVOKE.redactionSetHitAction, input),
+  redactionSetAllHits: (input) => ipcRenderer.invoke(INVOKE.redactionSetAllHits, input),
+  redactionExport: (input) => ipcRenderer.invoke(INVOKE.redactionExport, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),
@@ -1207,7 +1231,9 @@ const bridge = {
   /** 资料抽取事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
   onExtractEvent: (listener) => subscribe(PUSH.extractEvent, listener),
   /** 文档审阅事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
-  onReviewEvent: (listener) => subscribe(PUSH.reviewEvent, listener)
+  onReviewEvent: (listener) => subscribe(PUSH.reviewEvent, listener),
+  /** 脱敏事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
+  onRedactionEvent: (listener) => subscribe(PUSH.redactionEvent, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。
