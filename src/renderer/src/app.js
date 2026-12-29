@@ -17384,6 +17384,16 @@ function homeDigestText(digest, task) {
   return homeDigestFallbackText(task);
 }
 function HomeResumeDeck({ sessions, digests, onResume, onClear }) {
+  /* #810 第六十七轮 F6：长摘要展开态（按 path 记录，点卡片正文旁的「展开」切换）。 */
+  const [expandedDigests, setExpandedDigests] = reactExports.useState(() => new Set());
+  const toggleDigest = (path) => {
+    setExpandedDigests((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
   if (sessions.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "home-resume", children: [
     /* 区头只有一行字，不设「查看全部」：侧栏任务列表全量常驻、⌘K 可搜会话，
@@ -17416,7 +17426,7 @@ function HomeResumeDeck({ sessions, digests, onResume, onClear }) {
         {
           type: "button",
           /* is-running 是 e2e 判态钩子（同 .home-guide-loading 的口径：状态类不是样式钩子）。 */
-          className: `home-resume-card${task.running ? " is-running" : ""}`,
+          className: `home-resume-card${task.running ? " is-running" : ""}${expandedDigests.has(task.path) ? " is-digest-expanded" : ""}`,
           onClick: () => onResume(task.path),
           children: [
             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "home-resume-title-row", children: [
@@ -17440,7 +17450,9 @@ function HomeResumeDeck({ sessions, digests, onResume, onClear }) {
                  且以 0 开头的注脚像数据缺失。 */
               (task.messageCount ?? 0) > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: `${task.messageCount} 条消息` }),
               (task.messageCount ?? 0) > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", children: "·" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "home-resume-meta-time", children: formatMessageTime(stamp, Date.now()) })
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "home-resume-meta-time", children: formatMessageTime(stamp, Date.now()) }),
+              /* #810 第六十七轮 F6：长摘要展开/收起（stopPropagation 防误触跳转）。 */
+              jsxRuntimeExports.jsx("button", { type: "button", className: "home-resume-digest-toggle", onClick: (event) => { event.stopPropagation(); toggleDigest(task.path); }, children: expandedDigests.has(task.path) ? "收起" : "展开" }),
             ] })
           ]
         },
