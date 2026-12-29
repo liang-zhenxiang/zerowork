@@ -10,14 +10,17 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import JSZip from "jszip";
+import { auditLogDir } from "../../src/main/daemon/audit.js";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 const CONTRACT_NAME = "采购合同";
 const OTHER_NAME = "补充说明";
 const WORD_NAME = "合同附件";
+const CORRUPT_NAME = "损坏";
 const ORIGINAL_A = "采购合同\n联系人：alice@example.com\n电话：13800138000\n付款周期 30 日。\n";
 const ORIGINAL_B = "补充说明\n本文件涉及内部代号-绝密，请勿外传。\n";
+const ORIGINAL_CORRUPT = "这不是一个合法的 docx 压缩包";
 
 const h = createHarness({ name: "redaction-desk" });
 process.env.ZEROWORK_CONFIG_DIR = h.CONFIG_DIR;
@@ -31,11 +34,14 @@ writeFileSync(join(cwd, `${CONTRACT_NAME}.md`), ORIGINAL_A, "utf8");
 writeFileSync(join(cwd, `${OTHER_NAME}.txt`), ORIGINAL_B, "utf8");
 const zip = new JSZip();
 zip.file("[Content_Types].xml", '<?xml version="1.0"?><Types/>');
+zip.file("extra/keep.txt", "其他条目原样保留");
 zip.file(
 	"word/document.xml",
 	'<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>附件联系人 bob@example.com</w:t></w:r></w:p></w:body></w:document>',
 );
-writeFileSync(join(cwd, `${WORD_NAME}.docx`), await zip.generateAsync({ type: "nodebuffer" }));
+const ORIGINAL_WORD = await zip.generateAsync({ type: "nodebuffer" });
+writeFileSync(join(cwd, `${WORD_NAME}.docx`), ORIGINAL_WORD);
+writeFileSync(join(cwd, `${CORRUPT_NAME}.docx`), ORIGINAL_CORRUPT, "utf8");
 await win.evaluate((target) => window.kami.newTask(target), cwd);
 await waitUntil(
 	() => win.evaluate(async (target) => (await window.kami.snapshot()).state.cwd === target, cwd),
@@ -170,6 +176,16 @@ const waitNoToast = () =>
 		desc: "toast 消失后再截图",
 	});
 
+const listSessionKeys = () =>
+	win.evaluate(async () => {
+		const result = await globalThis.kami.listSessions();
+		const list = Array.isArray(result) ? result : result?.sessions ?? [];
+		return list.map((item) => item?.path ?? item?.id ?? item?.file ?? "").sort();
+	});
+
+let sessionKeysBefore = [];
+sessionKeysBefore = await listSessionKeys();
+
 async function resizeWindow(width, height) {
 	return win.evaluate(
 		({ w, h: h2 }) =>
@@ -259,12 +275,12 @@ await h.check("② 第 1 步：文档筛选 / 多选；方案编辑器校验、�
 	await waitUntil(
 		() =>
 			win.evaluate(() => {
-				const names = [...document.querySelectorAll(".redaction-file-row .redaction-file-name")].map((el) =>
-					(el.textContent ?? "").trim(),
-				);
-				return names.length === 1 && names[0] === "合同附件.docx" ? names : null;
+				const names = [...document.querySelectorAll(".redaction-file-row .redaction-file-name")]
+					.map((el) => (el.textContent ?? "").trim())
+					.sort();
+				return names.length === 2 && names[0] === "合同附件.docx" && names[1] === "损坏.docx" ? names : null;
 			}),
-		{ timeout: 5_000, desc: "Word 筛选只剩合同附件.docx" },
+		{ timeout: 5_000, desc: "Word 筛选只剩两份 docx" },
 	);
 	assert.equal(await clickText(".redaction-type-filter button", "文本"), true, "文本筛选不可点");
 	await waitUntil(
@@ -727,6 +743,181 @@ function expectRedactionExportFiles(names) {
 	assert.ok(names.some((name) => name.startsWith("脱敏-采购合同-") && name.endsWith(".md")));
 	assert.ok(names.some((name) => name.startsWith("脱敏-补充说明-") && name.endsWith(".txt")));
 }
+
+/* ── ⑤ docx 导出、批量确认、损坏文档单份失败与越界导出 ───────────── */
+await h.check("⑤ 新建脱敏：docx 命中与批量确认、损坏文档单份失败、docx 导出与越界拒绝", async () => {
+	assert.equal(await clickSelector(".redaction-new-job-btn"), true, "「新建脱敏」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".redaction-confirm-new-job") !== null ? { confirm: true } : null,
+			),
+		{ timeout: 8_000, desc: "新建脱敏二次确认出现" },
+	);
+	assert.equal(await clickSelector(".redaction-confirm-new-job"), true, "「确认新建」不可点");
+	await waitRedactionPage(1);
+	await waitFileNames();
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const names = [...document.querySelectorAll(".redaction-file-row .redaction-file-name")].map((el) =>
+					(el.textContent ?? "").trim(),
+				);
+				return names.includes("损坏.docx") ? names : null;
+			}),
+		{ timeout: 10_000, desc: "第 1 步列出损坏.docx" },
+	);
+	await toggleFile(`${WORD_NAME}.docx`);
+	await toggleFile(`${CORRUPT_NAME}.docx`);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const count = (document.querySelector(".redaction-selection-count")?.textContent ?? "").includes("已选 2 份");
+				const next = document.querySelector(".redaction-next-btn");
+				return count && next !== null && next.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 8_000, desc: "选中合同附件与损坏文档后下一步可用" },
+	);
+	assert.equal(await clickSelector(".redaction-next-btn"), true, "「下一步」不可点");
+	await waitRedactionPage(2);
+	assert.equal(await clickSelector(".redaction-start-btn"), true, "「开始扫描」不可点");
+	await waitRedactionPage(3);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const status = document.querySelector(".redaction-job-head")?.getAttribute("data-job-status") ?? "";
+				const failed = document.querySelector('.redaction-job-file[data-status="failed"] .redaction-job-file-error');
+				const cards = document.querySelectorAll(".redaction-hit-card");
+				return status === "done" && failed !== null && cards.length === 1 ? { done: true } : null;
+			}),
+		{ timeout: 20_000, desc: "docx 命中扫描完成，损坏文档单份失败" },
+	);
+	const failedText = await win.evaluate(
+		() => document.querySelector('.redaction-job-file[data-status="failed"] .redaction-job-file-error')?.textContent ?? "",
+	);
+	assert.ok(failedText.includes("损坏.docx"), `失败原因应指明文件：${failedText}`);
+	assert.ok(
+		await win.evaluate(() =>
+			(document.querySelector(".redaction-doc-error")?.textContent ?? "").includes("损坏.docx"),
+		),
+		"失败文档分组应显示错误原因",
+	);
+	assert.ok(
+		await win.evaluate(() =>
+			(document.querySelector('.redaction-hit-card[data-category="email"] mark')?.textContent ?? "").trim() === "bob@example.com",
+		),
+		"docx 正文应命中邮箱 bob@example.com",
+	);
+
+	// 文档内只有 1 处命中：全部脱敏已生效应禁用；点「全部保留」需二次确认。
+	assert.equal(
+		await win.evaluate(() => document.querySelector(".redaction-doc-redact-all")?.disabled === true),
+		true,
+		"全部已是待脱敏时「全部脱敏」应禁用",
+	);
+	assert.equal(await clickSelector(".redaction-doc-keep-all"), true, "「全部保留」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() =>
+				document.querySelector(".redaction-confirm-bulk") !== null ? { confirm: true } : null,
+			),
+		{ timeout: 8_000, desc: "文档级批量二次确认出现" },
+	);
+	assert.equal(await clickSelector(".redaction-confirm-bulk"), true, "「确认批量」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const card = document.querySelector('.redaction-hit-card[data-category="email"]');
+				return card?.getAttribute("data-action") === "keep" ? { kept: true } : null;
+			}),
+		{ timeout: 10_000, desc: "批量保留后命中卡片变为已保留" },
+	);
+	assert.equal(await clickSelector(".redaction-doc-redact-all"), true, "「全部脱敏」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => document.querySelector(".redaction-confirm-bulk") !== null ? { confirm: true } : null),
+		{ timeout: 8_000, desc: "全部脱敏二次确认出现" },
+	);
+	assert.equal(await clickSelector(".redaction-confirm-bulk"), true, "确认全部脱敏不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const card = document.querySelector('.redaction-hit-card[data-category="email"]');
+				return card?.getAttribute("data-action") === "redact" ? { redacted: true } : null;
+			}),
+		{ timeout: 10_000, desc: "批量脱敏后命中卡片回到将脱敏" },
+	);
+
+	// 导出 docx 脱敏副本：可被 JSZip 打开，正文邮箱替换为 token、其它条目内容保留，原文档不变。
+	assert.equal(await clickSelector(".redaction-export-btn"), true, "「导出脱敏副本」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".redaction-export-result")?.textContent ?? "";
+				return text.includes("（1 份文档，1 处已脱敏，") ? { text } : null;
+			}),
+		{ timeout: 15_000, desc: "docx 导出结果显示 1 份文档 1 处已脱敏" },
+	);
+	const outDir = join(cwd, "脱敏结果");
+	const docxFiles = readdirSync(outDir).filter((name) => name.endsWith(".docx"));
+	assert.equal(docxFiles.length, 1, `应导出一份 docx 副本：${JSON.stringify(docxFiles)}`);
+	assert.ok(docxFiles[0].startsWith("脱敏-合同附件-"));
+	const outZip = await JSZip.loadAsync(readFileSync(join(outDir, docxFiles[0])));
+	const outXml = await outZip.file("word/document.xml").async("string");
+	assert.ok(outXml.includes("[邮箱]"), "docx 正文应替换为 [邮箱]");
+	assert.equal(outXml.includes("bob@example.com"), false, "docx 原文邮箱不应留在副本中");
+	assert.equal(await outZip.file("extra/keep.txt").async("string"), "其他条目原样保留");
+	assert.equal(readFileSync(join(cwd, `${WORD_NAME}.docx`)).equals(ORIGINAL_WORD), true, "原 docx 应保持不变");
+	assert.equal(
+		readFileSync(join(cwd, `${CORRUPT_NAME}.docx`), "utf8"),
+		ORIGINAL_CORRUPT,
+		"损坏文档应保持不变",
+	);
+
+	// 导出到工作区外：可读错误，不创建目录 / 不产生文件。
+	const beforeCount = readdirSync(outDir).length;
+	await setInput("#redaction-output-dir", "../越界目录");
+	assert.equal(await clickSelector(".redaction-export-btn"), true, "越界目录导出不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".redaction-export-bar .redaction-error-box")?.textContent ?? "";
+				return text.includes("工作区") ? { text } : null;
+			}),
+		{ timeout: 10_000, desc: "导出到工作区外给出可读错误" },
+	);
+	assert.equal(existsSync(join(cwd, "..", "越界目录")), false, "越界导出不应在工作区外创建目录");
+	assert.equal(readdirSync(outDir).length, beforeCount, "失败导出不应产生新文件或半成品");
+	await setInput("#redaction-output-dir", "脱敏结果");
+});
+
+/* ── ⑥ 审计、会话与原文 ───────────────────────────────────────────── */
+await h.check("⑥ 审计不含真实敏感值 / 自定义词 / 正文；不创建会话；原文档不变", async () => {
+	const auditDir = auditLogDir();
+	assert.ok(existsSync(auditDir), "审计目录应存在");
+	const auditText = readdirSync(auditDir)
+		.filter((name) => name.endsWith(".jsonl"))
+		.map((name) => readFileSync(join(auditDir, name), "utf8"))
+		.join("\n");
+	assert.ok(auditText.includes("脱敏方案保存："), "审计应记录方案保存");
+	assert.ok(auditText.includes("脱敏方案删除："), "审计应记录方案删除");
+	assert.ok(auditText.includes("脱敏导出：脱敏结果"), "审计应记录脱敏导出");
+	for (const secret of [
+		"alice@example.com",
+		"13800138000",
+		"内部代号-绝密",
+		"bob@example.com",
+		"付款周期 30 日",
+		"其他条目原样保留",
+	]) {
+		assert.equal(auditText.includes(secret), false, `审计不应包含真实敏感值 / 自定义词 / 正文：${secret}`);
+	}
+	const sessionKeysAfter = await listSessionKeys();
+	assert.deepEqual(sessionKeysAfter, sessionKeysBefore, "脱敏与导出不应创建会话或历史");
+	assert.equal(readFileSync(join(cwd, `${CONTRACT_NAME}.md`), "utf8"), ORIGINAL_A, "原 Markdown 文档应保持不变");
+	assert.equal(readFileSync(join(cwd, `${OTHER_NAME}.txt`), "utf8"), ORIGINAL_B, "原文本文件应保持不变");
+	assert.equal(readFileSync(join(cwd, `${WORD_NAME}.docx`)).equals(ORIGINAL_WORD), true, "原 docx 应保持不变");
+});
 
 await h.app().close();
 await h.finish();
