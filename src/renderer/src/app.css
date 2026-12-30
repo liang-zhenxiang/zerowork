@@ -30355,3 +30355,19 @@ body.quick-mode #splash-brand {
 .home-resume-digest-toggle:hover {
 	color: var(--accent);
 }
+
+/* ── §88 第六十八轮十连（#814 专家与技能管理体验打磨） ───────────── */
+/* F2 技能搜索框（head 区，紧凑形态）。 */
+.skills-search {
+	border: 1px solid var(--border);
+	background: var(--surface-2);
+	color: var(--text);
+	border-radius: var(--radius-md);
+	padding: 4px 10px;
+	font-size: 12px;
+	width: 180px;
+}
+.skills-search:focus {
+	outline: none;
+	border-color: var(--accent);
+}
