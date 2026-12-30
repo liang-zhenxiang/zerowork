@@ -74165,6 +74165,8 @@ const TABS = [
 ];
 function SkillsView({ onClose, onTodo, onToast, experts, expertsError, onRetryExperts, onUseExpert, onCreateExpert, initialTab }) {
   const [tab2, setTab] = reactExports.useState(initialTab ?? "experts");
+  /* #814 第六十八轮 F2：技能搜索（名称/描述过滤，只在技能 tab 生效）。 */
+  const [skillQuery, setSkillQuery] = reactExports.useState("");
   const [snapshot, setSnapshot] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
   const [busy, setBusy] = reactExports.useState(false);
@@ -74255,7 +74257,16 @@ function SkillsView({ onClose, onTodo, onToast, experts, expertsError, onRetryEx
         /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "mini-btn", disabled: busy, onClick: importFolder, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx(IconPlus, { size: 13 }),
           "导入技能…"
-        ] })
+        ] }),
+        /* #814 第六十八轮 F2：技能搜索框（名称/描述过滤）。 */
+        jsxRuntimeExports.jsx("input", {
+          type: "search",
+          className: "skills-search",
+          placeholder: "搜索技能名称或描述…",
+          "aria-label": "搜索技能",
+          value: skillQuery,
+          onChange: (event) => setSkillQuery(event.currentTarget.value)
+        })
       ] })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "skills-body", children: tab2 === "connectors" ? /* @__PURE__ */ jsxRuntimeExports.jsx(ConnectorsView, { onToast }) : tab2 === "experts" ? /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -74295,7 +74306,7 @@ function SkillsView({ onClose, onTodo, onToast, experts, expertsError, onRetryEx
           ] }),
           snapshot.warning !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "stat-hint skill-cost-warn", children: snapshot.warning })
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "skill-grid", children: snapshot.skills.map((skill) => /* @__PURE__ */ jsxRuntimeExports.jsx(
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "skill-grid", children: snapshot.skills.filter((skill) => skillQuery.trim() === "" || (skill.name ?? "").toLowerCase().includes(skillQuery.trim().toLowerCase()) || (skill.description ?? "").toLowerCase().includes(skillQuery.trim().toLowerCase())).map((skill) => /* @__PURE__ */ jsxRuntimeExports.jsx(
           SkillCard,
           {
             skill,
