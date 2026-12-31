@@ -78688,7 +78688,30 @@ function DocCompareView({ seed, onClose, onToast }) {
           "aria-pressed": syncScroll,
           onClick: () => setSyncScroll((value) => !value),
           children: syncScroll ? "同步滚动：开" : "同步滚动：关"
-        })
+        }),
+        /* #820 第六十九轮 F4：差异摘要复制为 Markdown（写剪贴板，零依赖轻量出口）。 */
+        jsxRuntimeExports.jsx("button", {
+          type: "button",
+          className: "mini-btn",
+          title: "把对照结果复制为 Markdown",
+          onClick: () => {
+            const lines2 = [
+              "# 对照结果",
+              "",
+              statsText(stats),
+              "",
+              ...items.filter((item) => item.type !== "collapsed").flatMap((item) =>
+                item.rows.map((entry) => {
+                  const prefix = entry.row.type === "added" ? "+ " : entry.row.type === "removed" ? "- " : "  ";
+                  return `${prefix}${entry.row.text ?? ""}`;
+                })
+              )
+            ];
+            navigator.clipboard?.writeText(lines2.join("\n")).catch(() => {});
+            onToast?.("已复制为 Markdown", "ok");
+          },
+          children: "复制为 Markdown"
+        }),
       ] });
 
   const banners = [];
