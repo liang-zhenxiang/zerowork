@@ -30371,3 +30371,11 @@ body.quick-mode #splash-brand {
 	outline: none;
 	border-color: var(--accent);
 }
+
+/* ── §89 第六十九轮十连（#820 文档对照台体验打磨） ───────────────── */
+/* F1 导航计数徽标（dc-stats 旁，弱化色）。 */
+.dc-nav-count {
+	color: var(--text-faint);
+	font-size: 12px;
+	white-space: nowrap;
+}
