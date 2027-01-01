@@ -32892,7 +32892,6 @@ import {
 	newGlossaryDraft as translationNewGlossaryDraft,
 	paragraphCounts,
 	paragraphStatusLabel as translationParagraphStatusLabel,
-	paragraphStatusTone as translationParagraphStatusTone,
 	sampleToDraft as translationSampleToDraft,
 	selectionSummary as translationSelectionSummary,
 	translationFileKind,
@@ -88519,6 +88518,14 @@ function RedactionDeskView({ cwd, onClose, onToast }) {
 const translationJsx = jsxRuntimeExports.jsx;
 const translationJsxs = jsxRuntimeExports.jsxs;
 
+function translationErrorSummary(error) {
+  const text = typeof error === "string" ? error.trim() : "";
+  if (text.includes("不是有效的 .docx")) {
+    return "不是有效的 .docx（无法打开压缩包）；请确认文件未损坏，或在 Word 中重新另存后重试。";
+  }
+  return text;
+}
+
 function TranslationDeskView({ cwd, onClose, onToast }) {
   const [filesState, setFilesState] = reactExports.useState(void 0);
   const [glossaryState, setGlossaryState] = reactExports.useState(void 0);
@@ -89363,7 +89370,7 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
   const settingsPanel = translationJsxs("section", { className: "translation-card translation-glossaries-card", children: [
     translationJsxs("div", { className: "translation-card-head", children: [
       translationJsx("h2", { className: "translation-card-title", children: "翻译设置" }),
-      translationJsx("span", { className: "translation-card-meta", children: "7 种目标语言 · 术语表可选" })
+      translationJsx("span", { className: "translation-card-meta", children: `${TRANSLATION_TARGET_LANGUAGES.length} 种目标语言 · 术语表可选` })
     ] }),
     translationJsxs("div", { className: "translation-language-grid", children: [
       translationJsxs("div", { className: "field", children: [
@@ -89389,7 +89396,12 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
     ] }),
     translationJsxs("div", { className: "translation-glossary-head", children: [
       translationJsxs("h3", { className: "translation-subtitle", children: ["术语表", savedGlossaries.length > 0 ? translationJsx("span", { className: "translation-count", children: savedGlossaries.length }) : null] }),
-      translationJsx("button", { type: "button", className: "mini-btn translation-new-glossary-btn", onClick: openNewEditor, children: "新建术语表" })
+      translationJsxs("div", { className: "translation-glossary-ops", children: [
+        chosenGlossary !== void 0
+          ? translationJsx("button", { type: "button", className: "mini-btn translation-clear-glossary", onClick: clearGlossary, children: "不使用术语表" })
+          : null,
+        translationJsx("button", { type: "button", className: "mini-btn translation-new-glossary-btn", onClick: openNewEditor, children: "新建术语表" })
+      ] })
     ] }),
     translationJsx("p", { className: "field-hint", children: "让专有名词、产品术语保持统一译法；不选术语表也可以直接翻译。" }),
     glossaryNotice !== ""
@@ -89419,36 +89431,31 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
                     translationJsx("span", { className: "translation-chosen-name", children: chosenGlossary.name }),
                     translationJsx("span", { className: "translation-card-meta", children: `${chosenGlossary.entries.length} 条术语` })
                   ] }),
-                  translationJsxs("div", { className: "translation-chosen-actions", children: [
-                    translationJsx("button", { type: "button", className: "mini-btn translation-edit-chosen", onClick: openEditChosen, children: "修改当前术语表" }),
-                    translationJsx("button", { type: "button", className: "mini-btn translation-clear-glossary", onClick: clearGlossary, children: "不使用术语表" })
-                  ] })
+                  translationJsx("button", { type: "button", className: "mini-btn translation-edit-chosen", onClick: openEditChosen, children: "修改当前术语表" })
                 ] })
-              : chosenGlossary !== void 0
-                ? translationJsx("div", { className: "translation-chosen-bar", children: translationJsx("div", { className: "translation-chosen-main", children: [
-                    translationJsx("span", { className: "translation-chosen-label", children: "当前术语表" }),
-                    translationJsx("span", { className: "translation-chosen-name", children: chosenGlossary.name }),
-                    translationJsx("span", { className: "translation-card-meta", children: `${chosenGlossary.entries.length} 条术语` })
-                  ] }) })
-                : null,
+              : null,
             savedGlossaries.length === 0
-              ? translationJsx("p", { className: "translation-empty-note", children: "工作区里还没有保存的术语表；可以套用下面的内置示例，或新建一个术语表。" })
-              : translationJsx("div", { className: "translation-profile-list", children: savedGlossaries.map(renderGlossaryCard) }),
-            translationJsxs("section", { className: "translation-samples", "aria-label": "内置示例术语表", children: [
-              translationJsx("h3", { className: "translation-samples-title", children: "内置示例" }),
-              translationJsx("p", { className: "field-hint", children: "示例只读展示：点击「套用示例」直接使用；如需保存为工作区术语表，套用后点「修改当前术语表」再保存。" }),
-              translationJsx("div", { className: "translation-sample-list", children: sampleGlossaries.map(renderSampleCard) })
-            ] })
+              ? translationJsx("p", { className: "translation-empty-note", children: "工作区里还没有保存的术语表；可以套用下方的内置示例，或新建一个术语表。" })
+              : translationJsx("div", { className: "translation-profile-list", children: savedGlossaries.map(renderGlossaryCard) })
           ] })
+  ] });
+
+  const samplesPanel = translationJsxs("section", { className: "translation-card translation-samples", "aria-label": "内置示例术语表", children: [
+    translationJsxs("div", { className: "translation-card-head", children: [
+      translationJsx("h2", { className: "translation-card-title", children: "内置示例术语表" }),
+      translationJsx("span", { className: "translation-card-meta", children: "只读示例；套用后可再保存为工作区术语表" })
+    ] }),
+    translationJsx("div", { className: "translation-sample-list", children: sampleGlossaries.map(renderSampleCard) })
   ] });
 
   const stepOneContent = translationJsxs(jsxRuntimeExports.Fragment, { children: [
     translationJsx("p", { className: "translation-intro", children: "选工作区里的文档并设定目标语言与术语表：逐段翻译，原文与译文一一对照，可逐段编辑或重译，确认后导出双语对照文档。一次最多 10 份文档；每份走一次性无工具调用，不建会话、不改原文档。" }),
     translationJsxs("div", { className: "translation-step1-grid", children: [filesPanel, settingsPanel] }),
+    samplesPanel,
     translationJsxs("div", { className: "translation-footer-bar", children: [
       translationJsxs("div", { className: "translation-footer-main", children: [
         translationJsx("span", { className: "translation-footer-summary", children: translationSelectionSummary({ selectedCount, targetLanguage, glossary: chosenGlossary }) }),
-        translationJsx("span", { className: "translation-footer-hint", children: step1Check.ok ? "下一步可确认文档与设置并开始翻译" : step1Check.message })
+        translationJsx("span", { className: "translation-footer-hint", children: step1Check.ok ? "一次性无工具调用；原文档不会被修改" : step1Check.message })
       ] }),
       translationJsx("button", {
         type: "button",
@@ -89465,12 +89472,6 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
     const glossaryName = chosenGlossary !== void 0 ? chosenGlossary.name : "未使用术语表";
     const entries = chosenGlossary !== void 0 && Array.isArray(chosenGlossary.entries) ? chosenGlossary.entries : [];
     return translationJsxs(jsxRuntimeExports.Fragment, { children: [
-      translationJsxs("div", { className: "translation-selected-bar", children: [
-        translationJsxs("div", { className: "translation-selected-main", children: [
-          translationJsx("span", { className: "translation-selected-name", children: translationLanguageLabel(targetLanguage) }),
-          translationJsx("span", { className: "translation-card-meta", children: `${selectedCount} 份文档 · 源语言 ${translationLanguageLabel(sourceLanguage)} · ${glossaryName}` })
-        ] })
-      ] }),
       translationJsx("p", { className: "translation-intro", children: "确认本次要翻译的文档与设置。每份文档走一次性无工具内存会话逐段翻译：不建会话、不改原文档；模型漏译的段落会标「未翻译」，导出的是新的双语对照文档。" }),
       translationJsxs("div", { className: "translation-review-grid", children: [
         translationJsxs("section", { className: "translation-card", children: [
@@ -89551,9 +89552,6 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
           translationJsx("span", { className: "translation-job-file-name", children: file.name ?? file.relPath }),
           typeof file.relPath === "string" && file.relPath !== file.name
             ? translationJsx("span", { className: "translation-job-file-path", children: file.relPath })
-            : null,
-          typeof file.error === "string" && file.error !== ""
-            ? translationJsx("span", { className: "translation-job-file-error", children: file.error })
             : null
         ] }),
         file.status === "done"
@@ -89570,7 +89568,7 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
     const rowBusy = running || editSaving || retranslatingKey !== "";
     const status = paragraph.status === "done" && typeof paragraph.translation === "string" && paragraph.translation.trim() !== "" ? "done" : "missing";
     const missing = status === "missing";
-    const tone = translationParagraphStatusTone(status);
+    const tone = missing ? "warn" : "muted";
     return translationJsxs("article", {
       className: `translation-pair${missing ? " translation-pair-missing" : ""}`,
       "data-file-index": file.index,
@@ -89584,10 +89582,10 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
             !isEditing
               ? translationJsx("button", {
                   type: "button",
-                  className: "mini-btn translation-edit-paragraph",
+                  className: `mini-btn translation-edit-paragraph${missing ? " translation-edit-missing" : ""}`,
                   disabled: rowBusy,
                   onClick: () => startEditParagraph(file.index, paragraph),
-                  children: "编辑译文"
+                  children: missing ? "补写译文" : "编辑译文"
                 })
               : null,
             translationJsx("button", {
@@ -89645,6 +89643,15 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
         const paragraphTotals = counts.paragraphs ?? paragraphCounts(tableFiles.flatMap((file) => Array.isArray(file.paragraphs) ? file.paragraphs : []));
         const percent = translationJobProgressPercent(job);
         const running = job.status === "running";
+        const doneCount = Number.isInteger(counts.done) ? counts.done : 0;
+        const failedCount = Number.isInteger(counts.failed) ? counts.failed : 0;
+        const cancelledCount = Number.isInteger(counts.cancelled) ? counts.cancelled : 0;
+        const exportable = tableFiles.filter((file) => file.status === "done").length;
+        const jobStatusLabel = running ? "翻译中" : job.status === "cancelled" ? "已取消" : failedCount > 0 ? "部分完成" : "已完成";
+        const jobStatusTone = running ? "running" : job.status === "cancelled" ? "muted" : failedCount > 0 ? "warn" : "ok";
+        const jobSummary = !running && job.status !== "cancelled" && failedCount > 0
+          ? `完成 ${doneCount} / ${tableFiles.length} 份文档，${failedCount} 份失败；失败文档不会导出`
+          : translationJobSummaryText(job);
         const allDoneClean = tableFiles.length > 0 && tableFiles.every((file) => file.status === "done" && (typeof file.error !== "string" || file.error === ""));
         const visibleSections = tableFiles.map((file) => {
           const all = Array.isArray(file.paragraphs) ? file.paragraphs : [];
@@ -89655,48 +89662,47 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
         ));
         return translationJsxs(jsxRuntimeExports.Fragment, { children: [
           translationJsxs("div", { className: "translation-job-head", "data-job-status": job.status, children: [
-            translationJsxs("div", { className: "translation-job-main", children: [
-              translationJsxs("div", { className: "translation-job-title-row", children: [
-                translationJsx("span", { className: `translation-status-badge translation-tone-${running ? "running" : job.status === "cancelled" ? "muted" : "ok"}`, children: running ? "翻译中" : job.status === "cancelled" ? "已取消" : "已完成" }),
-                translationJsx("span", { className: "translation-job-profile", children: `${translationLanguageLabel(job.targetLanguage)} · ${job.glossary === null || job.glossary === void 0 ? "未使用术语表" : job.glossary.name}` })
+            translationJsxs("div", { className: "translation-job-top", children: [
+              translationJsxs("div", { className: "translation-job-main", children: [
+                translationJsxs("div", { className: "translation-job-title-row", children: [
+                  translationJsx("span", { className: `translation-status-badge translation-tone-${jobStatusTone}`, children: jobStatusLabel }),
+                  translationJsx("span", { className: "translation-job-profile", children: `${translationLanguageLabel(job.targetLanguage)} · ${job.glossary === null || job.glossary === void 0 ? "未使用术语表" : job.glossary.name}` })
+                ] }),
+                translationJsx("p", { className: "translation-job-summary", children: jobSummary })
               ] }),
-              translationJsx("p", { className: "translation-job-summary", children: translationJobSummaryText(job) }),
-              translationJsx("div", {
-                className: "translation-progress",
-                role: "progressbar",
-                "aria-label": "翻译进度",
-                "aria-valuemin": 0,
-                "aria-valuemax": 100,
-                "aria-valuenow": percent,
-                children: translationJsx("span", { className: "translation-progress-fill", style: { width: `${percent}%` } })
-              }),
-              translationJsxs("div", { className: "translation-job-counts", children: [
-                translationJsx("span", { className: "translation-job-counts-line", children: `文档：完成 ${Number.isInteger(counts.done) ? counts.done : 0} · 失败 ${Number.isInteger(counts.failed) ? counts.failed : 0} · 已取消 ${Number.isInteger(counts.cancelled) ? counts.cancelled : 0}` }),
-                translationJsx("span", { className: "translation-job-paragraph-counts", children: formatParagraphCounts(paragraphTotals) })
-              ] })
+              translationJsxs("div", { className: "translation-job-head-actions", children: confirmCancel
+                ? [
+                    translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认取消正在运行的翻译任务？已完成的文档仍可核对与导出。" }),
+                    translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-cancel", disabled: actionBusy, onClick: () => void cancelTranslation(), children: actionBusy ? "处理中…" : "确认取消" }),
+                    translationJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmCancel(false), children: "继续运行" })
+                  ]
+                : running
+                  ? translationJsx("button", { type: "button", className: "mini-btn danger translation-cancel-btn", disabled: actionBusy, onClick: () => setConfirmCancel(true), children: "取消运行" })
+                  : confirmNewJob
+                    ? [
+                        translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认新建翻译？当前译文编辑与重译结果不会保留。" }),
+                        translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-new-job", disabled: actionBusy, onClick: startNewJob, children: "确认新建" }),
+                        translationJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(false), children: "取消" })
+                      ]
+                    : translationJsx("button", { type: "button", className: "mini-btn translation-new-job-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(true), children: "新建翻译" }) })
             ] }),
-            translationJsxs("div", { className: "translation-job-head-actions", children: confirmCancel
-              ? [
-                  translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认取消正在运行的翻译任务？已完成的文档仍可核对与导出。" }),
-                  translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-cancel", disabled: actionBusy, onClick: () => void cancelTranslation(), children: actionBusy ? "处理中…" : "确认取消" }),
-                  translationJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmCancel(false), children: "继续运行" })
-                ]
-              : running
-                ? translationJsx("button", { type: "button", className: "mini-btn danger translation-cancel-btn", disabled: actionBusy, onClick: () => setConfirmCancel(true), children: "取消运行" })
-                : confirmNewJob
-                  ? [
-                      translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认新建翻译？当前译文编辑与重译结果不会保留。" }),
-                      translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-new-job", disabled: actionBusy, onClick: startNewJob, children: "确认新建" }),
-                      translationJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(false), children: "取消" })
-                    ]
-                  : [
-                      translationJsx("button", { type: "button", className: "primary-btn translation-export-top-btn translation-export-btn", title: "默认输出到工作区 双语结果/", disabled: exporting, onClick: () => void exportCopies(), children: exporting ? "导出中…" : "导出双语文档" }),
-                      translationJsx("button", { type: "button", className: "mini-btn translation-new-job-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(true), children: "新建翻译" })
-                    ] })
+            translationJsx("div", {
+              className: "translation-progress",
+              role: "progressbar",
+              "aria-label": "翻译进度",
+              "aria-valuemin": 0,
+              "aria-valuemax": 100,
+              "aria-valuenow": percent,
+              children: translationJsx("span", { className: "translation-progress-fill", style: { width: `${percent}%` } })
+            }),
+            translationJsxs("div", { className: "translation-job-counts", children: [
+              translationJsx("span", { className: "translation-job-counts-line", children: `文档：完成 ${doneCount} · 失败 ${failedCount}${cancelledCount > 0 ? ` · 已取消 ${cancelledCount}` : ""}` }),
+              translationJsx("span", { className: "translation-job-paragraph-counts", children: formatParagraphCounts(paragraphTotals) })
+            ] })
           ] }),
           translationJsx("p", { className: "translation-intro", children: running
             ? "翻译按顺序逐份进行；可以随时取消，已完成的文档仍可核对与导出。"
-            : "翻译已完成：逐段核对原文与译文，可编辑译文或单段重译，确认后导出双语文档。未翻译的段落会明确标出，不会伪造译文。" }),
+            : `${failedCount > 0 ? "翻译完成（部分文档失败）" : "翻译已完成"}：逐段核对原文与译文，可编辑译文或单段重译，确认后导出双语文档。未翻译的段落会明确标出，不会伪造译文。` }),
           notice !== "" ? translationJsx("p", { className: "translation-notice", role: "status", children: notice }) : null,
           allDoneClean
             ? translationJsxs("details", { className: "translation-job-files-collapsed", children: [
@@ -89730,13 +89736,23 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
                     translationJsxs("div", { className: "translation-doc-head", children: [
                       translationJsx("h3", { className: "translation-doc-name", children: file.name ?? file.relPath }),
                       translationJsx("span", { className: `translation-status-badge translation-tone-${translationFileStatusTone(file.status)}`, children: translationFileStatusLabel(file.status) }),
-                      translationJsx("span", { className: "translation-card-meta", children: all.length === 0 ? "没有可翻译的段落" : `共 ${fileCounts.total} 段 · 已翻译 ${fileCounts.translated} · 未翻译 ${fileCounts.missing}` })
+                      file.status === "done"
+                        ? translationJsx("span", { className: "translation-card-meta", children: all.length === 0 ? "没有可翻译的段落" : `共 ${fileCounts.total} 段 · 已翻译 ${fileCounts.translated} · 未翻译 ${fileCounts.missing}` })
+                        : null
                     ] }),
                     typeof file.error === "string" && file.error !== ""
-                      ? translationJsx("p", { className: "translation-doc-error", role: "alert", children: file.error })
+                      ? translationJsxs("div", { className: "translation-doc-error", role: "alert", children: [
+                          translationJsx("p", { className: "translation-doc-error-text", children: translationErrorSummary(file.error) }),
+                          file.error !== translationErrorSummary(file.error)
+                            ? translationJsxs("details", { className: "translation-error-details", children: [
+                                translationJsx("summary", { children: "技术详情" }),
+                                translationJsx("p", { children: file.error })
+                              ] })
+                            : null
+                        ] })
                       : null,
                     file.status === "failed" || file.status === "cancelled"
-                      ? translationJsx("p", { className: "translation-empty-note", children: file.status === "failed" ? "该文档翻译失败，未生成双语文档。" : "该文档已取消，未完成翻译。" })
+                      ? translationJsx("p", { className: "translation-empty-note", children: file.status === "failed" ? "该文档未导出；其余成功文档不受影响。" : "该文档已取消，未完成翻译。" })
                       : file.status === "queued" || file.status === "running"
                         ? translationJsx("p", { className: "translation-empty-note", children: "该文档正在翻译，完成后会显示原文与译文。" })
                         : entries.length === 0
@@ -89746,7 +89762,7 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
                 }, file.index);
               }) }),
           translationJsxs("section", { className: "translation-card translation-export-bar", children: [
-            translationJsx("h2", { className: "translation-card-title", children: "导出双语文档" }),
+            translationJsx("h2", { className: "translation-card-title", children: "导出设置" }),
             translationJsxs("div", { className: "translation-export-grid", children: [
               translationJsxs("div", { className: "field", children: [
                 translationJsx("label", { className: "field-label", htmlFor: "translation-output-dir", children: "输出目录" }),
@@ -89758,9 +89774,6 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
                   placeholder: "双语结果",
                   onChange: (event) => { setOutputDir(event.currentTarget.value); setExportError(""); }
                 })
-              ] }),
-              translationJsxs("div", { className: "translation-export-actions", children: [
-                translationJsx("button", { type: "button", className: "primary-btn translation-export-btn", disabled: running || exporting, onClick: () => void exportCopies(), children: exporting ? "导出中…" : "导出双语文档" })
               ] })
             ] }),
             translationJsx("p", { className: "field-hint", children: "工作区内的相对目录，默认「双语结果」；.docx 保留原段落并在其后插入译段落，.md / .txt 导出双语 Markdown；重名自动追加编号，不覆盖已有文件，原文档不变。" }),
@@ -89774,6 +89787,23 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
                     : null
                 ] })
               : null
+          ] }),
+          translationJsxs("div", { className: "translation-footer-bar translation-step3-footer", children: [
+            translationJsxs("div", { className: "translation-footer-main", children: [
+              translationJsx("span", { className: "translation-footer-summary", children: `输出到 ${outputDir.trim() === "" ? "双语结果" : outputDir.trim()}/ · ${exportable} 份文档可导出` }),
+              translationJsx("span", { className: "translation-footer-hint", children: running
+                ? "翻译进行中，结束后可导出"
+                : failedCount > 0 || cancelledCount > 0
+                  ? "仅导出完成翻译的文档；失败 / 已取消的文档不会导出"
+                  : "原文档不变；重名自动追加编号，不覆盖已有文件" })
+            ] }),
+            translationJsx("button", {
+              type: "button",
+              className: "primary-btn translation-export-btn",
+              disabled: running || exporting || exportable === 0,
+              onClick: () => void exportCopies(),
+              children: exporting ? "导出中…" : exportable < tableFiles.length ? `导出 ${exportable} 份双语文档` : "导出双语文档"
+            })
           ] })
         ] });
       })();

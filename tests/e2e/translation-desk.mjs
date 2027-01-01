@@ -612,12 +612,22 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 		() =>
 			win.evaluate(() => {
 				const pairs = document.querySelectorAll(".translation-pair");
-				const failed = document.querySelector('.translation-job-file[data-status="failed"] .translation-job-file-error');
-				return pairs.length === 3 && failed !== null && failed.textContent?.includes("损坏.docx")
+				const failedRow = document.querySelector('.translation-job-file[data-status="failed"]');
+				const failedDoc = document.querySelector(".translation-doc-error");
+				return pairs.length === 3 &&
+					failedRow !== null &&
+					failedDoc !== null &&
+					(failedDoc.textContent ?? "").includes("不是有效的 .docx")
 					? { pairs: pairs.length }
 					: null;
 			}),
 		{ timeout: 15_000, desc: "三段落卡片与损坏文档失败原因出现" },
+	);
+	assert.ok(
+		await win.evaluate(() =>
+			(document.querySelector(".translation-job-head")?.textContent ?? "").includes("部分完成"),
+		),
+		"有失败文档时作业头应显示「部分完成」而不是绿色的已完成",
 	);
 	const state = await win.evaluate(() =>
 		[...document.querySelectorAll(".translation-pair")].map((el) => ({
@@ -707,7 +717,7 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 	assert.ok(singleBody.includes("乙方履行义务。"), "单段重译请求应只含该段原文");
 
 	// 导出双语文档。
-	assert.equal(await clickSelector(".translation-export-bar .translation-export-btn"), true, "「导出双语文档」不可点");
+	assert.equal(await clickSelector(".translation-step3-footer .translation-export-btn"), true, "「导出双语文档」不可点");
 	await waitUntil(
 		() =>
 			win.evaluate(() => {
