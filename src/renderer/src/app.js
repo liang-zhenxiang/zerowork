@@ -13157,6 +13157,12 @@ const IconRedaction = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p,
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M9 9.5 15 14.5" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M4 4l16 16" })
 ] });
+/* 双语翻译台：并排两栏文字 —— 「原文 / 译文对照」与脱敏遮眼、审阅清单区分开。 */
+const IconTranslation = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("rect", { x: "3.5", y: "4.5", width: "17", height: "15", rx: "2" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M12 4.5v15" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M6 9h3M6 12.5h3M6 16h2.5M15 9h3M15 12.5h3M15 16h2" })
+] });
 /* 计划书行内动作：执行（实心三角）。「更多」复用上面的 IconMore。 */
 const IconPlay = (p) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { ...p, children: /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 5.5v13l11-6.5z", fill: "currentColor", stroke: "none" }) });
 const IconAlert = (p) => /* @__PURE__ */ jsxRuntimeExports.jsxs(Svg, { ...p, children: [
@@ -13424,6 +13430,7 @@ const NAV_ITEMS$1 = [
   { icon: IconExtractionDesk, label: "资料抽取台", ready: true, view: "extraction-desk" },
   { icon: IconRulesReview, label: "审阅规则台", ready: true, view: "rules-review" },
   { icon: IconRedaction, label: "脱敏工作台", ready: true, view: "redaction" },
+  { icon: IconTranslation, label: "双语翻译台", ready: true, view: "translation" },
   { icon: IconLibrary, label: "资料库", ready: true, view: "library" },
   { icon: IconMore, label: "更多", ready: false }
 ];
@@ -13574,6 +13581,7 @@ function Sidebar({
   onOpenExtractionDesk,
   onOpenRulesReview,
   onOpenRedaction,
+  onOpenTranslation,
   onOpenLibrary,
   onOpenProjects,
   onAssignProject,
@@ -15041,6 +15049,7 @@ const [spacesCollapsed, setSpacesCollapsed] = reactExports.useState(false);
         else if (label === "资料抽取台") onOpenExtractionDesk();
         else if (label === "审阅规则台") onOpenRulesReview();
         else if (label === "脱敏工作台") onOpenRedaction();
+        else if (label === "双语翻译台") onOpenTranslation();
         else if (label === "资料库") onOpenLibrary();
         else if (label === "项目") onOpenProjects();
       },
@@ -32857,6 +32866,40 @@ import {
 	selectionSummary as redactionSelectionSummary,
 	validateProfileDraft
 } from "./redaction-core.js";
+// 双语翻译台的界面侧纯逻辑（#818）：文件筛选 / 术语表草稿校验 / 段落计数与筛选 /
+// 事件归并 / 导出摘要都在 translation-core.js。
+import {
+	TRANSLATION_MAX_FILES,
+	TRANSLATION_MAX_GLOSSARY_ENTRIES,
+	TRANSLATION_MAX_INSTRUCTION,
+	TRANSLATION_PARAGRAPH_FILTERS,
+	TRANSLATION_SOURCE_LANGUAGES,
+	TRANSLATION_STEPS,
+	TRANSLATION_TARGET_LANGUAGES,
+	TRANSLATION_TYPE_FILTERS,
+	applyTranslationEvent as applyTranslationEventUI,
+	canProceedStep1 as canProceedTranslationStep1,
+	exportSummary as translationExportSummary,
+	fileStatusLabel as translationFileStatusLabel,
+	fileStatusTone as translationFileStatusTone,
+	filterParagraphs,
+	filterTranslationFiles,
+	formatParagraphCounts,
+	formatTranslationBytes,
+	glossaryToDraft as translationGlossaryToDraft,
+	jobProgressPercent as translationJobProgressPercent,
+	jobSummaryText as translationJobSummaryText,
+	newGlossaryDraft as translationNewGlossaryDraft,
+	paragraphCounts,
+	paragraphStatusLabel as translationParagraphStatusLabel,
+	paragraphStatusTone as translationParagraphStatusTone,
+	sampleToDraft as translationSampleToDraft,
+	selectionSummary as translationSelectionSummary,
+	translationFileKind,
+	translationFileTypeLabel,
+	translationLanguageLabel,
+	validateGlossaryDraft
+} from "./translation-core.js";
 // 能力库画廊的纯逻辑（来源筛选 / 排序 / 计数 / 封面色 / 拖放路径解析）。
 // 与命令面板同一模式：单测直接 import 这一份，组件只负责摆位置。
 import {
@@ -88468,6 +88511,1293 @@ function RedactionDeskView({ cwd, onClose, onToast }) {
   });
 }
 
+/* ── 双语对照翻译台（#818）：三步工作台（选文档与设置 / 确认并翻译 / 双语核对与导出）──
+ * 纯逻辑（文件筛选 / 术语表草稿校验 / 段落计数与筛选 / 事件归并 / 导出摘要）在
+ * translation-core.js；这里只负责摆位置与接线。翻译走一次性无工具内存宿主：
+ * 不建会话 / 历史，原文档只读，导出的是新的双语对照文档。
+ */
+const translationJsx = jsxRuntimeExports.jsx;
+const translationJsxs = jsxRuntimeExports.jsxs;
+
+function TranslationDeskView({ cwd, onClose, onToast }) {
+  const [filesState, setFilesState] = reactExports.useState(void 0);
+  const [glossaryState, setGlossaryState] = reactExports.useState(void 0);
+  const [query, setQuery] = reactExports.useState("");
+  const [typeFilter, setTypeFilter] = reactExports.useState("all");
+  const [selected, setSelected] = reactExports.useState(() => /* @__PURE__ */ new Set());
+  const [selectionNotice, setSelectionNotice] = reactExports.useState("");
+  const [targetLanguage, setTargetLanguage] = reactExports.useState("zh-CN");
+  const [sourceLanguage, setSourceLanguage] = reactExports.useState("auto");
+  const [chosenGlossary, setChosenGlossary] = reactExports.useState(void 0);
+  const [glossaryNotice, setGlossaryNotice] = reactExports.useState("");
+  const [editorDraft, setEditorDraft] = reactExports.useState(void 0);
+  const [editorError, setEditorError] = reactExports.useState(void 0);
+  const [editorSaving, setEditorSaving] = reactExports.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState("");
+  const [deleteBusy, setDeleteBusy] = reactExports.useState(false);
+  const [step, setStep] = reactExports.useState(1);
+  const [startError, setStartError] = reactExports.useState("");
+  const [starting, setStarting] = reactExports.useState(false);
+  const [instruction, setInstruction] = reactExports.useState("");
+  const [job, setJob] = reactExports.useState(void 0);
+  const [paragraphFilter, setParagraphFilter] = reactExports.useState("all");
+  const [editParagraph, setEditParagraph] = reactExports.useState(void 0);
+  const [editSaving, setEditSaving] = reactExports.useState(false);
+  const [retranslatingKey, setRetranslatingKey] = reactExports.useState("");
+  const [confirmCancel, setConfirmCancel] = reactExports.useState(false);
+  const [confirmNewJob, setConfirmNewJob] = reactExports.useState(false);
+  const [outputDir, setOutputDir] = reactExports.useState("双语结果");
+  const [exporting, setExporting] = reactExports.useState(false);
+  const [exportError, setExportError] = reactExports.useState("");
+  const [exportResult, setExportResult] = reactExports.useState(void 0);
+  const [notice, setNotice] = reactExports.useState("");
+  const [actionBusy, setActionBusy] = reactExports.useState(false);
+  const pendingEventsRef = reactExports.useRef([]);
+  const [editError, setEditError] = reactExports.useState("");
+
+  const loadFiles = reactExports.useCallback(async () => {
+    setFilesState(void 0);
+    try {
+      const res = await window.kami.translationListFiles?.();
+      if (res?.ok === true) {
+        const list = Array.isArray(res.files) ? res.files : [];
+        setFilesState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          files: list,
+          truncated: res.truncated === true,
+          skipped: Number.isInteger(res.skipped) && res.skipped >= 0 ? res.skipped : 0
+        });
+        setSelected((prev) => {
+          if (prev.size === 0) return prev;
+          const existing = new Set(list.map((file) => file?.path));
+          const next = new Set([...prev].filter((path) => existing.has(path)));
+          return next.size === prev.size ? prev : next;
+        });
+      } else {
+        setFilesState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取工作区文档失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setFilesState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const loadGlossaries = reactExports.useCallback(async () => {
+    setGlossaryState(void 0);
+    try {
+      const res = await window.kami.translationListGlossaries?.();
+      if (res?.ok === true) {
+        setGlossaryState({
+          ok: true,
+          root: typeof res.root === "string" ? res.root : "",
+          glossaries: Array.isArray(res.glossaries) ? res.glossaries : [],
+          samples: Array.isArray(res.samples) ? res.samples : [],
+          unloaded: Array.isArray(res.unloaded) ? res.unloaded : []
+        });
+      } else {
+        setGlossaryState({
+          ok: false,
+          reason: typeof res?.reason === "string" ? res.reason : "error",
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "读取术语表失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setGlossaryState({ ok: false, reason: "error", message: errorText(error) });
+    }
+  }, []);
+
+  const syncJob = reactExports.useCallback(async (jobId) => {
+    try {
+      const res = await window.kami.translationState?.({ jobId });
+      if (res?.ok === true && res.job !== null && res.job !== void 0) {
+        setJob((prev) => prev !== void 0 && prev.id === res.job.id ? res.job : prev);
+      }
+    } catch {
+      // 同步失败不覆盖界面已有状态；下一次事件或手动操作会纠正。
+    }
+  }, []);
+
+  reactExports.useEffect(() => {
+    setFilesState(void 0);
+    setGlossaryState(void 0);
+    setQuery("");
+    setTypeFilter("all");
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setTargetLanguage("zh-CN");
+    setSourceLanguage("auto");
+    setChosenGlossary(void 0);
+    setGlossaryNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setEditorSaving(false);
+    setConfirmDeleteId("");
+    setDeleteBusy(false);
+    setStep(1);
+    setStartError("");
+    setStarting(false);
+    setInstruction("");
+    setJob(void 0);
+    setParagraphFilter("all");
+    setEditParagraph(void 0);
+    setEditSaving(false);
+    setRetranslatingKey("");
+    setConfirmCancel(false);
+    setConfirmNewJob(false);
+    setOutputDir("双语结果");
+    setExporting(false);
+    setExportError("");
+    setExportResult(void 0);
+    setNotice("");
+    setActionBusy(false);
+    pendingEventsRef.current = [];
+    void loadFiles();
+    void loadGlossaries();
+    void (async () => {
+      try {
+        const res = await window.kami.translationState?.();
+        if (res?.ok === true && res.job !== null && res.job !== void 0) {
+          setJob(res.job);
+          setStep(3);
+        }
+      } catch {
+        // 恢复失败不阻塞新任务：留在第 1 步让用户照常开始。
+      }
+    })();
+  }, [cwd, loadFiles, loadGlossaries]);
+
+  reactExports.useEffect(() => {
+    const off = window.kami.onTranslationEvent?.((event) => {
+      if (event === null || typeof event !== "object") return;
+      const buffer = pendingEventsRef.current;
+      buffer.push(event);
+      if (buffer.length > 400) buffer.shift();
+      setJob((prev) => {
+        if (prev === void 0) return prev;
+        return applyTranslationEventUI(prev, event);
+      });
+    });
+    return () => off?.();
+  }, []);
+
+  reactExports.useEffect(() => {
+    if (job === void 0) return;
+    const pending = pendingEventsRef.current.filter((event) => event?.jobId === job.id);
+    if (pending.length === 0) return;
+    pendingEventsRef.current = [];
+    setJob((prev) => {
+      if (prev === void 0 || prev.id !== job.id) return prev;
+      let next = prev;
+      for (const event of pending) next = applyTranslationEventUI(next, event);
+      return next;
+    });
+  }, [job === void 0 ? "" : job.id]);
+
+  const loadedFiles = filesState?.ok === true ? filesState.files : [];
+  const visibleFiles = filterTranslationFiles(loadedFiles, { query, typeFilter });
+  const savedGlossaries = glossaryState?.ok === true ? glossaryState.glossaries : [];
+  const sampleGlossaries = glossaryState?.ok === true ? glossaryState.samples : [];
+  const unloadedGlossaries = glossaryState?.ok === true ? glossaryState.unloaded : [];
+  const selectedCount = selected.size;
+  const step1Check = canProceedTranslationStep1({
+    selectedCount,
+    targetLanguage,
+    sourceLanguage,
+    glossary: chosenGlossary
+  });
+
+  const toggleSelected = (path) => {
+    if (selected.has(path)) {
+      const next = new Set(selected);
+      next.delete(path);
+      setSelected(next);
+      setSelectionNotice("");
+      return;
+    }
+    if (selected.size >= TRANSLATION_MAX_FILES) {
+      setSelectionNotice(`最多选择 ${TRANSLATION_MAX_FILES} 份文档，已选满。`);
+      return;
+    }
+    const next = new Set(selected);
+    next.add(path);
+    setSelected(next);
+    setSelectionNotice("");
+  };
+
+  const selectVisibleFiles = () => {
+    const next = new Set(selected);
+    let skipped = 0;
+    for (const file of visibleFiles) {
+      if (next.has(file.path)) continue;
+      if (next.size >= TRANSLATION_MAX_FILES) {
+        skipped += 1;
+        continue;
+      }
+      next.add(file.path);
+    }
+    setSelected(next);
+    setSelectionNotice(skipped > 0 ? `最多选择 ${TRANSLATION_MAX_FILES} 份文档，还有 ${skipped} 份未选中。` : "");
+  };
+
+  const clearSelection = () => {
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+  };
+
+  const cloneGlossaryForChoice = (glossary) => ({
+    ...(typeof glossary.id === "string" && glossary.id !== "" ? { id: glossary.id } : {}),
+    name: glossary.name,
+    description: typeof glossary.description === "string" ? glossary.description : "",
+    entries: Array.isArray(glossary.entries)
+      ? glossary.entries
+          .filter((entry) => entry !== null && typeof entry === "object")
+          .map((entry) => ({
+            source: typeof entry.source === "string" ? entry.source : "",
+            target: typeof entry.target === "string" ? entry.target : ""
+          }))
+      : []
+  });
+
+  const chooseSavedGlossary = (glossary) => {
+    setChosenGlossary(cloneGlossaryForChoice(glossary));
+    setGlossaryNotice("");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const clearGlossary = () => {
+    setChosenGlossary(void 0);
+    setGlossaryNotice("已不使用术语表：将按模型的通用译法翻译。");
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const applySample = (sample) => {
+    const draft = translationSampleToDraft(sample);
+    setChosenGlossary({
+      name: draft.name,
+      description: draft.description,
+      entries: draft.entries.map((entry) => ({ ...entry }))
+    });
+    setGlossaryNotice(`已套用示例「${draft.name}」；可直接下一步，或点「修改当前术语表」后保存为工作区术语表。`);
+    setEditorDraft(void 0);
+    setEditorError(void 0);
+    setConfirmDeleteId("");
+  };
+
+  const openNewEditor = () => {
+    setEditorDraft(translationNewGlossaryDraft());
+    setEditorError(void 0);
+    setGlossaryNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditEditor = (glossary) => {
+    setEditorDraft(translationGlossaryToDraft(glossary));
+    setEditorError(void 0);
+    setGlossaryNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const openEditChosen = () => {
+    if (chosenGlossary === void 0) return;
+    setEditorDraft(translationGlossaryToDraft(chosenGlossary));
+    setEditorError(void 0);
+    setGlossaryNotice("");
+    setConfirmDeleteId("");
+  };
+
+  const updateEditor = (patch) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : { ...prev, ...patch });
+    setEditorError(void 0);
+  };
+
+  const updateEditorEntry = (index, field, value) => {
+    setEditorDraft((prev) => prev === void 0 ? prev : {
+      ...prev,
+      entries: prev.entries.map((entry, entryIndex) => entryIndex === index ? { ...entry, [field]: value } : entry)
+    });
+    setEditorError(void 0);
+  };
+
+  const addEditorEntry = () => {
+    if (editorDraft === void 0) return;
+    if (editorDraft.entries.length >= TRANSLATION_MAX_GLOSSARY_ENTRIES) {
+      setEditorError({ message: `术语表最多 ${TRANSLATION_MAX_GLOSSARY_ENTRIES} 条术语` });
+      return;
+    }
+    setEditorDraft({ ...editorDraft, entries: [...editorDraft.entries, { source: "", target: "" }] });
+    setEditorError(void 0);
+  };
+
+  const removeEditorEntry = (index) => {
+    if (editorDraft === void 0) return;
+    const next = editorDraft.entries.filter((_, entryIndex) => entryIndex !== index);
+    setEditorDraft({ ...editorDraft, entries: next.length === 0 ? [{ source: "", target: "" }] : next });
+    setEditorError(void 0);
+  };
+
+  const saveEditor = async () => {
+    if (editorDraft === void 0 || editorSaving) return;
+    const checked = validateGlossaryDraft(editorDraft);
+    if (!checked.ok) {
+      setEditorError({
+        message: checked.message,
+        entryIndex: Number.isInteger(checked.entryIndex) ? checked.entryIndex : void 0
+      });
+      return;
+    }
+    setEditorSaving(true);
+    setEditorError(void 0);
+    try {
+      const res = await window.kami.translationSaveGlossary(checked.payload);
+      if (res?.ok === true && res.glossary !== void 0 && res.glossary !== null) {
+        const saved = res.glossary;
+        setEditorDraft(void 0);
+        setChosenGlossary(cloneGlossaryForChoice(saved));
+        setGlossaryNotice("");
+        onToast?.(`已保存术语表：${saved.name}`, "success");
+        await loadGlossaries();
+      } else {
+        setEditorError({
+          message: typeof res?.message === "string" && res.message !== "" ? res.message : "保存术语表失败，请重试。"
+        });
+      }
+    } catch (error) {
+      setEditorError({ message: errorText(error) });
+    } finally {
+      setEditorSaving(false);
+    }
+  };
+
+  const deleteGlossaryItem = async (id) => {
+    if (deleteBusy) return;
+    setDeleteBusy(true);
+    setGlossaryNotice("");
+    try {
+      const res = await window.kami.translationDeleteGlossary({ id });
+      if (res?.ok === true) {
+        setConfirmDeleteId("");
+        onToast?.("已删除术语表（已导出的双语文档不受影响）", "success");
+        if (chosenGlossary !== void 0 && chosenGlossary.id === id) setChosenGlossary(void 0);
+        await loadGlossaries();
+      } else {
+        setConfirmDeleteId("");
+        setGlossaryNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "删除术语表失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmDeleteId("");
+      setGlossaryNotice(errorText(error));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const goToStepTwo = () => {
+    if (!step1Check.ok) {
+      setGlossaryNotice(step1Check.message);
+      return;
+    }
+    setStartError("");
+    setStep(2);
+  };
+
+  const startTranslation = async () => {
+    if (starting) return;
+    const check = canProceedTranslationStep1({
+      selectedCount,
+      targetLanguage,
+      sourceLanguage,
+      glossary: chosenGlossary
+    });
+    if (!check.ok) {
+      setStartError(check.message);
+      return;
+    }
+    const orderedPaths = loadedFiles.filter((file) => selected.has(file.path)).map((file) => file.path);
+    setStarting(true);
+    setStartError("");
+    try {
+      const payload = {
+        paths: orderedPaths,
+        targetLanguage,
+        sourceLanguage,
+        instruction
+      };
+      if (chosenGlossary !== void 0) {
+        payload.glossary = {
+          name: chosenGlossary.name,
+          description: chosenGlossary.description ?? "",
+          entries: chosenGlossary.entries
+        };
+      }
+      const res = await window.kami.translationStart(payload);
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        pendingEventsRef.current = pendingEventsRef.current.filter((event) => event?.jobId === res.jobId);
+        let nextJob = res.job;
+        for (const event of pendingEventsRef.current) nextJob = applyTranslationEventUI(nextJob, event);
+        pendingEventsRef.current = [];
+        setJob(nextJob);
+        setStep(3);
+        setParagraphFilter("all");
+        setEditParagraph(void 0);
+        setEditSaving(false);
+        setRetranslatingKey("");
+        setConfirmCancel(false);
+        setConfirmNewJob(false);
+        setOutputDir("双语结果");
+        setExporting(false);
+        setExportError("");
+        setExportResult(void 0);
+        setNotice("");
+        return;
+      }
+      setStartError(typeof res?.message === "string" && res.message !== "" ? res.message : "开始翻译失败，请稍后重试。");
+    } catch (error) {
+      setStartError(errorText(error));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const cancelTranslation = async () => {
+    if (job === void 0 || actionBusy) return;
+    setActionBusy(true);
+    setNotice("");
+    try {
+      const res = await window.kami.translationCancel({ jobId: job.id });
+      setConfirmCancel(false);
+      if (res?.ok === true) {
+        setNotice("已请求取消，正在停止翻译…");
+        await syncJob(job.id);
+      } else {
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "取消失败，请重试。");
+      }
+    } catch (error) {
+      setConfirmCancel(false);
+      setNotice(errorText(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const startEditParagraph = (fileIndex, paragraph) => {
+    setEditParagraph({
+      fileIndex,
+      paragraphId: paragraph.id,
+      text: typeof paragraph.translation === "string" ? paragraph.translation : ""
+    });
+    setEditError("");
+    setNotice("");
+  };
+
+  const cancelEditParagraph = () => {
+    if (editSaving) return;
+    setEditParagraph(void 0);
+    setEditError("");
+  };
+
+  const saveEditParagraph = async () => {
+    if (job === void 0 || editParagraph === void 0 || editSaving) return;
+    setEditSaving(true);
+    setEditError("");
+    setNotice("");
+    try {
+      const res = await window.kami.translationUpdateParagraph({
+        jobId: job.id,
+        fileIndex: editParagraph.fileIndex,
+        paragraphId: editParagraph.paragraphId,
+        text: editParagraph.text
+      });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        setJob(res.job);
+        setEditParagraph(void 0);
+        onToast?.("已保存译文", "success");
+      } else {
+        setEditError(typeof res?.message === "string" && res.message !== "" ? res.message : "保存译文失败，请重试。");
+      }
+    } catch (error) {
+      setEditError(errorText(error));
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const retranslateParagraph = async (fileIndex, paragraphId) => {
+    if (job === void 0 || job.status === "running" || retranslatingKey !== "" || editSaving) return;
+    const key = `${fileIndex}:${paragraphId}`;
+    setRetranslatingKey(key);
+    setNotice("");
+    try {
+      const res = await window.kami.translationRetranslateParagraph({
+        jobId: job.id,
+        fileIndex,
+        paragraphId
+      });
+      if (res?.ok === true && res.job !== void 0 && res.job !== null) {
+        setJob(res.job);
+        onToast?.("已重译该段落", "success");
+      } else {
+        setNotice(typeof res?.message === "string" && res.message !== "" ? res.message : "重译失败，请重试。");
+      }
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setRetranslatingKey("");
+    }
+  };
+
+  const exportCopies = async () => {
+    if (job === void 0 || exporting || job.status === "running") return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const res = await window.kami.translationExport({ jobId: job.id, outputDir });
+      if (res?.ok === true) {
+        setExportResult(res);
+        onToast?.(`已导出双语文档：${res.documents} 份文档`, "success");
+      } else {
+        const message = typeof res?.message === "string" && res.message !== "" ? res.message : "导出双语文档失败，请重试。";
+        setExportResult(void 0);
+        setExportError(message);
+        onToast?.(`导出双语文档失败：${message}`, "error");
+      }
+    } catch (error) {
+      const message = errorText(error);
+      setExportResult(void 0);
+      setExportError(message);
+      onToast?.(`导出双语文档失败：${message}`, "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const startNewJob = () => {
+    setJob(void 0);
+    setStep(1);
+    setSelected(/* @__PURE__ */ new Set());
+    setSelectionNotice("");
+    setParagraphFilter("all");
+    setEditParagraph(void 0);
+    setEditSaving(false);
+    setRetranslatingKey("");
+    setEditError("");
+    setConfirmCancel(false);
+    setConfirmNewJob(false);
+    setOutputDir("双语结果");
+    setExporting(false);
+    setExportError("");
+    setExportResult(void 0);
+    setNotice("");
+    setStartError("");
+    setInstruction("");
+    void loadFiles();
+    void loadGlossaries();
+  };
+
+  const stepsHead = translationJsxs("ol", {
+    className: "translation-steps",
+    "aria-label": "双语翻译台步骤",
+    children: TRANSLATION_STEPS.map((item) => {
+      const current = step === item.id;
+      const done = step > item.id;
+      return translationJsxs("li", {
+        className: `translation-step${current ? " translation-step-current" : ""}${done ? " translation-step-done" : ""}`,
+        "aria-current": current ? "step" : void 0,
+        children: [
+          translationJsx("span", { className: "translation-step-no", children: done ? translationJsx(IconCheck, { size: 12 }) : item.id }),
+          translationJsx("span", { className: "translation-step-label", children: item.label }),
+          done ? translationJsx("span", { className: "sr-only", children: "已完成" }) : null
+        ]
+      }, item.id);
+    })
+  });
+
+  const renderFileTypeBadge = (file) => {
+    const kind = translationFileKind(file);
+    return translationJsx("span", {
+      className: `translation-file-type translation-file-type-${kind}`,
+      children: translationFileTypeLabel(file)
+    });
+  };
+
+  const renderEntryChips = (entries) => {
+    const list = Array.isArray(entries) ? entries : [];
+    const preview = list.slice(0, 3);
+    return translationJsxs("div", { className: "translation-term-chips", children: [
+      ...preview.map((entry, index) => translationJsx("span", {
+        className: "translation-term-chip",
+        children: `${entry.source} → ${entry.target}`
+      }, `${index}-${entry.source}`)),
+      list.length > preview.length
+        ? translationJsx("span", { className: "translation-term-chip translation-term-chip-more", children: `+${list.length - preview.length} 条` }, "more")
+        : null
+    ] });
+  };
+
+  const renderGlossaryCard = (glossary) => {
+    const entries = Array.isArray(glossary.entries) ? glossary.entries : [];
+    const isChosen = chosenGlossary !== void 0 && typeof chosenGlossary.id === "string" && chosenGlossary.id === glossary.id;
+    const confirming = confirmDeleteId === glossary.id;
+    return translationJsxs("article", {
+      className: `translation-profile-card${isChosen ? " translation-profile-card-selected" : ""}`,
+      "data-glossary-id": glossary.id,
+      children: [
+        translationJsxs("div", { className: "translation-card-head", children: [
+          translationJsx("h3", { className: "translation-profile-name", children: glossary.name || glossary.id }),
+          translationJsx("span", { className: "translation-card-meta", children: `${entries.length} 条术语` })
+        ] }),
+        typeof glossary.description === "string" && glossary.description !== ""
+          ? translationJsx("p", { className: "translation-profile-desc", children: glossary.description })
+          : translationJsx("p", { className: "translation-profile-desc translation-profile-desc-empty", children: "未填写描述" }),
+        renderEntryChips(entries),
+        translationJsx("div", { className: "translation-profile-actions", children: confirming
+          ? [
+              translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认删除这个术语表？" }),
+              translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-delete", disabled: deleteBusy, onClick: () => void deleteGlossaryItem(glossary.id), children: deleteBusy ? "删除中…" : "确认删除" }),
+              translationJsx("button", { type: "button", className: "mini-btn", disabled: deleteBusy, onClick: () => setConfirmDeleteId(""), children: "取消" })
+            ]
+          : [
+              isChosen
+                ? translationJsxs("span", { className: "translation-profile-chosen-badge", role: "status", children: [translationJsx(IconCheck, { size: 13 }), "当前选用"] })
+                : translationJsx("button", { type: "button", className: "primary-btn translation-profile-use", onClick: () => chooseSavedGlossary(glossary), children: "使用" }),
+              translationJsx("button", { type: "button", className: "mini-btn translation-profile-edit", onClick: () => openEditEditor(glossary), children: "编辑" }),
+              translationJsx("button", { type: "button", className: "mini-btn danger translation-profile-delete", onClick: () => setConfirmDeleteId(glossary.id), children: "删除" })
+            ] })
+      ]
+    });
+  };
+
+  const renderSampleCard = (sample) => {
+    const entries = Array.isArray(sample.entries) ? sample.entries : [];
+    return translationJsxs("article", {
+      className: "translation-sample-card",
+      "data-sample-key": sample.key,
+      children: [
+        translationJsxs("div", { className: "translation-card-head", children: [
+          translationJsxs("div", { className: "translation-sample-title", children: [
+            translationJsx("span", { className: "translation-sample-tag", children: "示例" }),
+            translationJsx("h3", { className: "translation-sample-name", children: sample.name })
+          ] }),
+          translationJsx("span", { className: "translation-card-meta", children: `${entries.length} 条术语` })
+        ] }),
+        translationJsx("p", { className: "translation-profile-desc", children: sample.description }),
+        renderEntryChips(entries),
+        translationJsx("div", { className: "translation-sample-actions", children: translationJsx("button", {
+          type: "button",
+          className: "mini-btn translation-sample-apply",
+          onClick: () => applySample(sample),
+          children: "套用示例"
+        }) })
+      ]
+    });
+  };
+
+  const renderGlossaryEditor = () => {
+    if (editorDraft === void 0) return null;
+    const entries = Array.isArray(editorDraft.entries) ? editorDraft.entries : [];
+    return translationJsxs("section", {
+      className: "translation-card translation-profile-editor",
+      "data-translation-editor": true,
+      children: [
+        translationJsxs("div", { className: "translation-card-head", children: [
+          translationJsx("h2", { className: "translation-card-title", children: editorDraft.mode === "edit" && editorDraft.id !== "" ? "编辑术语表" : "新建术语表" }),
+          translationJsx("button", { type: "button", className: "mini-btn", onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" })
+        ] }),
+        translationJsxs("div", { className: "translation-form-grid", children: [
+          translationJsxs("div", { className: "field", children: [
+            translationJsxs("label", { className: "field-label", htmlFor: "translation-glossary-name", children: ["术语表名称", translationJsx("span", { className: "translation-required", children: " *" })] }),
+            translationJsx("input", {
+              id: "translation-glossary-name",
+              className: "translation-input",
+              type: "text",
+              value: editorDraft.name,
+              placeholder: "例如：中英产品术语",
+              onChange: (event) => updateEditor({ name: event.currentTarget.value })
+            })
+          ] }),
+          translationJsxs("div", { className: "field", children: [
+            translationJsx("label", { className: "field-label", htmlFor: "translation-glossary-description", children: "描述（可选）" }),
+            translationJsx("input", {
+              id: "translation-glossary-description",
+              className: "translation-input",
+              type: "text",
+              value: editorDraft.description,
+              placeholder: "一句话说明这个术语表用于哪类文档",
+              onChange: (event) => updateEditor({ description: event.currentTarget.value })
+            })
+          ] })
+        ] }),
+        translationJsxs("div", { className: "translation-term-editor", children: [
+          translationJsxs("p", { className: "translation-editor-title", children: [`术语条目（${entries.filter((entry) => entry.source.trim() !== "" || entry.target.trim() !== "").length} 条，上限 ${TRANSLATION_MAX_GLOSSARY_ENTRIES}）`] }),
+          translationJsx("p", { className: "field-hint", children: "每行一对「原文词 → 译文词」，单条不超过 60 字；原文词不区分大小写不可重复；整行空白会被忽略。" }),
+          translationJsx("div", { className: "translation-term-rows", children: entries.map((entry, index) => {
+            const invalid = editorError !== void 0 && editorError.entryIndex === index;
+            return translationJsxs("div", {
+              className: `translation-term-row translation-term-row-pair${invalid ? " translation-term-row-invalid" : ""}`,
+              "data-entry-index": index,
+              children: [
+                translationJsx("input", {
+                  className: "translation-input",
+                  type: "text",
+                  value: entry.source,
+                  placeholder: "原文词，例如：用户",
+                  "aria-label": `第 ${index + 1} 行原文词`,
+                  "aria-invalid": invalid ? "true" : void 0,
+                  onChange: (event) => updateEditorEntry(index, "source", event.currentTarget.value)
+                }),
+                translationJsx("span", { className: "translation-term-arrow", "aria-hidden": "true", children: "→" }),
+                translationJsx("input", {
+                  className: "translation-input",
+                  type: "text",
+                  value: entry.target,
+                  placeholder: "译文词，例如：User",
+                  "aria-label": `第 ${index + 1} 行译文词`,
+                  "aria-invalid": invalid ? "true" : void 0,
+                  onChange: (event) => updateEditorEntry(index, "target", event.currentTarget.value)
+                }),
+                translationJsx("button", { type: "button", className: "mini-btn danger translation-remove-term", onClick: () => removeEditorEntry(index), children: "删除" }),
+                invalid ? translationJsx("p", { className: "translation-inline-error", role: "alert", children: editorError.message }) : null
+              ]
+            }, index);
+          }) }),
+          translationJsx("button", { type: "button", className: "mini-btn translation-add-term", onClick: addEditorEntry, children: "添加术语" })
+        ] }),
+        editorError !== void 0 && editorError.entryIndex === void 0
+          ? translationJsx("div", { className: "translation-error-box", role: "alert", children: editorError.message })
+          : null,
+        translationJsxs("div", { className: "translation-step-actions", children: [
+          translationJsx("button", { type: "button", className: "mini-btn", disabled: editorSaving, onClick: () => { setEditorDraft(void 0); setEditorError(void 0); }, children: "取消" }),
+          translationJsx("button", { type: "button", className: "primary-btn translation-profile-save", disabled: editorSaving, onClick: () => void saveEditor(), children: editorSaving ? "保存中…" : "保存术语表" })
+        ] })
+      ]
+    });
+  };
+
+  const filesPanel = translationJsxs("section", { className: "translation-card translation-files-card", children: [
+    translationJsxs("div", { className: "translation-card-head", children: [
+      translationJsxs("h2", { className: "translation-card-title", children: ["工作区文档", translationJsx("span", { className: "translation-count", children: loadedFiles.length })] }),
+      translationJsx("span", { className: "translation-card-meta", children: "支持 Word（.docx）/ Markdown / 文本" })
+    ] }),
+    translationJsxs("div", { className: "translation-toolbar", children: [
+      translationJsxs("div", { className: "translation-search", children: [
+        translationJsx(IconSearch, { size: 15 }),
+        translationJsx("input", {
+          className: "translation-search-input",
+          type: "text",
+          value: query,
+          placeholder: "搜索文档名称或路径…",
+          "aria-label": "搜索文档",
+          onChange: (event) => setQuery(event.currentTarget.value)
+        })
+      ] }),
+      translationJsx("div", { className: "seg-toggle translation-type-filter", role: "group", "aria-label": "文档类型筛选", children: TRANSLATION_TYPE_FILTERS.map((item) => translationJsx("button", {
+        type: "button",
+        className: `seg-toggle-btn${typeFilter === item.id ? " seg-toggle-active" : ""}`,
+        "aria-pressed": typeFilter === item.id,
+        title: item.id === "markdown" ? "包含 .md 与 .markdown" : void 0,
+        onClick: () => setTypeFilter(item.id),
+        children: item.label
+      }, item.id)) })
+    ] }),
+    selectionNotice !== ""
+      ? translationJsx("p", { className: "translation-notice translation-notice-warn", role: "status", children: selectionNotice })
+      : null,
+    filesState === void 0
+      ? translationJsx(LoadingState, { text: "正在读取工作区文档…" })
+      : filesState.ok !== true
+        ? translationJsxs("div", { className: "translation-empty-wrap", children: [
+            translationJsx(ErrorState, { message: filesState.message, onRetry: () => void loadFiles() }),
+            filesState.reason === "no-workspace"
+              ? translationJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开双语翻译台。" })
+              : null
+          ] })
+        : visibleFiles.length === 0
+          ? translationJsx(EmptyState, {
+              title: loadedFiles.length === 0 ? "还没有可翻译的文档" : "没有匹配的文档",
+              description: loadedFiles.length === 0
+                ? "把 .docx / .md / .markdown / .txt 文档放进工作区后重试；也可以刷新列表。"
+                : "换个关键词或类型筛选，或清空搜索。"
+            })
+          : translationJsx("div", { className: "translation-file-list", role: "group", "aria-label": "可翻译文档", children: visibleFiles.map((file) => {
+              const checked = selected.has(file.path);
+              return translationJsxs("label", {
+                className: `translation-file-row${checked ? " translation-file-row-selected" : ""}`,
+                "data-path": file.path,
+                children: [
+                  translationJsx("input", {
+                    type: "checkbox",
+                    checked,
+                    "aria-label": `选择 ${file.name ?? file.path}`,
+                    onChange: () => toggleSelected(file.path)
+                  }),
+                  renderFileTypeBadge(file),
+                  translationJsxs("span", { className: "translation-file-main", children: [
+                    translationJsx("span", { className: "translation-file-name", children: file.name ?? file.path }),
+                    typeof file.path === "string" && file.path !== file.name
+                      ? translationJsx("span", { className: "translation-file-path", children: file.path })
+                      : null
+                  ] }),
+                  translationJsx("span", { className: "translation-file-meta", children: formatTranslationBytes(file.size) })
+                ]
+              }, file.path);
+            }) }),
+    filesState?.ok === true && filesState.truncated
+      ? translationJsx("p", { className: "field-hint", children: "文档数量较多，仅列出前 200 份；可在搜索框里缩小范围。" })
+      : null,
+    translationJsxs("div", { className: "translation-files-foot", children: [
+      translationJsx("span", { className: "translation-selection-count", children: `已选 ${selectedCount} 份（上限 ${TRANSLATION_MAX_FILES}）` }),
+      translationJsxs("div", { className: "translation-files-foot-ops", children: [
+        translationJsx("button", { type: "button", className: "mini-btn", disabled: visibleFiles.length === 0, onClick: selectVisibleFiles, children: "全选可见" }),
+        translationJsx("button", { type: "button", className: "mini-btn", disabled: selectedCount === 0, onClick: clearSelection, children: "清空" })
+      ] })
+    ] })
+  ] });
+
+  const settingsPanel = translationJsxs("section", { className: "translation-card translation-glossaries-card", children: [
+    translationJsxs("div", { className: "translation-card-head", children: [
+      translationJsx("h2", { className: "translation-card-title", children: "翻译设置" }),
+      translationJsx("span", { className: "translation-card-meta", children: "7 种目标语言 · 术语表可选" })
+    ] }),
+    translationJsxs("div", { className: "translation-language-grid", children: [
+      translationJsxs("div", { className: "field", children: [
+        translationJsx("label", { className: "field-label", htmlFor: "translation-target-language", children: "目标语言" }),
+        translationJsx("select", {
+          id: "translation-target-language",
+          className: "translation-input translation-select",
+          value: targetLanguage,
+          onChange: (event) => setTargetLanguage(event.currentTarget.value),
+          children: TRANSLATION_TARGET_LANGUAGES.map((item) => translationJsx("option", { value: item.code, children: item.label }, item.code))
+        })
+      ] }),
+      translationJsxs("div", { className: "field", children: [
+        translationJsx("label", { className: "field-label", htmlFor: "translation-source-language", children: "源语言" }),
+        translationJsx("select", {
+          id: "translation-source-language",
+          className: "translation-input translation-select",
+          value: sourceLanguage,
+          onChange: (event) => setSourceLanguage(event.currentTarget.value),
+          children: TRANSLATION_SOURCE_LANGUAGES.map((item) => translationJsx("option", { value: item.code, children: item.label }, item.code))
+        })
+      ] })
+    ] }),
+    translationJsxs("div", { className: "translation-glossary-head", children: [
+      translationJsxs("h3", { className: "translation-subtitle", children: ["术语表", savedGlossaries.length > 0 ? translationJsx("span", { className: "translation-count", children: savedGlossaries.length }) : null] }),
+      translationJsx("button", { type: "button", className: "mini-btn translation-new-glossary-btn", onClick: openNewEditor, children: "新建术语表" })
+    ] }),
+    translationJsx("p", { className: "field-hint", children: "让专有名词、产品术语保持统一译法；不选术语表也可以直接翻译。" }),
+    glossaryNotice !== ""
+      ? translationJsx("p", { className: "translation-notice", role: "status", children: glossaryNotice })
+      : null,
+    unloadedGlossaries.length > 0
+      ? translationJsxs("div", { className: "translation-notice translation-notice-warn", children: [
+          translationJsx("p", { children: `有 ${unloadedGlossaries.length} 个术语表文件未能加载（其余照常可用）：` }),
+          ...unloadedGlossaries.map((item, index) => translationJsx("p", { className: "translation-unloaded-row", children: `${item.fileName}：${item.message}` }, index))
+        ] })
+      : null,
+    glossaryState === void 0
+      ? translationJsx(LoadingState, { text: "正在读取术语表…" })
+      : glossaryState.ok !== true
+        ? translationJsxs("div", { className: "translation-empty-wrap", children: [
+            translationJsx(ErrorState, { message: glossaryState.message, onRetry: () => void loadGlossaries() }),
+            glossaryState.reason === "no-workspace"
+              ? translationJsx("p", { className: "field-hint", children: "请先在侧栏选择一个工作区，再打开双语翻译台。" })
+              : null
+          ] })
+        : translationJsxs(jsxRuntimeExports.Fragment, { children: [
+            renderGlossaryEditor(),
+            chosenGlossary !== void 0 && !(typeof chosenGlossary.id === "string" && chosenGlossary.id !== "" && savedGlossaries.some((item) => item?.id === chosenGlossary.id))
+              ? translationJsxs("div", { className: "translation-chosen-bar", children: [
+                  translationJsxs("div", { className: "translation-chosen-main", children: [
+                    translationJsx("span", { className: "translation-chosen-label", children: "当前术语表" }),
+                    translationJsx("span", { className: "translation-chosen-name", children: chosenGlossary.name }),
+                    translationJsx("span", { className: "translation-card-meta", children: `${chosenGlossary.entries.length} 条术语` })
+                  ] }),
+                  translationJsxs("div", { className: "translation-chosen-actions", children: [
+                    translationJsx("button", { type: "button", className: "mini-btn translation-edit-chosen", onClick: openEditChosen, children: "修改当前术语表" }),
+                    translationJsx("button", { type: "button", className: "mini-btn translation-clear-glossary", onClick: clearGlossary, children: "不使用术语表" })
+                  ] })
+                ] })
+              : chosenGlossary !== void 0
+                ? translationJsx("div", { className: "translation-chosen-bar", children: translationJsx("div", { className: "translation-chosen-main", children: [
+                    translationJsx("span", { className: "translation-chosen-label", children: "当前术语表" }),
+                    translationJsx("span", { className: "translation-chosen-name", children: chosenGlossary.name }),
+                    translationJsx("span", { className: "translation-card-meta", children: `${chosenGlossary.entries.length} 条术语` })
+                  ] }) })
+                : null,
+            savedGlossaries.length === 0
+              ? translationJsx("p", { className: "translation-empty-note", children: "工作区里还没有保存的术语表；可以套用下面的内置示例，或新建一个术语表。" })
+              : translationJsx("div", { className: "translation-profile-list", children: savedGlossaries.map(renderGlossaryCard) }),
+            translationJsxs("section", { className: "translation-samples", "aria-label": "内置示例术语表", children: [
+              translationJsx("h3", { className: "translation-samples-title", children: "内置示例" }),
+              translationJsx("p", { className: "field-hint", children: "示例只读展示：点击「套用示例」直接使用；如需保存为工作区术语表，套用后点「修改当前术语表」再保存。" }),
+              translationJsx("div", { className: "translation-sample-list", children: sampleGlossaries.map(renderSampleCard) })
+            ] })
+          ] })
+  ] });
+
+  const stepOneContent = translationJsxs(jsxRuntimeExports.Fragment, { children: [
+    translationJsx("p", { className: "translation-intro", children: "选工作区里的文档并设定目标语言与术语表：逐段翻译，原文与译文一一对照，可逐段编辑或重译，确认后导出双语对照文档。一次最多 10 份文档；每份走一次性无工具调用，不建会话、不改原文档。" }),
+    translationJsxs("div", { className: "translation-step1-grid", children: [filesPanel, settingsPanel] }),
+    translationJsxs("div", { className: "translation-footer-bar", children: [
+      translationJsxs("div", { className: "translation-footer-main", children: [
+        translationJsx("span", { className: "translation-footer-summary", children: translationSelectionSummary({ selectedCount, targetLanguage, glossary: chosenGlossary }) }),
+        translationJsx("span", { className: "translation-footer-hint", children: step1Check.ok ? "下一步可确认文档与设置并开始翻译" : step1Check.message })
+      ] }),
+      translationJsx("button", {
+        type: "button",
+        className: "primary-btn translation-next-btn",
+        disabled: !step1Check.ok,
+        onClick: goToStepTwo,
+        children: "下一步：确认并翻译"
+      })
+    ] })
+  ] });
+
+  const stepTwoContent = (() => {
+    const selectedFiles = loadedFiles.filter((file) => selected.has(file.path));
+    const glossaryName = chosenGlossary !== void 0 ? chosenGlossary.name : "未使用术语表";
+    const entries = chosenGlossary !== void 0 && Array.isArray(chosenGlossary.entries) ? chosenGlossary.entries : [];
+    return translationJsxs(jsxRuntimeExports.Fragment, { children: [
+      translationJsxs("div", { className: "translation-selected-bar", children: [
+        translationJsxs("div", { className: "translation-selected-main", children: [
+          translationJsx("span", { className: "translation-selected-name", children: translationLanguageLabel(targetLanguage) }),
+          translationJsx("span", { className: "translation-card-meta", children: `${selectedCount} 份文档 · 源语言 ${translationLanguageLabel(sourceLanguage)} · ${glossaryName}` })
+        ] })
+      ] }),
+      translationJsx("p", { className: "translation-intro", children: "确认本次要翻译的文档与设置。每份文档走一次性无工具内存会话逐段翻译：不建会话、不改原文档；模型漏译的段落会标「未翻译」，导出的是新的双语对照文档。" }),
+      translationJsxs("div", { className: "translation-review-grid", children: [
+        translationJsxs("section", { className: "translation-card", children: [
+          translationJsxs("h2", { className: "translation-card-title", children: ["文档（", selectedCount, " 份）"] }),
+          translationJsx("ul", { className: "translation-review-file-list", children: selectedFiles.map((file) => translationJsxs("li", { className: "translation-review-file-row", children: [
+            renderFileTypeBadge(file),
+            translationJsxs("span", { className: "translation-review-file-main", children: [
+              translationJsx("span", { className: "translation-file-name", children: file.name ?? file.path }),
+              typeof file.path === "string" && file.path !== file.name
+                ? translationJsx("span", { className: "translation-file-path", children: file.path })
+                : null
+            ] }),
+            translationJsx("span", { className: "translation-file-meta", children: formatTranslationBytes(file.size) })
+          ] }, file.path)) })
+        ] }),
+        translationJsxs("section", { className: "translation-card", children: [
+          translationJsx("h2", { className: "translation-card-title", children: "语言与术语表" }),
+          translationJsxs("dl", { className: "translation-summary-list", children: [
+            translationJsxs("div", { className: "translation-summary-row", children: [
+              translationJsx("dt", { children: "目标语言" }),
+              translationJsx("dd", { children: translationLanguageLabel(targetLanguage) })
+            ] }),
+            translationJsxs("div", { className: "translation-summary-row", children: [
+              translationJsx("dt", { children: "源语言" }),
+              translationJsx("dd", { children: translationLanguageLabel(sourceLanguage) })
+            ] }),
+            translationJsxs("div", { className: "translation-summary-row", children: [
+              translationJsx("dt", { children: "术语表" }),
+              translationJsx("dd", { children: glossaryName })
+            ] })
+          ] }),
+          entries.length > 0
+            ? translationJsxs(jsxRuntimeExports.Fragment, { children: [
+                translationJsx("div", { className: "translation-review-label", children: "术语映射" }),
+                renderEntryChips(entries)
+              ] })
+            : translationJsx("p", { className: "translation-empty-note", children: "未使用术语表：按模型通用译法翻译。" }),
+          translationJsxs("div", { className: "field translation-instruction-field", children: [
+            translationJsx("label", { className: "field-label", htmlFor: "translation-instruction", children: "补充要求（可选）" }),
+            translationJsx("textarea", {
+              id: "translation-instruction",
+              className: "translation-input translation-textarea",
+              rows: 3,
+              maxLength: TRANSLATION_MAX_INSTRUCTION,
+              value: instruction,
+              placeholder: "例如：保持正式语气，保留人名与金额写法…",
+              onChange: (event) => { setInstruction(event.currentTarget.value); setStartError(""); }
+            }),
+            translationJsx("p", { className: "field-hint", children: `最多 ${TRANSLATION_MAX_INSTRUCTION} 字；只随提示词发送，不写入审计或事件日志。` })
+          ] })
+        ] })
+      ] }),
+      startError !== ""
+        ? translationJsx("div", { className: "translation-error-box", role: "alert", children: startError })
+        : null,
+      translationJsxs("div", { className: "translation-footer-bar", children: [
+        translationJsxs("div", { className: "translation-footer-main", children: [
+          translationJsx("span", { className: "translation-footer-summary", children: `${translationLanguageLabel(targetLanguage)} · ${glossaryName} · ${selectedCount} 份文档` }),
+          translationJsx("span", { className: "translation-footer-hint", children: "一次性无工具调用；原文档不会被修改" })
+        ] }),
+        translationJsxs("div", { className: "translation-footer-actions", children: [
+          translationJsx("button", { type: "button", className: "mini-btn", disabled: starting, onClick: () => { setStep(1); setStartError(""); }, children: "上一步" }),
+          translationJsx("button", { type: "button", className: "primary-btn translation-start-btn", disabled: starting, onClick: () => void startTranslation(), children: starting ? "提交中…" : `开始翻译（${selectedCount} 份）` })
+        ] })
+      ] })
+    ] });
+  })();
+
+  const renderJobFileRow = (file) => {
+    const counts = paragraphCounts(file.paragraphs);
+    return translationJsxs("div", {
+      className: "translation-job-file",
+      "data-status": file.status,
+      children: [
+        translationJsx("span", { className: `translation-status-badge translation-tone-${translationFileStatusTone(file.status)}`, children: translationFileStatusLabel(file.status) }),
+        translationJsx("span", { className: "translation-file-index", children: file.index + 1 }),
+        translationJsxs("span", { className: "translation-job-file-main", children: [
+          translationJsx("span", { className: "translation-job-file-name", children: file.name ?? file.relPath }),
+          typeof file.relPath === "string" && file.relPath !== file.name
+            ? translationJsx("span", { className: "translation-job-file-path", children: file.relPath })
+            : null,
+          typeof file.error === "string" && file.error !== ""
+            ? translationJsx("span", { className: "translation-job-file-error", children: file.error })
+            : null
+        ] }),
+        file.status === "done"
+          ? translationJsx("span", { className: "translation-card-meta", children: `段落 ${counts.total} · 已翻译 ${counts.translated} · 未翻译 ${counts.missing}` })
+          : null
+      ]
+    }, file.index);
+  };
+
+  const renderParagraphPair = (file, paragraph, running) => {
+    const isEditing = editParagraph !== void 0 && editParagraph.fileIndex === file.index && editParagraph.paragraphId === paragraph.id;
+    const key = `${file.index}:${paragraph.id}`;
+    const isRetranslating = retranslatingKey === key;
+    const rowBusy = running || editSaving || retranslatingKey !== "";
+    const status = paragraph.status === "done" && typeof paragraph.translation === "string" && paragraph.translation.trim() !== "" ? "done" : "missing";
+    const missing = status === "missing";
+    const tone = translationParagraphStatusTone(status);
+    return translationJsxs("article", {
+      className: `translation-pair${missing ? " translation-pair-missing" : ""}`,
+      "data-file-index": file.index,
+      "data-paragraph-id": paragraph.id,
+      "data-status": status,
+      children: [
+        translationJsxs("div", { className: "translation-pair-head", children: [
+          translationJsx("span", { className: "translation-pair-no", children: `#${paragraph.id}` }),
+          translationJsx("span", { className: `translation-status-badge translation-tone-${tone}`, children: translationParagraphStatusLabel(status) }),
+          translationJsxs("div", { className: "translation-pair-actions", children: [
+            !isEditing
+              ? translationJsx("button", {
+                  type: "button",
+                  className: "mini-btn translation-edit-paragraph",
+                  disabled: rowBusy,
+                  onClick: () => startEditParagraph(file.index, paragraph),
+                  children: "编辑译文"
+                })
+              : null,
+            translationJsx("button", {
+              type: "button",
+              className: "mini-btn translation-retranslate-btn",
+              disabled: rowBusy || isEditing,
+              onClick: () => void retranslateParagraph(file.index, paragraph.id),
+              children: isRetranslating ? "重译中…" : "重译本段"
+            })
+          ] })
+        ] }),
+        translationJsxs("div", { className: "translation-pair-grid", children: [
+          translationJsxs("div", { className: "translation-pair-col translation-pair-original", children: [
+            translationJsx("span", { className: "translation-pair-label", children: "原文" }),
+            translationJsx("p", { className: "translation-pair-text", children: paragraph.source })
+          ] }),
+          translationJsxs("div", { className: "translation-pair-col translation-pair-translation", children: [
+            translationJsx("span", { className: "translation-pair-label", children: "译文" }),
+            isEditing
+              ? translationJsxs("div", { className: "translation-pair-editor", children: [
+                  translationJsx("textarea", {
+                    className: "translation-input translation-textarea translation-edit-textarea",
+                    rows: 4,
+                    value: editParagraph.text,
+                    "aria-label": `第 ${paragraph.id} 段译文`,
+                    onChange: (event) => { setEditParagraph({ ...editParagraph, text: event.currentTarget.value }); setEditError(""); }
+                  }),
+                  editError !== ""
+                    ? translationJsx("p", { className: "translation-inline-error", role: "alert", children: editError })
+                    : null,
+                  translationJsxs("div", { className: "translation-pair-editor-actions", children: [
+                    translationJsx("button", { type: "button", className: "mini-btn", disabled: editSaving, onClick: cancelEditParagraph, children: "取消" }),
+                    translationJsx("button", { type: "button", className: "primary-btn translation-save-translation", disabled: editSaving, onClick: () => void saveEditParagraph(), children: editSaving ? "保存中…" : "保存译文" })
+                  ] })
+                ] })
+              : translationJsx("p", {
+                  className: `translation-pair-text${missing ? " translation-pair-text-missing" : ""}`,
+                  children: missing ? "（未翻译）" : paragraph.translation
+                })
+          ] })
+        ] })
+      ]
+    }, paragraph.id);
+  };
+
+  const stepThreeContent = job === void 0
+    ? translationJsx(EmptyState, {
+        title: "还没有翻译任务",
+        description: "先回到第 1 步选择文档与设置并开始翻译。",
+        action: translationJsx("button", { type: "button", className: "mini-btn", onClick: () => setStep(1), children: "回到选文档" })
+      })
+    : (() => {
+        const tableFiles = Array.isArray(job.files) ? job.files : [];
+        const counts = job.counts ?? {};
+        const paragraphTotals = counts.paragraphs ?? paragraphCounts(tableFiles.flatMap((file) => Array.isArray(file.paragraphs) ? file.paragraphs : []));
+        const percent = translationJobProgressPercent(job);
+        const running = job.status === "running";
+        const allDoneClean = tableFiles.length > 0 && tableFiles.every((file) => file.status === "done" && (typeof file.error !== "string" || file.error === ""));
+        const visibleSections = tableFiles.map((file) => {
+          const all = Array.isArray(file.paragraphs) ? file.paragraphs : [];
+          const entries = filterParagraphs(all, { statusFilter: paragraphFilter });
+          return { file, all, entries };
+        }).filter(({ file, entries }) => (
+          paragraphFilter === "all" ? file.status === "done" || file.status === "failed" || file.status === "cancelled" || entries.length > 0 : entries.length > 0 || file.status === "failed" || file.status === "cancelled"
+        ));
+        return translationJsxs(jsxRuntimeExports.Fragment, { children: [
+          translationJsxs("div", { className: "translation-job-head", "data-job-status": job.status, children: [
+            translationJsxs("div", { className: "translation-job-main", children: [
+              translationJsxs("div", { className: "translation-job-title-row", children: [
+                translationJsx("span", { className: `translation-status-badge translation-tone-${running ? "running" : job.status === "cancelled" ? "muted" : "ok"}`, children: running ? "翻译中" : job.status === "cancelled" ? "已取消" : "已完成" }),
+                translationJsx("span", { className: "translation-job-profile", children: `${translationLanguageLabel(job.targetLanguage)} · ${job.glossary === null || job.glossary === void 0 ? "未使用术语表" : job.glossary.name}` })
+              ] }),
+              translationJsx("p", { className: "translation-job-summary", children: translationJobSummaryText(job) }),
+              translationJsx("div", {
+                className: "translation-progress",
+                role: "progressbar",
+                "aria-label": "翻译进度",
+                "aria-valuemin": 0,
+                "aria-valuemax": 100,
+                "aria-valuenow": percent,
+                children: translationJsx("span", { className: "translation-progress-fill", style: { width: `${percent}%` } })
+              }),
+              translationJsxs("div", { className: "translation-job-counts", children: [
+                translationJsx("span", { className: "translation-job-counts-line", children: `文档：完成 ${Number.isInteger(counts.done) ? counts.done : 0} · 失败 ${Number.isInteger(counts.failed) ? counts.failed : 0} · 已取消 ${Number.isInteger(counts.cancelled) ? counts.cancelled : 0}` }),
+                translationJsx("span", { className: "translation-job-paragraph-counts", children: formatParagraphCounts(paragraphTotals) })
+              ] })
+            ] }),
+            translationJsxs("div", { className: "translation-job-head-actions", children: confirmCancel
+              ? [
+                  translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认取消正在运行的翻译任务？已完成的文档仍可核对与导出。" }),
+                  translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-cancel", disabled: actionBusy, onClick: () => void cancelTranslation(), children: actionBusy ? "处理中…" : "确认取消" }),
+                  translationJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmCancel(false), children: "继续运行" })
+                ]
+              : running
+                ? translationJsx("button", { type: "button", className: "mini-btn danger translation-cancel-btn", disabled: actionBusy, onClick: () => setConfirmCancel(true), children: "取消运行" })
+                : confirmNewJob
+                  ? [
+                      translationJsx("span", { className: "translation-confirm-text", role: "status", children: "确认新建翻译？当前译文编辑与重译结果不会保留。" }),
+                      translationJsx("button", { type: "button", className: "mini-btn danger translation-confirm-new-job", disabled: actionBusy, onClick: startNewJob, children: "确认新建" }),
+                      translationJsx("button", { type: "button", className: "mini-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(false), children: "取消" })
+                    ]
+                  : [
+                      translationJsx("button", { type: "button", className: "primary-btn translation-export-top-btn translation-export-btn", title: "默认输出到工作区 双语结果/", disabled: exporting, onClick: () => void exportCopies(), children: exporting ? "导出中…" : "导出双语文档" }),
+                      translationJsx("button", { type: "button", className: "mini-btn translation-new-job-btn", disabled: actionBusy, onClick: () => setConfirmNewJob(true), children: "新建翻译" })
+                    ] })
+          ] }),
+          translationJsx("p", { className: "translation-intro", children: running
+            ? "翻译按顺序逐份进行；可以随时取消，已完成的文档仍可核对与导出。"
+            : "翻译已完成：逐段核对原文与译文，可编辑译文或单段重译，确认后导出双语文档。未翻译的段落会明确标出，不会伪造译文。" }),
+          notice !== "" ? translationJsx("p", { className: "translation-notice", role: "status", children: notice }) : null,
+          allDoneClean
+            ? translationJsxs("details", { className: "translation-job-files-collapsed", children: [
+                translationJsx("summary", { children: `全部 ${tableFiles.length} 份文档已完成（展开查看每份状态）` }),
+                translationJsx("div", { className: "translation-job-files", role: "group", "aria-label": "文档翻译状态", children: tableFiles.map(renderJobFileRow) })
+              ] })
+            : translationJsx("div", { className: "translation-job-files", role: "group", "aria-label": "文档翻译状态", children: tableFiles.map(renderJobFileRow) }),
+          translationJsxs("div", { className: "translation-filter-bar", children: [
+            translationJsxs("div", { className: "translation-filter-row", children: [
+              translationJsx("div", { className: "seg-toggle translation-paragraph-filter", role: "group", "aria-label": "段落翻译状态筛选", children: TRANSLATION_PARAGRAPH_FILTERS.map((item) => {
+                const value = item.id === "all" ? paragraphTotals.total ?? 0 : item.id === "translated" ? paragraphTotals.translated ?? 0 : paragraphTotals.missing ?? 0;
+                return translationJsx("button", {
+                  type: "button",
+                  className: `seg-toggle-btn${paragraphFilter === item.id ? " seg-toggle-active" : ""}`,
+                  "aria-pressed": paragraphFilter === item.id,
+                  onClick: () => setParagraphFilter(item.id),
+                  children: `${item.label} ${value}`
+                }, item.id);
+              }) })
+            ] }),
+            translationJsx("span", { className: "translation-card-meta", children: "每段并排展示原文与译文；未翻译段落用预警色标出" })
+          ] }),
+          visibleSections.length === 0
+            ? translationJsx("div", { className: "translation-empty-findings", role: "status", children: "没有符合当前筛选的段落。" })
+            : translationJsx("div", { className: "translation-findings", children: visibleSections.map(({ file, all, entries }) => {
+                const fileCounts = paragraphCounts(all);
+                return translationJsxs("section", {
+                  className: "translation-doc-section",
+                  "data-file-index": file.index,
+                  children: [
+                    translationJsxs("div", { className: "translation-doc-head", children: [
+                      translationJsx("h3", { className: "translation-doc-name", children: file.name ?? file.relPath }),
+                      translationJsx("span", { className: `translation-status-badge translation-tone-${translationFileStatusTone(file.status)}`, children: translationFileStatusLabel(file.status) }),
+                      translationJsx("span", { className: "translation-card-meta", children: all.length === 0 ? "没有可翻译的段落" : `共 ${fileCounts.total} 段 · 已翻译 ${fileCounts.translated} · 未翻译 ${fileCounts.missing}` })
+                    ] }),
+                    typeof file.error === "string" && file.error !== ""
+                      ? translationJsx("p", { className: "translation-doc-error", role: "alert", children: file.error })
+                      : null,
+                    file.status === "failed" || file.status === "cancelled"
+                      ? translationJsx("p", { className: "translation-empty-note", children: file.status === "failed" ? "该文档翻译失败，未生成双语文档。" : "该文档已取消，未完成翻译。" })
+                      : file.status === "queued" || file.status === "running"
+                        ? translationJsx("p", { className: "translation-empty-note", children: "该文档正在翻译，完成后会显示原文与译文。" })
+                        : entries.length === 0
+                          ? translationJsx("p", { className: "translation-empty-note", children: "没有符合当前筛选的段落。" })
+                          : translationJsx("div", { className: "translation-pair-list", children: entries.map((paragraph) => renderParagraphPair(file, paragraph, running)) })
+                  ]
+                }, file.index);
+              }) }),
+          translationJsxs("section", { className: "translation-card translation-export-bar", children: [
+            translationJsx("h2", { className: "translation-card-title", children: "导出双语文档" }),
+            translationJsxs("div", { className: "translation-export-grid", children: [
+              translationJsxs("div", { className: "field", children: [
+                translationJsx("label", { className: "field-label", htmlFor: "translation-output-dir", children: "输出目录" }),
+                translationJsx("input", {
+                  id: "translation-output-dir",
+                  className: "translation-input",
+                  type: "text",
+                  value: outputDir,
+                  placeholder: "双语结果",
+                  onChange: (event) => { setOutputDir(event.currentTarget.value); setExportError(""); }
+                })
+              ] }),
+              translationJsxs("div", { className: "translation-export-actions", children: [
+                translationJsx("button", { type: "button", className: "primary-btn translation-export-btn", disabled: running || exporting, onClick: () => void exportCopies(), children: exporting ? "导出中…" : "导出双语文档" })
+              ] })
+            ] }),
+            translationJsx("p", { className: "field-hint", children: "工作区内的相对目录，默认「双语结果」；.docx 保留原段落并在其后插入译段落，.md / .txt 导出双语 Markdown；重名自动追加编号，不覆盖已有文件，原文档不变。" }),
+            running ? translationJsx("p", { className: "field-hint", children: "翻译进行中，结束后可导出。" }) : null,
+            exportError !== "" ? translationJsx("div", { className: "translation-error-box", role: "alert", children: exportError }) : null,
+            exportResult !== void 0
+              ? translationJsxs("div", { className: "translation-export-result", role: "status", children: [
+                  translationJsx("p", { className: "translation-export-summary", children: translationExportSummary(exportResult) }),
+                  Array.isArray(exportResult.files) && exportResult.files.length > 0
+                    ? translationJsx("ul", { className: "translation-export-files", children: exportResult.files.map((file) => translationJsx("li", { children: `${file.relPath}（${formatTranslationBytes(file.bytes)}）` }, file.relPath)) })
+                    : null
+                ] })
+              : null
+          ] })
+        ] });
+      })();
+
+  return translationJsxs("main", {
+    className: "settings translation-page",
+    "data-translation-page": true,
+    "data-translation-step": step,
+    children: [
+      translationJsxs("header", { className: "settings-head", children: [
+        translationJsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: translationJsx(IconBack, { size: 17 }) }),
+        translationJsx("h1", { children: "双语翻译台" }),
+        translationJsx("span", { className: "bar-spacer" })
+      ] }),
+      translationJsxs("div", { className: "settings-body translation-body", children: [
+        stepsHead,
+        step === 1 ? stepOneContent : null,
+        step === 2 ? stepTwoContent : null,
+        step === 3 ? stepThreeContent : null
+      ] })
+    ]
+  });
+}
+
 function Toast({ messages, onDismiss }) {
   if (messages.length === 0) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "toast-stack", role: "status", children: messages.map((message) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `toast toast-${message.type}`, children: [
@@ -88594,6 +89924,7 @@ function paletteActionEntries(ctx) {
     { id: "action:extraction-desk", title: "打开资料抽取台", subtitle: "从文档抽取字段并核对引文，导出 CSV / XLSX", keywords: ["抽取", "资料抽取台", "提取", "字段", "表格", "extract", "extraction", "csv", "xlsx"], run: ctx.openExtractionDesk },
     { id: "action:rules-review", title: "打开审阅规则台", subtitle: "按可复用规则包审文档，核对引文并导出报告", keywords: ["审阅", "审阅规则台", "审阅规则", "规则", "检查", "风险", "review", "rules", "report"], run: ctx.openRulesReview },
     { id: "action:redaction", title: "打开脱敏工作台", subtitle: "本地检测敏感信息，逐条确认并导出脱敏副本", keywords: ["脱敏", "脱敏工作台", "隐私", "敏感", "邮箱", "手机号", "身份证", "银行卡", "redaction", "redact", "privacy"], run: ctx.openRedaction },
+    { id: "action:translation", title: "打开双语翻译台", subtitle: "逐段翻译并对齐原文译文，导出双语文档", keywords: ["翻译", "双语", "双语翻译台", "术语表", "译文", "translation", "translate", "bilingual"], run: ctx.openTranslation },
     { id: "action:compare-models", title: "对比多个模型", subtitle: "同一个问题，并排问 2–4 个模型", keywords: ["对比", "多模型", "并排", "比较", "compare", "multi"], run: ctx.openCompare },
     ...PALETTES.map((preset) => ({
       id: `palette:${preset.id}`,
@@ -91324,6 +92655,10 @@ function App() {
     setReturnView(view === "chat" ? "chat" : "home");
     setView("redaction");
   }, [view]);
+  const openTranslation = reactExports.useCallback(() => {
+    setReturnView(view === "chat" ? "chat" : "home");
+    setView("translation");
+  }, [view]);
   const openBatchDocsWithPlaybook = reactExports.useCallback((book) => {
     if (book === void 0 || book === null || typeof book.id !== "string" || book.id === "") return;
     setBatchDocsSeed({ playbookId: book.id });
@@ -91485,6 +92820,7 @@ function App() {
       openExtractionDesk,
       openRulesReview,
       openRedaction,
+      openTranslation,
       openCompare,
       openPlanBook
     });
@@ -91602,7 +92938,7 @@ function App() {
     // 所以这里既不会有警告、也不会有人提醒你补依赖。漏加依赖的后果不是报错，
     // 而是**面板搜到过期数据**——结果悄悄不对，界面上没有任何失败信号。
     // 改动上面的 entries 组装时，请手动核对：凡是在组装里读到的外部值，都要进这个数组。
-  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, openRulesReview, openRedaction, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
+  }, [sidebarOpen, taskList, groupMetas, experts, paletteExtras, paletteContentHits, playbooks, newTask, openSettings, changeTheme, toggleSidebar, checkForUpdates, openDiagnostics, openStats, openFileHistory, openReview, openSearch, openReport, openKnowledge, openDocCompare, openSearchHit, openSkillsAt, openAutomations, openPlaybooks, openBatchDocs, openExtractionDesk, openRulesReview, openRedaction, openTranslation, runPlaybookFromPalette, openCompare, resumeTask, newTaskInSpace, useExpert]);
   const paletteIdleEntries = reactExports.useMemo(() => {
     const byId = new Map(paletteEntries.map((entry) => [entry.id, entry]));
     // 收藏的条目可能**不在**引导集里（一条更早的会话、一个技能、一个自动化）——
@@ -91793,6 +93129,7 @@ function App() {
         onOpenExtractionDesk: openExtractionDesk,
         onOpenRulesReview: openRulesReview,
         onOpenRedaction: openRedaction,
+        onOpenTranslation: openTranslation,
         onOpenLibrary: openLibrary,
         onOpenProjects: openProjects,
         onAssignProject: assignProjectSession,
@@ -92076,6 +93413,14 @@ function App() {
     ),
     view === "redaction" && /* @__PURE__ */ jsxRuntimeExports.jsx(
       RedactionDeskView,
+      {
+        cwd: conversation.state.cwd,
+        onClose: () => setView(returnView),
+        onToast: showToast
+      }
+    ),
+    view === "translation" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      TranslationDeskView,
       {
         cwd: conversation.state.cwd,
         onClose: () => setView(returnView),
