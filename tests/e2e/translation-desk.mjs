@@ -3,13 +3,15 @@
  *
  * 覆盖：入口（命令面板 / 侧栏）、第 1 步文档筛选 / 多选 / 语言选择 / 术语表编辑、
  * 保存、编辑与删除确认 / 套用示例、第 2 步回顾与补充要求、第 3 步双语对照 /
- * 缺失译文标记 / 筛选 / 编辑译文 / 单段重译 / 导出双语文档；浅 / 深截图与窄窗；
- * 损坏文档单份失败；审计不含原文 / 译文 / 术语正文 / 补充要求；不创建会话；原文档不变。
- * 完整边界见 #819 扩展。
+ * 缺失译文标记 / 筛选 / 编辑译文 / 单段重译 / 导出双语 Markdown 与 .docx /
+ * 重名追加编号不覆盖；浅 / 深截图与窄窗；损坏文档单份失败；
+ * 无模型时开始前可读错误且不发请求；审计不含原文 / 译文 / 术语正文 / 补充要求；
+ * 不创建会话；原文档不变。
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import JSZip from "jszip";
 import { auditLogDir } from "../../src/main/daemon/audit.js";
 import { createHarness, waitUntil } from "./lib/harness.mjs";
 import { startMockModelServer } from "./mock-model-server.mjs";
@@ -18,6 +20,7 @@ const MOD = process.platform === "darwin" ? "Meta" : "Control";
 const PROVIDER = "e2e-translation";
 const MODEL = "translation-mock";
 const DOC_NAME = "合同说明";
+const DOCX_NAME = "附件文档";
 const OTHER_NAME = "其他资料";
 const CORRUPT_NAME = "损坏";
 const ORIGINAL_DOC = "# 标题\n\n甲方签订合同。\n\n乙方履行义务。\n";
@@ -43,6 +46,15 @@ const cwd = join(h.WORKSPACE_DIR, "翻译工作区");
 mkdirSync(cwd, { recursive: true });
 writeFileSync(join(cwd, `${DOC_NAME}.md`), ORIGINAL_DOC, "utf8");
 writeFileSync(join(cwd, `${OTHER_NAME}.txt`), ORIGINAL_OTHER, "utf8");
+const docxZip = new JSZip();
+docxZip.file("[Content_Types].xml", '<?xml version="1.0"?><Types/>');
+docxZip.file("extra/keep.txt", "其他条目原样保留");
+docxZip.file(
+	"word/document.xml",
+	'<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>附件甲方条款。</w:t></w:r></w:p><w:p><w:r><w:t>第二段附件内容。</w:t></w:r></w:p></w:body></w:document>',
+);
+const ORIGINAL_DOCX = await docxZip.generateAsync({ type: "nodebuffer" });
+writeFileSync(join(cwd, `${DOCX_NAME}.docx`), ORIGINAL_DOCX);
 writeFileSync(join(cwd, `${CORRUPT_NAME}.docx`), ORIGINAL_CORRUPT, "utf8");
 await win.evaluate((target) => window.kami.newTask(target), cwd);
 await waitUntil(
@@ -131,11 +143,11 @@ const waitFileNames = () =>
 				const names = [...document.querySelectorAll(".translation-file-row .translation-file-name")].map((el) =>
 					(el.textContent ?? "").trim(),
 				);
-				return names.includes("合同说明.md") && names.includes("其他资料.txt") && names.includes("损坏.docx")
+				return names.includes("合同说明.md") && names.includes("其他资料.txt") && names.includes("损坏.docx") && names.includes("附件文档.docx")
 					? names
 					: null;
 			}),
-		{ timeout: 15_000, desc: "第 1 步列出三份工作区文档" },
+		{ timeout: 15_000, desc: "第 1 步列出四份工作区文档" },
 	);
 
 const waitSamples = () =>
@@ -322,12 +334,12 @@ await h.check("② 第 1 步：文档筛选 / 多选；语言；术语表编辑�
 	await waitUntil(
 		() =>
 			win.evaluate(() => {
-				const names = [...document.querySelectorAll(".translation-file-row .translation-file-name")].map((el) =>
-					(el.textContent ?? "").trim(),
-				);
-				return names.length === 1 && names[0] === "损坏.docx" ? names : null;
+				const names = [...document.querySelectorAll(".translation-file-row .translation-file-name")]
+					.map((el) => (el.textContent ?? "").trim())
+					.sort();
+				return names.length === 2 && names.includes("损坏.docx") && names.includes("附件文档.docx") ? names : null;
 			}),
-		{ timeout: 5_000, desc: "Word 筛选只剩损坏.docx" },
+		{ timeout: 5_000, desc: "Word 筛选只剩两份 docx" },
 	);
 	assert.equal(await clickText(".translation-type-filter button", "文本"), true, "文本筛选不可点");
 	await waitUntil(
@@ -504,12 +516,13 @@ await h.check("② 第 1 步：文档筛选 / 多选；语言；术语表编辑�
 		"选用已保存术语表不可点",
 	);
 	await toggleFile(`${DOC_NAME}.md`);
+	await toggleFile(`${DOCX_NAME}.docx`);
 	await toggleFile(`${CORRUPT_NAME}.docx`);
 	await waitUntil(
 		() =>
 			win.evaluate((id) => {
 				const count = (document.querySelector(".translation-selection-count")?.textContent ?? "").includes(
-					"已选 2 份（上限 10）",
+					"已选 3 份（上限 10）",
 				);
 				const badge = document.querySelector(
 					`.translation-profile-card[data-glossary-id="${id}"] .translation-profile-chosen-badge`,
@@ -568,11 +581,11 @@ await h.check("③ 第 2 步：回顾文档 / 语言 / 术语表 / 补充要求�
 					text.includes("简体中文") &&
 					text.includes(id) &&
 					text.includes("甲方 → Party A") &&
-					files === 2
+					files === 3
 					? { ready: true }
 					: null;
 			}, GLOSSARY_NAME),
-		{ timeout: 10_000, desc: "第 2 步展示两份文档、语言与术语映射" },
+		{ timeout: 10_000, desc: "第 2 步展示三份文档、语言与术语映射" },
 	);
 	await setInput("#translation-instruction", INSTRUCTION);
 	await closeWhatsNewBanner();
@@ -598,12 +611,15 @@ await h.check("③ 第 2 步：回顾文档 / 语言 / 术语表 / 补充要求�
 			),
 		{ timeout: 20_000, desc: "翻译作业完成" },
 	);
-	assert.equal(mock.requests.length, beforeRequests + 1, "损坏文档不发请求：只应发起 1 次模型请求");
-	const bodyText = JSON.stringify(mock.requests.at(-1)?.body ?? {});
-	assert.ok(bodyText.includes("[1] # 标题"), "请求体应包含编号段落");
-	assert.ok(bodyText.includes("English"), "请求体应包含目标语言");
-	assert.ok(bodyText.includes("甲方 → Party A"), "请求体应包含术语映射");
-	assert.ok(bodyText.includes(INSTRUCTION), "请求体应包含补充要求");
+	assert.equal(mock.requests.length, beforeRequests + 2, "损坏文档不发请求：md 与 docx 各发起 1 次请求");
+	const bodyTexts = mock.requests.slice(beforeRequests).map((item) => JSON.stringify(item?.body ?? {}));
+	assert.ok(bodyTexts.some((text) => text.includes("[1] # 标题") && text.includes("乙方履行义务。")), "md 请求体应包含全部编号段落");
+	assert.ok(bodyTexts.some((text) => text.includes("[1] 附件甲方条款。") && text.includes("[2] 第二段附件内容。")), "docx 请求体应包含正文段落");
+	for (const text of bodyTexts) {
+		assert.ok(text.includes("English"), "请求体应包含目标语言");
+		assert.ok(text.includes("甲方 → Party A"), "请求体应包含术语映射");
+		assert.ok(text.includes(INSTRUCTION), "请求体应包含补充要求");
+	}
 });
 
 /* ── ④ 第 3 步 ────────────────────────────────────────────────────── */
@@ -614,10 +630,21 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 				const pairs = document.querySelectorAll(".translation-pair");
 				const failedRow = document.querySelector('.translation-job-file[data-status="failed"]');
 				const failedDoc = document.querySelector(".translation-doc-error");
-				return pairs.length === 3 &&
+				const sections = [...document.querySelectorAll(".translation-doc-section")];
+				const contract = sections.find(
+					(el) => (el.querySelector(".translation-doc-name")?.textContent ?? "").trim() === "合同说明.md",
+				);
+				const docx = sections.find(
+					(el) => (el.querySelector(".translation-doc-name")?.textContent ?? "").trim() === "附件文档.docx",
+				);
+				return pairs.length === 5 &&
 					failedRow !== null &&
 					failedDoc !== null &&
-					(failedDoc.textContent ?? "").includes("不是有效的 .docx")
+					(failedDoc.textContent ?? "").includes("不是有效的 .docx") &&
+					contract !== undefined &&
+					docx !== undefined &&
+					contract.querySelectorAll(".translation-pair").length === 3 &&
+					docx.querySelectorAll(".translation-pair").length === 2
 					? { pairs: pairs.length }
 					: null;
 			}),
@@ -629,47 +656,73 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 		),
 		"有失败文档时作业头应显示「部分完成」而不是绿色的已完成",
 	);
-	const state = await win.evaluate(() =>
-		[...document.querySelectorAll(".translation-pair")].map((el) => ({
+	const contractInfo = await win.evaluate(() => {
+		const section = [...document.querySelectorAll(".translation-doc-section")].find(
+			(el) => (el.querySelector(".translation-doc-name")?.textContent ?? "").trim() === "合同说明.md",
+		);
+		const pairs = [...(section?.querySelectorAll(".translation-pair") ?? [])].map((el) => ({
 			id: el.getAttribute("data-paragraph-id"),
 			status: el.getAttribute("data-status"),
 			text: el.textContent ?? "",
-		})),
-	);
+		}));
+		const docxSection = [...document.querySelectorAll(".translation-doc-section")].find(
+			(el) => (el.querySelector(".translation-doc-name")?.textContent ?? "").trim() === "附件文档.docx",
+		);
+		const docxPairs = [...(docxSection?.querySelectorAll(".translation-pair") ?? [])].map((el) => ({
+			id: el.getAttribute("data-paragraph-id"),
+			status: el.getAttribute("data-status"),
+			text: el.textContent ?? "",
+		}));
+		return {
+			index: section?.getAttribute("data-file-index") ?? "",
+			pairs,
+			docxPairs,
+		};
+	});
+	const contractIndex = contractInfo.index;
+	assert.ok(contractIndex !== "", "应找到合同说明.md 分组");
+	const state = contractInfo.pairs;
 	assert.equal(state[0].status, "done");
 	assert.equal(state[1].status, "done");
 	assert.equal(state[2].status, "missing");
 	assert.ok(state[0].text.includes("# 标题") && state[0].text.includes("# Title"), "第 1 段应同时展示原文与译文");
 	assert.ok(state[1].text.includes("甲方签订合同。") && state[1].text.includes("Party A signs the Contract."));
 	assert.ok(state[2].text.includes("乙方履行义务。") && state[2].text.includes("（未翻译）"), "缺失段落应标未翻译");
+	assert.deepEqual(contractInfo.docxPairs.map((item) => item.status), ["done", "done"], "docx 正文段落应全部翻译");
+	assert.ok(
+		contractInfo.docxPairs[0].text.includes("附件甲方条款。") && contractInfo.docxPairs[0].text.includes("# Title"),
+		"docx 段落应展示原文与译文",
+	);
 
 	// 状态筛选。
 	assert.equal(await clickText(".translation-paragraph-filter button", "未翻译 1"), true, "未翻译筛选不可点");
 	await waitUntil(
 		() =>
-			win.evaluate(() =>
-				document.querySelectorAll(".translation-pair").length === 1 &&
-				document.querySelector(".translation-pair")?.getAttribute("data-paragraph-id") === "3"
+			win.evaluate((contractIndex) => {
+				const pairs = [...document.querySelectorAll(".translation-pair")];
+				return pairs.length === 1 &&
+					pairs[0].getAttribute("data-file-index") === contractIndex &&
+					pairs[0].getAttribute("data-paragraph-id") === "3"
 					? { filtered: true }
-					: null,
-			),
-		{ timeout: 8_000, desc: "未翻译筛选只剩第 3 段" },
+					: null;
+			}, contractIndex),
+		{ timeout: 8_000, desc: "未翻译筛选只剩合同说明第 3 段" },
 	);
-	assert.equal(await clickText(".translation-paragraph-filter button", "已翻译 2"), true, "已翻译筛选不可点");
+	assert.equal(await clickText(".translation-paragraph-filter button", "已翻译 4"), true, "已翻译筛选不可点");
 	await waitUntil(
 		() =>
 			win.evaluate(() =>
-				document.querySelectorAll(".translation-pair").length === 2 ? { filtered: true } : null,
+				document.querySelectorAll(".translation-pair").length === 4 ? { filtered: true } : null,
 			),
-		{ timeout: 8_000, desc: "已翻译筛选剩 2 段" },
+		{ timeout: 8_000, desc: "已翻译筛选剩 4 段" },
 	);
-	assert.equal(await clickText(".translation-paragraph-filter button", "全部 3"), true, "全部筛选不可点");
+	assert.equal(await clickText(".translation-paragraph-filter button", "全部 5"), true, "全部筛选不可点");
 	await waitUntil(
 		() =>
 			win.evaluate(() =>
-				document.querySelectorAll(".translation-pair").length === 3 ? { filtered: true } : null,
+				document.querySelectorAll(".translation-pair").length === 5 ? { filtered: true } : null,
 			),
-		{ timeout: 8_000, desc: "全部筛选恢复 3 段" },
+		{ timeout: 8_000, desc: "全部筛选恢复 5 段" },
 	);
 
 	await closeWhatsNewBanner();
@@ -681,36 +734,38 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 	await setTheme("light");
 
 	// 编辑译文保存。
-	assert.equal(await clickSelector('.translation-pair[data-paragraph-id="3"] .translation-edit-paragraph'), true);
+	const contractPair = (id) =>
+		`.translation-doc-section[data-file-index="${contractIndex}"] .translation-pair[data-paragraph-id="${id}"]`;
+	assert.equal(await clickSelector(`${contractPair(3)} .translation-edit-paragraph`), true);
 	await waitUntil(
-		() => win.evaluate(() => document.querySelector('.translation-pair[data-paragraph-id="3"] .translation-edit-textarea') !== null),
-		{ timeout: 8_000, desc: "第 3 段进入编辑态" },
+		() => win.evaluate((selector) => document.querySelector(selector) !== null, `${contractPair(3)} .translation-edit-textarea`),
+		{ timeout: 8_000, desc: "合同说明第 3 段进入编辑态" },
 	);
-	await setInput('.translation-pair[data-paragraph-id="3"] .translation-edit-textarea', "Party B performs obligations.");
-	assert.equal(await clickSelector('.translation-pair[data-paragraph-id="3"] .translation-save-translation'), true);
+	await setInput(`${contractPair(3)} .translation-edit-textarea`, "Party B performs obligations.");
+	assert.equal(await clickSelector(`${contractPair(3)} .translation-save-translation`), true);
 	await waitUntil(
 		() =>
-			win.evaluate(() => {
-				const pair = document.querySelector('.translation-pair[data-paragraph-id="3"]');
+			win.evaluate((selector) => {
+				const pair = document.querySelector(selector);
 				return pair?.getAttribute("data-status") === "done" &&
 					(pair.textContent ?? "").includes("Party B performs obligations.")
 					? { saved: true }
 					: null;
-			}),
-		{ timeout: 10_000, desc: "编辑译文保存后第 3 段变为已翻译" },
+			}, contractPair(3)),
+		{ timeout: 10_000, desc: "编辑译文保存后合同说明第 3 段变为已翻译" },
 	);
 
 	// 单段重译：mock 对单段提示词返回 id 1 的 "# Title"。
 	const requestsBeforeRetranslate = mock.requests.length;
-	assert.equal(await clickSelector('.translation-pair[data-paragraph-id="3"] .translation-retranslate-btn'), true);
+	assert.equal(await clickSelector(`${contractPair(3)} .translation-retranslate-btn`), true);
 	await waitUntil(
 		() =>
-			win.evaluate(() => {
-				const pair = document.querySelector('.translation-pair[data-paragraph-id="3"]');
+			win.evaluate((selector) => {
+				const pair = document.querySelector(selector);
 				const text = pair?.querySelector(".translation-pair-translation .translation-pair-text")?.textContent ?? "";
 				return text === "# Title" ? { retranslated: text } : null;
-			}),
-		{ timeout: 15_000, desc: "单段重译后第 3 段更新" },
+			}, contractPair(3)),
+		{ timeout: 15_000, desc: "单段重译后合同说明第 3 段更新" },
 	);
 	assert.equal(mock.requests.length, requestsBeforeRetranslate + 1, "重译本段应只发起 1 次模型请求");
 	const singleBody = JSON.stringify(mock.requests.at(-1)?.body ?? {});
@@ -722,9 +777,9 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 		() =>
 			win.evaluate(() => {
 				const text = document.querySelector(".translation-export-result")?.textContent ?? "";
-				return text.includes("（1 份文档，3 段已翻译") ? { text } : null;
+				return text.includes("（2 份文档，5 段已翻译") ? { text } : null;
 			}),
-		{ timeout: 15_000, desc: "导出结果显示 1 份文档 3 段已翻译" },
+		{ timeout: 15_000, desc: "导出结果显示 2 份文档 5 段已翻译（失败文档不导出）" },
 	);
 	const outDir = join(cwd, "双语结果");
 	const mdFiles = readdirSync(outDir).filter((name) => name.endsWith(".md"));
@@ -735,6 +790,33 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 	assert.ok(exported.includes("甲方签订合同。") && exported.includes("Party A signs the Contract."), "应包含原文与译文");
 	assert.ok(exported.includes("乙方履行义务。") && exported.includes("# Title"), "应包含重译后的译文");
 	assert.equal(readFileSync(join(cwd, `${DOC_NAME}.md`), "utf8"), ORIGINAL_DOC, "原文档应保持不变");
+
+	// docx：原段落保留 + 译段落插入，其它 zip 条目保留，可重新打开。
+	const docxFiles = readdirSync(outDir).filter((name) => name.endsWith(".docx"));
+	assert.equal(docxFiles.length, 1, `应导出一份双语 docx：${JSON.stringify(docxFiles)}`);
+	assert.ok(docxFiles[0].startsWith(`双语-${DOCX_NAME}-`), `docx 文件名应含原主名：${docxFiles[0]}`);
+	const outZip = await JSZip.loadAsync(readFileSync(join(outDir, docxFiles[0])));
+	const outXml = await outZip.file("word/document.xml").async("string");
+	assert.ok(outXml.includes("附件甲方条款。") && outXml.includes("第二段附件内容。"), "docx 原段落应保留");
+	assert.ok(outXml.includes("# Title") && outXml.includes("Party A signs the Contract."), "docx 应插入译段落");
+	assert.equal((outXml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) ?? []).length, 4, "两段原文 + 两段译文");
+	assert.equal(await outZip.file("extra/keep.txt").async("string"), "其他条目原样保留");
+	assert.equal(readFileSync(join(cwd, `${DOCX_NAME}.docx`)).equals(ORIGINAL_DOCX), true, "原 docx 应保持不变");
+
+	// 再次导出：重名追加编号不覆盖已有文件。
+	const firstMd = readFileSync(join(outDir, mdFiles[0]), "utf8");
+	assert.equal(await clickSelector(".translation-step3-footer .translation-export-btn"), true, "再次导出不可点");
+	await waitUntil(
+		() => {
+			const names = readdirSync(outDir);
+			return names.length >= 4 ? names : null;
+		},
+		{ timeout: 15_000, desc: "再次导出生成重名编号文件" },
+	);
+	const namesAfter = readdirSync(outDir);
+	assert.ok(namesAfter.some((name) => name.endsWith("（2）.md")), `应生成重名编号 Markdown：${JSON.stringify(namesAfter)}`);
+	assert.ok(namesAfter.some((name) => name.endsWith("（2）.docx")), `应生成重名编号 docx：${JSON.stringify(namesAfter)}`);
+	assert.equal(readFileSync(join(outDir, mdFiles[0]), "utf8"), firstMd, "重名导出不应覆盖已有文件");
 
 	await closeWhatsNewBanner();
 	await waitNoToast();
@@ -756,8 +838,37 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 	}
 });
 
-/* ── ⑤ 审计、会话与原文 ───────────────────────────────────────────── */
-await h.check("⑤ 审计与事件不记原文 / 译文 / 术语正文 / 补充要求；不创建会话；原文档不变", async () => {
+/* ── ⑤ 无模型：开始前可读错误、不发请求 ───────────────────────────── */
+await h.check("⑤ 无模型：新建翻译二次确认 → 开始前可读错误、停留第 2 步且不发请求", async () => {
+	assert.equal(await clickSelector(".translation-new-job-btn"), true, "「新建翻译」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => (document.querySelector(".translation-confirm-new-job") !== null ? { confirm: true } : null)),
+		{ timeout: 8_000, desc: "新建翻译二次确认出现" },
+	);
+	assert.equal(await clickSelector(".translation-confirm-new-job"), true, "「确认新建」不可点");
+	await waitTranslationPage(1);
+	await waitFileNames();
+	await toggleFile(`${DOC_NAME}.md`);
+	assert.equal(await clickSelector(".translation-next-btn"), true, "「下一步」不可点");
+	await waitTranslationPage(2);
+	await win.evaluate((provider) => window.kami.removeApiKey(provider), PROVIDER);
+	const beforeRequests = mock.requests.length;
+	assert.equal(await clickSelector(".translation-start-btn"), true, "「开始翻译」不可点");
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const text = document.querySelector(".translation-page .translation-error-box")?.textContent ?? "";
+				const step = document.querySelector("[data-translation-page]")?.getAttribute("data-translation-step");
+				return text.includes("模型") && step === "2" ? { text } : null;
+			}),
+		{ timeout: 15_000, desc: "无模型时停留第 2 步并给出可读错误" },
+	);
+	assert.equal(mock.requests.length, beforeRequests, "模型不可用时不应发出任何请求");
+});
+
+/* ── ⑥ 审计、会话与原文 ───────────────────────────────────────────── */
+await h.check("⑥ 审计与事件不记原文 / 译文 / 术语正文 / 补充要求；不创建会话；原文档不变", async () => {
 	const auditDir = auditLogDir();
 	assert.ok(existsSync(auditDir), "审计目录应存在");
 	const auditText = readdirSync(auditDir)
@@ -772,6 +883,7 @@ await h.check("⑤ 审计与事件不记原文 / 译文 / 术语正文 / 补充�
 		"Party A signs the Contract.",
 		"Party A",
 		"乙方履行义务",
+		"附件甲方条款",
 		INSTRUCTION,
 		"合同说明",
 	]) {
