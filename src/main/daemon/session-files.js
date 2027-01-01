@@ -98,6 +98,13 @@ import {
 } from "./redaction-profiles.js";
 import { createRedactionRunner, listRedactionFiles } from "./redaction-runner.js";
 import {
+  deleteTranslationGlossary,
+  listTranslationGlossaries,
+  sampleTranslationGlossaries,
+  saveTranslationGlossary,
+} from "./translation-glossaries.js";
+import { createTranslationRunner, listTranslationFiles } from "./translation-runner.js";
+import {
 	FILE_TRIGGER_MAX_PENDING,
 	buildFileTriggerPrompt,
 	previewMatchingFiles,
@@ -3322,6 +3329,23 @@ const redactionRunner = createRedactionRunner({
 });
 
 /**
+ * 双语对照翻译台执行器单例（#817）。
+ *
+ * 与 reviewRunner 同款：进程级单例、无桶上下文、不接权限门 / 台账（一次性
+ * 无工具内存宿主）。审计只记相对路径 / 文档数 / 已翻译段数 / 字节数，不记原文、
+ * 译文、术语正文或补充要求。
+ */
+const translationRunner = createTranslationRunner({
+  getModelKey: () => activeModelKey,
+  getCatalog,
+  getThinkingLevel: () => readPreferences().thinkingLevel,
+  resources: RESOURCES,
+  isTempCwd,
+  pushEvent: pushTranslationEvent,
+  reportError: (message) => eventLog.append({ kind: "translation_error", message })
+});
+
+/**
  * 把一条脱敏事件推给渲染层（通道形状见 PUSH.redactionEvent 的契约注释）。
  * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记命中值或正文）。
  */
@@ -3330,6 +3354,22 @@ function pushRedactionEvent(event) {
   if (event !== null && typeof event === "object" && event.type === "job" && (event.status === "done" || event.status === "cancelled")) {
     eventLog.append({
       kind: "redaction_finished",
+      jobId: event.jobId,
+      status: event.status,
+      counts: event.counts
+    });
+  }
+}
+
+/**
+ * 把一条翻译事件推给渲染层（通道形状见 PUSH.translationEvent 的契约注释）。
+ * 作业终态顺手记一条事件日志（只记编号 / 状态 / 计数，不记原文或译文）。
+ */
+function pushTranslationEvent(event) {
+  post({ kind: "push", channel: PUSH.translationEvent, payload: event });
+  if (event !== null && typeof event === "object" && event.type === "job" && (event.status === "done" || event.status === "cancelled")) {
+    eventLog.append({
+      kind: "translation_finished",
       jobId: event.jobId,
       status: event.status,
       counts: event.counts
@@ -5517,6 +5557,33 @@ async function safeRedactionCall(action, fn) {
   }
 }
 
+/* 双语对照翻译台的工作区根：与审阅规则台 / 脱敏工作台同口径。 */
+function translationWorkspaceRoot() {
+  const cwd = currentBucket.cwd;
+  if (typeof cwd !== "string" || cwd.trim() === "") return void 0;
+  if (isTempCwd(cwd)) return void 0;
+  return cwd;
+}
+
+function translationNoWorkspace() {
+  return {
+    ok: false,
+    reason: "no-workspace",
+    message: "还没有选择工作空间，请先选择一个工作区目录后再试。"
+  };
+}
+
+/** 双语对照翻译台 IPC 的兜底：意外异常也不许抛到渲染层。 */
+async function safeTranslationCall(action, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    eventLog.append({ kind: "translation_error", action, message });
+    return { ok: false, reason: "internal-error", message: `${action}失败：${message}` };
+  }
+}
+
 /*
  * 把一条消息送进某个桶的既有 prompt 流程（技能展开 → 排队 → 等 run_started）。
  * 从 INVOKE.prompt 抽出：手动运行剧本要复用同一套语义，而不是另写一条绕开排队的通道。
@@ -6474,6 +6541,114 @@ const handlers = {
           documents: exported.documents,
           redacted: exported.redacted,
           kept: exported.kept,
+          bytes: exported.bytes
+        });
+      }
+      return exported;
+    }),
+  /* ── 双语对照翻译台（#817）────────────────────────────────────── */
+  [INVOKE.translationListFiles]: async () =>
+    safeTranslationCall("列出可翻译的文档", () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return translationNoWorkspace();
+      return { ok: true, root, ...listTranslationFiles(root) };
+    }),
+  [INVOKE.translationListGlossaries]: async () =>
+    safeTranslationCall("列出术语表", () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return translationNoWorkspace();
+      const listed = listTranslationGlossaries({ cwd: root });
+      if (!listed.ok) return listed;
+      return { ...listed, samples: sampleTranslationGlossaries(), root };
+    }),
+  [INVOKE.translationSaveGlossary]: async ([input]) =>
+    safeTranslationCall("保存术语表", () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return translationNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const saved = saveTranslationGlossary({ ...payload, cwd: root });
+      if (saved.ok) {
+        eventLog.append({
+          kind: "translation_glossary_saved",
+          id: saved.glossary.id,
+          updated: saved.updated === true
+        });
+      }
+      return saved;
+    }),
+  [INVOKE.translationDeleteGlossary]: async ([input]) =>
+    safeTranslationCall("删除术语表", () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return translationNoWorkspace();
+      const id = typeof input === "string" ? input : typeof input === "object" && input !== null ? input.id : void 0;
+      const deleted = deleteTranslationGlossary({ cwd: root, id });
+      if (deleted.ok) eventLog.append({ kind: "translation_glossary_deleted", id: deleted.id });
+      return deleted;
+    }),
+  [INVOKE.translationStart]: async ([input]) =>
+    safeTranslationCall("开始翻译任务", async () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return translationNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const started = await translationRunner.start({
+        workspaceDir: root,
+        paths: payload.paths,
+        targetLanguage: payload.targetLanguage,
+        sourceLanguage: payload.sourceLanguage,
+        glossary: payload.glossary,
+        instruction: payload.instruction
+      });
+      if (!started.ok) {
+        eventLog.append({ kind: "translation_start_failed", reason: started.reason });
+        return started;
+      }
+      eventLog.append({
+        kind: "translation_started",
+        jobId: started.jobId,
+        targetLanguage: started.job.targetLanguage,
+        glossaryName: started.job.glossary === null ? null : started.job.glossary.name,
+        total: started.job.files.length
+      });
+      return started;
+    }),
+  [INVOKE.translationState]: async ([input]) =>
+    safeTranslationCall("读取翻译任务状态", () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return { ok: true, job: null, jobs: [] };
+      return translationRunner.getState(
+        typeof input === "object" && input !== null ? input.jobId : void 0,
+        { workspaceDir: root }
+      );
+    }),
+  [INVOKE.translationCancel]: async ([input]) =>
+    safeTranslationCall("取消翻译任务", () =>
+      translationRunner.cancel(
+        typeof input === "string" ? input : typeof input === "object" && input !== null ? input.jobId : void 0
+      )
+    ),
+  [INVOKE.translationUpdateParagraph]: async ([input]) =>
+    safeTranslationCall("保存译文段落", () =>
+      translationRunner.updateParagraphTranslation(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.translationRetranslateParagraph]: async ([input]) =>
+    safeTranslationCall("重译单个段落", () =>
+      translationRunner.retranslateParagraph(typeof input === "object" && input !== null ? input : {})
+    ),
+  [INVOKE.translationExport]: async ([input]) =>
+    safeTranslationCall("导出双语文档", async () => {
+      const root = translationWorkspaceRoot();
+      if (root === void 0) return translationNoWorkspace();
+      const payload = typeof input === "object" && input !== null ? input : {};
+      const exported = await translationRunner.exportReport(payload);
+      if (exported.ok) {
+        eventLog.append({
+          kind: "translation_exported",
+          jobId: payload.jobId,
+          files: exported.files.map((file) => file.fileName),
+          documents: exported.documents,
+          paragraphs: exported.paragraphs,
+          translated: exported.translated,
+          missing: exported.missing,
           bytes: exported.bytes
         });
       }

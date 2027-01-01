@@ -1094,6 +1094,27 @@ const INVOKE = {
   redactionSetAllHits: "redaction:set-all-hits",
   /** 导出脱敏副本到工作区（默认 `脱敏结果/`）：入参 `{ jobId, outputDir? }`。 */
   redactionExport: "redaction:export",
+  /* ── 双语对照翻译台（#817）────────────────────────────────────── */
+  /** 列出当前工作区可翻译的文档（`.docx/.md/.markdown/.txt`）。 */
+  translationListFiles: "translation:list-files",
+  /** 列出术语表与内置示例：`{ ok:true, glossaries, unloaded, samples, root }`。 */
+  translationListGlossaries: "translation:list-glossaries",
+  /** 新建或编辑术语表：入参 `{ id?, name, description?, entries }`。 */
+  translationSaveGlossary: "translation:save-glossary",
+  /** 删除术语表：入参 `{ id }`；只删 `.zerowork/glossaries/<id>.json`。 */
+  translationDeleteGlossary: "translation:delete-glossary",
+  /** 开始一次翻译：入参 `{ paths, targetLanguage, sourceLanguage?, glossary?, instruction? }`；受理即返回 `{ ok:true, jobId, job }`。 */
+  translationStart: "translation:start",
+  /** 读取翻译任务状态：入参 `{ jobId? }`，按工作区隔离。 */
+  translationState: "translation:state",
+  /** 取消进行中的翻译任务：入参 `{ jobId }`。 */
+  translationCancel: "translation:cancel",
+  /** 保存手动编辑的译文：入参 `{ jobId, fileIndex, paragraphId, text }`。 */
+  translationUpdateParagraph: "translation:update-paragraph",
+  /** 重译单个段落：入参 `{ jobId, fileIndex, paragraphId }`。 */
+  translationRetranslateParagraph: "translation:retranslate-paragraph",
+  /** 导出双语文档到工作区（默认 `双语结果/`）：入参 `{ jobId, outputDir? }`。 */
+  translationExport: "translation:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -1351,7 +1372,13 @@ const PUSH = {
    * `{ type:"job", jobId, status, counts }`。不走 sessionEvent；公开载荷不含
    * 绝对路径与原文。
    */
-  redactionEvent: "redaction:event"
+  redactionEvent: "redaction:event",
+  /**
+   * 双语对照翻译台事件流（daemon → 渲染层）：`{ type:"file", jobId, index, file }` 与
+   * `{ type:"job", jobId, status, counts }`。不走 sessionEvent；公开载荷不含
+   * 绝对路径与 sha256；审计与事件日志不记原文 / 译文 / 术语正文 / 补充要求。
+   */
+  translationEvent: "translation:event"
 };
 const DEFAULT_GLOBAL_SHORTCUT = "Shift+Alt+W";
 /** 速令浮窗的默认全局热键（#706）：与主窗口唤起键 `Shift+Alt+W` 刻意错开。 */

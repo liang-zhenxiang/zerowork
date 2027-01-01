@@ -768,6 +768,17 @@ const INVOKE = {
   redactionSetHitAction: "redaction:set-hit-action",
   redactionSetAllHits: "redaction:set-all-hits",
   redactionExport: "redaction:export",
+  /* ── 双语对照翻译台（与 shared/ipc.js 手工副本同步）────────────── */
+  translationListFiles: "translation:list-files",
+  translationListGlossaries: "translation:list-glossaries",
+  translationSaveGlossary: "translation:save-glossary",
+  translationDeleteGlossary: "translation:delete-glossary",
+  translationStart: "translation:start",
+  translationState: "translation:state",
+  translationCancel: "translation:cancel",
+  translationUpdateParagraph: "translation:update-paragraph",
+  translationRetranslateParagraph: "translation:retranslate-paragraph",
+  translationExport: "translation:export",
   /* ── 定时任务 ─────────────────────────────────────────────────── */
   /** 全部定时任务（管理页列表）。 */
   automationList: "automation:list",
@@ -886,7 +897,9 @@ const PUSH = {
   /** 文档审阅事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
   reviewEvent: "review:event",
   /** 脱敏事件流（`{ type:"file"|"job", jobId, ... }`，不含原文与绝对路径）。 */
-  redactionEvent: "redaction:event"
+  redactionEvent: "redaction:event",
+  /** 双语对照翻译台事件流（`{ type:"file"|"job", jobId, ... }`，不含绝对路径与 sha256）。 */
+  translationEvent: "translation:event"
 };
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload);
@@ -1181,6 +1194,17 @@ const bridge = {
   redactionSetHitAction: (input) => ipcRenderer.invoke(INVOKE.redactionSetHitAction, input),
   redactionSetAllHits: (input) => ipcRenderer.invoke(INVOKE.redactionSetAllHits, input),
   redactionExport: (input) => ipcRenderer.invoke(INVOKE.redactionExport, input),
+  /** 双语对照翻译台：文件 / 术语表 / 翻译 / 状态 / 取消 / 编辑 / 重译 / 导出。 */
+  translationListFiles: () => ipcRenderer.invoke(INVOKE.translationListFiles),
+  translationListGlossaries: () => ipcRenderer.invoke(INVOKE.translationListGlossaries),
+  translationSaveGlossary: (input) => ipcRenderer.invoke(INVOKE.translationSaveGlossary, input),
+  translationDeleteGlossary: (input) => ipcRenderer.invoke(INVOKE.translationDeleteGlossary, input),
+  translationStart: (input) => ipcRenderer.invoke(INVOKE.translationStart, input),
+  translationState: (input) => ipcRenderer.invoke(INVOKE.translationState, input),
+  translationCancel: (input) => ipcRenderer.invoke(INVOKE.translationCancel, input),
+  translationUpdateParagraph: (input) => ipcRenderer.invoke(INVOKE.translationUpdateParagraph, input),
+  translationRetranslateParagraph: (input) => ipcRenderer.invoke(INVOKE.translationRetranslateParagraph, input),
+  translationExport: (input) => ipcRenderer.invoke(INVOKE.translationExport, input),
   listAutomations: () => ipcRenderer.invoke(INVOKE.automationList),
   saveAutomation: (input) => ipcRenderer.invoke(INVOKE.automationSave, input),
   deleteAutomation: (id) => ipcRenderer.invoke(INVOKE.automationDelete, id),
@@ -1233,7 +1257,9 @@ const bridge = {
   /** 文档审阅事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
   onReviewEvent: (listener) => subscribe(PUSH.reviewEvent, listener),
   /** 脱敏事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
-  onRedactionEvent: (listener) => subscribe(PUSH.redactionEvent, listener)
+  onRedactionEvent: (listener) => subscribe(PUSH.redactionEvent, listener),
+  /** 双语对照翻译台事件流（`{ type:"file"|"job", jobId, ... }`）。返回取消订阅函数。 */
+  onTranslationEvent: (listener) => subscribe(PUSH.translationEvent, listener)
 };
 contextBridge.exposeInMainWorld("kami", bridge);
 /* UI 缩放（#300 F10）：preload 阶段就应用持久化的缩放，首帧不闪变。
