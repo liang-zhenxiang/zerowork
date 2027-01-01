@@ -485,6 +485,16 @@ await h.check("② 第 1 步：文档筛选 / 多选；语言；术语表编辑�
 		false,
 		"临时术语表文件应被删除",
 	);
+	await waitUntil(
+		() =>
+			win.evaluate(() => {
+				const btn = document.querySelector(
+					'.translation-sample-card[data-sample-key="business_zh_en"] .translation-sample-apply',
+				);
+				return btn !== null && btn !== undefined && btn.disabled === false ? { ready: true } : null;
+			}),
+		{ timeout: 10_000, desc: "删除术语表后示例区重新渲染并可套用" },
+	);
 
 	// 套用示例后切回已保存术语表，并选择文档。
 	assert.equal(
