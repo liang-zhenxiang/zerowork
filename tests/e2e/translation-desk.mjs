@@ -814,8 +814,18 @@ await h.check("④ 第 3 步：双语对照 / 缺失标记 / 筛选 / 编辑 / �
 		{ timeout: 15_000, desc: "再次导出生成重名编号文件" },
 	);
 	const namesAfter = readdirSync(outDir);
-	assert.ok(namesAfter.some((name) => name.endsWith("（2）.md")), `应生成重名编号 Markdown：${JSON.stringify(namesAfter)}`);
-	assert.ok(namesAfter.some((name) => name.endsWith("（2）.docx")), `应生成重名编号 docx：${JSON.stringify(namesAfter)}`);
+	const firstBase = mdFiles[0].replace(/\.md$/, "");
+	const secondMd = namesAfter.find((name) => name.endsWith(".md") && name !== mdFiles[0]);
+	const secondDocx = namesAfter.find((name) => name.endsWith(".docx") && name !== docxFiles[0]);
+	assert.ok(secondMd !== undefined, `应生成新的 Markdown：${JSON.stringify(namesAfter)}`);
+	assert.ok(secondDocx !== undefined, `应生成新的 docx：${JSON.stringify(namesAfter)}`);
+	// 同一分钟内重名应追加（2）；跨分钟时文件名时间戳不同，同样不覆盖已有文件。
+	if (secondMd === `${firstBase}（2）.md`) {
+		assert.equal(secondDocx, `${docxFiles[0].replace(/\.docx$/, "")}（2）.docx`);
+	} else {
+		assert.match(secondMd, /-\d{8}-\d{4}\.md$/);
+		assert.notEqual(secondDocx, docxFiles[0]);
+	}
 	assert.equal(readFileSync(join(outDir, mdFiles[0]), "utf8"), firstMd, "重名导出不应覆盖已有文件");
 
 	await closeWhatsNewBanner();
