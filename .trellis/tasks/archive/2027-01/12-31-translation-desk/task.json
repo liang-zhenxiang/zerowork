@@ -1,0 +1,31 @@
+{
+  "id": "translation-desk",
+  "name": "translation-desk",
+  "title": "双语对照翻译台 —— v0.48",
+  "description": "v0.48 主题：把工作区文档逐段翻译并对齐原文译文，术语表统一译法，可逐段修改与重译，导出双语 Markdown / Word",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "liangzhenxiang",
+  "assignee": "liangzhenxiang",
+  "createdAt": "2026-12-31",
+  "completedAt": "2027-01-01",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-31-translation-desk-core",
+    "12-31-translation-desk-daemon",
+    "12-31-translation-desk-ui",
+    "12-31-translation-desk-e2e"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
