@@ -166,6 +166,30 @@ describe("IPC 通道常量", () => {
 		expect(preloadSource).toContain("onRedactionEvent:");
 	});
 
+	it("双语对照翻译台的 10 条通道与事件流已登记（#817）", () => {
+		const expected = {
+			translationListFiles: "translation:list-files",
+			translationListGlossaries: "translation:list-glossaries",
+			translationSaveGlossary: "translation:save-glossary",
+			translationDeleteGlossary: "translation:delete-glossary",
+			translationStart: "translation:start",
+			translationState: "translation:state",
+			translationCancel: "translation:cancel",
+			translationUpdateParagraph: "translation:update-paragraph",
+			translationRetranslateParagraph: "translation:retranslate-paragraph",
+			translationExport: "translation:export",
+		};
+		for (const [key, channel] of Object.entries(expected)) {
+			expect(INVOKE[key], key).toBe(channel);
+		}
+		expect(PUSH.translationEvent).toBe("translation:event");
+		const preloadSource = readFileSync(new URL("../../src/preload/index.js", import.meta.url), "utf8");
+		for (const key of Object.keys(expected)) {
+			expect(preloadSource, `preload 缺少 ${key}`).toContain(`${key}:`);
+		}
+		expect(preloadSource).toContain("onTranslationEvent:");
+	});
+
 	it("本机模型服务的两条通道已登记（探测 / 一键接入）", () => {
 		expect(INVOKE.probeLocalEndpoints).toBe("settings:probe-local-endpoints");
 		expect(INVOKE.connectLocalEndpoint).toBe("settings:connect-local-endpoint");
