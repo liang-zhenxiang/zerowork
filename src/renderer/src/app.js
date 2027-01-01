@@ -75726,6 +75726,8 @@ function roundRectPath(ctx, x, y, w, h, r) {
 function StatsView({ onClose }) {
   const [stats, setStats] = reactExports.useState(void 0);
   const [error, setError] = reactExports.useState(void 0);
+  /* #832 第七十轮 F8：上次刷新时间戳（refresh 完成时记录，62 轮诊断页同款）。 */
+  const [refreshedAt, setRefreshedAt] = reactExports.useState(void 0);
   /* #549 第三十七轮 F7：时间范围切换（前端过滤，数据集小无需 daemon 参与）。 */
   const [range, setRange] = reactExports.useState("all");
   const inFlightRef = reactExports.useRef(false);
@@ -75743,6 +75745,7 @@ function StatsView({ onClose }) {
           const next = await window.kami.usageStats();
           setStats(next);
           setError(void 0);
+          setRefreshedAt(Date.now());
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
         }
@@ -75857,6 +75860,8 @@ function StatsView({ onClose }) {
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "settings-head", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "bar-btn", "aria-label": "返回", onClick: onClose, children: /* @__PURE__ */ jsxRuntimeExports.jsx(IconBack, { size: 17 }) }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: "使用统计" }),
+      /* #832 第七十轮 F8：上次刷新时间戳（refresh 完成时记录）。 */
+      refreshedAt !== void 0 && jsxRuntimeExports.jsx("span", { className: "stat-hint", children: `上次刷新 ${new Date(refreshedAt).toLocaleTimeString("zh-CN", { hour12: false })}` }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "bar-spacer" }),
       /*
        * 空态（没有任何会话与 token）下，数据类动作（分享卡 / 本周摘要 / 导出 CSV）
