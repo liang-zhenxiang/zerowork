@@ -88538,8 +88538,27 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
   const [typeFilter, setTypeFilter] = reactExports.useState("all");
   const [selected, setSelected] = reactExports.useState(() => /* @__PURE__ */ new Set());
   const [selectionNotice, setSelectionNotice] = reactExports.useState("");
-  const [targetLanguage, setTargetLanguage] = reactExports.useState("zh-CN");
-  const [sourceLanguage, setSourceLanguage] = reactExports.useState("auto");
+  /* #834 第七十一轮 F2：语言对会话内记忆（下次打开翻译台沿用上次选择）。 */
+  const [targetLanguage, setTargetLanguage] = reactExports.useState(() => {
+    try {
+      return window.sessionStorage.getItem("zw:translation-target") || "zh-CN";
+    } catch {
+      return "zh-CN";
+    }
+  });
+  const [sourceLanguage, setSourceLanguage] = reactExports.useState(() => {
+    try {
+      return window.sessionStorage.getItem("zw:translation-source") || "auto";
+    } catch {
+      return "auto";
+    }
+  });
+  reactExports.useEffect(() => {
+    try {
+      window.sessionStorage.setItem("zw:translation-target", targetLanguage);
+      window.sessionStorage.setItem("zw:translation-source", sourceLanguage);
+    } catch {}
+  }, [targetLanguage, sourceLanguage]);
   const [chosenGlossary, setChosenGlossary] = reactExports.useState(void 0);
   const [glossaryNotice, setGlossaryNotice] = reactExports.useState("");
   const [editorDraft, setEditorDraft] = reactExports.useState(void 0);
@@ -88640,8 +88659,7 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
     setTypeFilter("all");
     setSelected(/* @__PURE__ */ new Set());
     setSelectionNotice("");
-    setTargetLanguage("zh-CN");
-    setSourceLanguage("auto");
+    /* #834 第七十一轮 F2：语言对是会话级记忆，cwd 变化不重置。 */
     setChosenGlossary(void 0);
     setGlossaryNotice("");
     setEditorDraft(void 0);
@@ -89623,6 +89641,10 @@ function TranslationDeskView({ cwd, onClose, onToast }) {
                     : null,
                   translationJsxs("div", { className: "translation-pair-editor-actions", children: [
                     translationJsx("button", { type: "button", className: "mini-btn", disabled: editSaving, onClick: cancelEditParagraph, children: "取消" }),
+                    /* #834 第七十一轮 F3：撤销修改——恢复进入编辑时的原值。 */
+                    translationJsx("button", { type: "button", className: "mini-btn translation-undo-translation", disabled: editSaving || editParagraph.text === editParagraph.original, onClick: () => {
+                      setEditParagraph({ ...editParagraph, text: editParagraph.original });
+                    }, children: "撤销修改" }),
                     translationJsx("button", { type: "button", className: "primary-btn translation-save-translation", disabled: editSaving, onClick: () => void saveEditParagraph(), children: editSaving ? "保存中…" : "保存译文" })
                   ] })
                 ] })
