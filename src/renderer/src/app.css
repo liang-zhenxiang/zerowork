@@ -31980,3 +31980,6 @@ body.quick-mode #splash-brand {
 	font-size: 12px;
 	white-space: nowrap;
 }
+
+/* ── §90 第七十一轮十连（#834 双语翻译台体验打磨） ───────────────── */
+/* F3 撤销按钮（mini-btn 复用，无新类）；F2 语言对记忆（sessionStorage，无新类）。 */
